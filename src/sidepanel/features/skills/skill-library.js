@@ -3,7 +3,7 @@ import { parseSkillMarkdown } from './skill-format.js';
 
 export const SKILL_LIBRARY_KEY = 'importedSkills';
 export const SKILL_LIBRARY_VERSION = 1;
-export const SKILL_LIBRARY_LIMITS = Object.freeze({ maxRecords: 20, maxBytes: 1024 * 1024 });
+export const SKILL_LIBRARY_LIMITS = Object.freeze({ maxRecords: 20, maxBytes: 4 * 1024 * 1024 });
 const LOCK_NAME = 'unk-ai-imported-skills';
 const queues = new WeakMap();
 const byteLength = value => new TextEncoder().encode(value).length;
@@ -24,7 +24,7 @@ export function normalizeSkillLibrary(value) {
   }
   if (!Number.isSafeInteger(value.revision) || value.revision < 0 || !Array.isArray(value.records)
     || value.records.length > SKILL_LIBRARY_LIMITS.maxRecords) throw new Error('技能库数据损坏，未修改原记录。');
-  if (byteLength(JSON.stringify(value)) > SKILL_LIBRARY_LIMITS.maxBytes) throw new Error('技能库超过 1 MiB，未修改原记录。');
+  if (byteLength(JSON.stringify(value)) > SKILL_LIBRARY_LIMITS.maxBytes) throw new Error('技能库超过 4 MiB，未修改原记录。');
   const ids = new Set(), names = new Set();
   const records = value.records.map(record => {
     if (!object(record) || typeof record.raw !== 'string' || typeof record.sourceFileName !== 'string'

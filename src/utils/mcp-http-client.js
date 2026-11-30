@@ -15,15 +15,17 @@ export class McpClientError extends Error {
   }
 }
 
-export function isAllowedMcpEndpointUrl(parsed) {
+export function isAllowedMcpEndpointUrl(parsed, { allowedAccountServerUrl = '' } = {}) {
   if (!parsed || typeof parsed !== 'object') return false;
   if (parsed.protocol === 'https:') return true;
   if (parsed.protocol !== 'http:') return false;
   const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || isBuiltInAccountMcpProxyUrl(parsed);
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return true;
+  if (isBuiltInAccountMcpProxyUrl(parsed)) return true;
+  return Boolean(allowedAccountServerUrl && isBuiltInAccountMcpProxyUrl(parsed, allowedAccountServerUrl));
 }
 
-export function sanitizeMcpEndpoint(endpoint) {
+export function sanitizeMcpEndpoint(endpoint, options = {}) {
   const raw = String(endpoint || '').trim();
   if (!raw) throw new McpClientError('请先配置 MCP 服务端点地址。', { code: 'MCP_INVALID_ENDPOINT' });
   let parsed;
@@ -32,7 +34,7 @@ export function sanitizeMcpEndpoint(endpoint) {
   } catch {
     throw new McpClientError('MCP 服务端点不是有效的 URL。', { code: 'MCP_INVALID_ENDPOINT' });
   }
-  if (!isAllowedMcpEndpointUrl(parsed)) {
+  if (!isAllowedMcpEndpointUrl(parsed, options)) {
     throw new McpClientError('MCP 服务端点仅支持 HTTPS 协议（本地测试支持 127.0.0.1 / localhost）。', { code: 'MCP_INVALID_ENDPOINT' });
   }
   return parsed.toString();
@@ -308,8 +310,9 @@ export function createMcpHttpClient({
   clientInfo = DEFAULT_CLIENT_INFO,
   protocolVersion = DEFAULT_PROTOCOL_VERSION,
   defaultTimeoutMs = DEFAULT_TIMEOUT_MS,
+  allowedAccountServerUrl = '',
 } = {}) {
-  const url = sanitizeMcpEndpoint(endpoint);
+  const url = sanitizeMcpEndpoint(endpoint, { allowedAccountServerUrl });
   let nextId = 1;
   let sessionId = '';
   let initialized = false;

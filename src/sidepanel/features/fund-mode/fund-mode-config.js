@@ -1,5 +1,11 @@
 import { createMcpHttpClient, sanitizeMcpEndpoint } from '../../../utils/mcp-http-client.js';
-import { ACCOUNT_SESSION_KEY, normalizeAccountSession } from '../../../utils/account-auth.js';
+import {
+  ACCOUNT_SESSION_KEY,
+  getAccountSession,
+  normalizeAccountSession,
+  syncAccountProfile,
+} from '../../../utils/account-auth.js';
+import { awaitWithTimeout } from '../../../utils/abortable.js';
 
 export const FUND_MODE_STORAGE_KEY = 'fundModeConfig';
 export const FUND_TOOLS_CACHE_KEY = 'fundModeToolsCache';
@@ -97,22 +103,73 @@ export async function loadFundModeConfig(storage = defaultStorage()) {
     if (session.mode === 'account' && session.status === 'active' && session.token && session.yingmi?.enabled && session.serverUrl) {
       const rawProxy = `${session.serverUrl}${session.yingmi.endpoint || '/api/unk/mcp/yingmi'}`;
       try {
-        const proxyEndpoint = sanitizeMcpEndpoint(rawProxy);
+        const proxyEndpoint = sanitizeMcpEndpoint(rawProxy, { allowedAccountServerUrl: session.serverUrl });
         return {
           ...own,
           endpoint: proxyEndpoint,
           apiKey: session.token,
           authMode: 'bearer',
           source: 'server-default',
+          accountServerUrl: session.serverUrl,
         };
       } catch {
-        // Non-HTTPS remote server cannot proxy MCP safely; treat as unconfigured.
+        // Invalid proxy endpoint cannot proxy MCP safely; treat as unconfigured.
       }
     }
     return { ...own, authMode: 'x-api-key', source: 'none' };
   } catch {
     return normalizeFundModeConfig();
   }
+}
+
+/**
+ * Ensure fund-mode configuration reflects any newly enabled server-default Yingmi key
+ * when logged in to an active UNK account without a local personal API key.
+ */
+export async function syncFundModeWithAccount({
+  storage = defaultStorage(),
+  fetchImpl = globalThis.fetch,
+  signal,
+  force = false,
+} = {}) {
+  const initial = await loadFundModeConfig(storage);
+  if (hasFundModeApiKey(initial) && (!force || initial.source === 'user')) {
+    return initial;
+  }
+  const session = await getAccountSession(storage);
+  if (session.mode !== 'account' || session.status !== 'active' || !session.token || !session.serverUrl) {
+    return initial;
+  }
+  if (!force && session.yingmi?.enabled) {
+    return initial;
+  }
+  const timerController = new AbortController();
+  const onAbort = () => timerController.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) return initial;
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    await awaitWithTimeout(
+      syncAccountProfile({
+        storage,
+        fetchImpl,
+        signal: timerController.signal,
+        force: true,
+      }),
+      {
+        signal: timerController.signal,
+        timeoutMs: 5000,
+        message: '同步账号盈米配置超时',
+        onTimeout: () => timerController.abort(new DOMException('同步超时', 'TimeoutError')),
+      },
+    );
+  } catch {
+    // Offline/timeout falls back gracefully to current config.
+  } finally {
+    signal?.removeEventListener?.('abort', onAbort);
+  }
+  return loadFundModeConfig(storage);
 }
 
 export async function saveFundModeConfig(patch = {}, storage = defaultStorage()) {
@@ -170,15 +227,33 @@ export async function clearCachedMcpTools(storage = defaultStorage()) {
   }
 }
 
-export function createYingmiMcpClient({ endpoint = DEFAULT_YINGMI_ENDPOINT, apiKey = '', authMode = 'x-api-key', transport } = {}) {
+function tryOriginForUnkMcp(endpoint) {
+  try {
+    const parsed = new URL(String(endpoint || '').trim());
+    if (String(parsed.pathname || '').startsWith('/api/unk/mcp/')) {
+      return parsed.origin;
+    }
+  } catch {}
+  return '';
+}
+
+export function createYingmiMcpClient({
+  endpoint = DEFAULT_YINGMI_ENDPOINT,
+  apiKey = '',
+  authMode = 'x-api-key',
+  accountServerUrl = '',
+  transport,
+} = {}) {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('尚未配置盈米 MCP API Key，请先在设置页「基金研究」中填写，或登录已启用默认盈米的账号。');
   const headers = authMode === 'bearer'
     ? { Authorization: `Bearer ${key}` }
     : { 'x-api-key': key };
+  const resolvedAllowedServer = accountServerUrl || (authMode === 'bearer' ? tryOriginForUnkMcp(endpoint) : '');
   return createMcpHttpClient({
     endpoint,
     headers,
+    allowedAccountServerUrl: resolvedAllowedServer,
     ...(transport ? { transport } : {}),
   });
 }
@@ -187,13 +262,14 @@ export async function testFundModeConnection({
   endpoint = DEFAULT_YINGMI_ENDPOINT,
   apiKey = '',
   authMode = 'x-api-key',
+  accountServerUrl = '',
   transport,
   signal,
   storage = defaultStorage(),
   now = Date.now,
 } = {}) {
   const startedAt = now();
-  const client = createYingmiMcpClient({ endpoint, apiKey, authMode, transport });
+  const client = createYingmiMcpClient({ endpoint, apiKey, authMode, accountServerUrl, transport });
   const tools = await client.listTools({ signal, timeoutMs: 20000 });
   const latencyMs = Math.max(0, now() - startedAt);
   await saveCachedMcpTools(client.endpoint, tools, { storage, now });

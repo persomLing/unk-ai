@@ -2395,7 +2395,7 @@ async function sendMessage(text = pastedText.getValue(), options = {}) {
   if (!options.fromQueue && state.fundMode && !options.agentTask && !options.pageCommand) {
     const configured = await fundModeUi?.ensureConfigured?.();
     if (!configured) {
-      toast('请先在设置页「基金研究」中填写盈米 MCP API Key。', 'error');
+      toast('尚未检测到可用的盈米 MCP 密钥；请在设置页「基金研究」填写个人密钥，或检查账号后台默认盈米配置。', 'error');
       return;
     }
     const turnSkillId = options.fundSkillId || state.fundSkillId || '';

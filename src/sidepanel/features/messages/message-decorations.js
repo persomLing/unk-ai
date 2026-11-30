@@ -52,8 +52,9 @@ export function assistantRetryActionsMarkup(message, { frameActions } = {}) {
 export function messageErrorMarkup(message) {
   const error = normalizeMessageError(message);
   if (!error) return '';
+  const hasContent = Boolean(errorText(message.content));
   const detailId = `message-error-${encodeURIComponent(String(message.id || 'detail'))}`;
-  return `<div class="message-error${error.expanded ? ' is-expanded' : ''}">
+  return `<div class="message-error${hasContent ? ' is-partial' : ''}${error.expanded ? ' is-expanded' : ''}">
     <div class="message-error-detail" id="${escapeHtml(detailId)}">${escapeHtml(error.text)}</div>
     <button class="message-error-toggle" data-action="toggle-error" type="button" aria-expanded="${String(error.expanded)}" aria-controls="${escapeHtml(detailId)}" hidden>${error.expanded ? '收起' : '展开详情'}</button>
     <div class="message-diagnostic-help"><span>需要协助排查？导出后可发给支持人员。</span>

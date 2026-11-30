@@ -10,7 +10,7 @@ export async function readSkillFile(file, { signal, timeoutMs = 5000 } = {}) {
     throw new Error('请选择单个 Markdown 技能文件（.md）。');
   }
   if (!Number.isFinite(file.size) || file.size < 1 || file.size > SKILL_LIMITS.maxBytes) {
-    throw new Error('技能文件必须非空且不超过 64 KiB。');
+    throw new Error(`技能文件必须非空且不超过 ${Math.round(SKILL_LIMITS.maxBytes / 1024)} KiB。`);
   }
   signal?.throwIfAborted();
   const raw = await awaitWithTimeout(Promise.resolve().then(() => {

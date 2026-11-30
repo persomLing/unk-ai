@@ -33,7 +33,7 @@ export function selectedSkill(attachments, { agentTask = false } = {}) {
 
 export function createSkillContextProvider() {
   return { id: SKILL_PROVIDER_ID, trust: 'configured-skill', required: false,
-    timeoutMs: 1000, maxChars: 16000, maxBlocks: 1,
+    timeoutMs: 1000, maxChars: 60000, maxBlocks: 1,
     collect(input, run) {
       run.signal?.throwIfAborted();
       const skill = selectedSkill(input.attachments, { agentTask: run.mode === 'agent' });

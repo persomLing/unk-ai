@@ -2,7 +2,7 @@
  * This deliberately supports a small YAML subset, not a general YAML runtime.
  * A clean scan means only that no known dependency was found. */
 export const SKILL_LIMITS = Object.freeze({
-  maxBytes: 65536, maxBodyChars: 12000, maxNameChars: 120, maxDescriptionChars: 1000,
+  maxBytes: 262144, maxBodyChars: 50000, maxNameChars: 120, maxDescriptionChars: 1000,
 });
 
 const simpleKeys = new Set(['name', 'description', 'allowed-tools', 'metadata', 'license']);
@@ -208,7 +208,7 @@ function scanDependencies(raw, allowedTools, add) {
 export function parseSkillMarkdown(source, { fileName = 'SKILL.md' } = {}) {
   if (typeof source !== 'string') throw error('Skill 内容必须是 Markdown 文本。');
   if (typeof fileName !== 'string' || !/\.(?:md|markdown)$/i.test(fileName)) throw error('请选择 SKILL.md 或其他 Markdown 文件。');
-  if (new TextEncoder().encode(source).byteLength > SKILL_LIMITS.maxBytes) throw error('Skill 文件不能超过 64 KiB。', 'ERR_SKILL_SIZE');
+  if (new TextEncoder().encode(source).byteLength > SKILL_LIMITS.maxBytes) throw error(`Skill 文件不能超过 ${Math.round(SKILL_LIMITS.maxBytes / 1024)} KiB。`, 'ERR_SKILL_SIZE');
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(source)) throw error('Skill 文件包含非文本控制字符。');
   const raw = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const issues = [], seen = new Set();
@@ -228,7 +228,7 @@ export function parseSkillMarkdown(source, { fileName = 'SKILL.md' } = {}) {
     body = lines.slice(end + 1).join('\n').trim();
   } else add('needs-review', 'MISSING_FRONTMATTER', '没有找到 YAML 元数据，请补充 name 和 description 后使用。', fileName);
   if (!body) throw error('Skill 没有可使用的正文。');
-  if (body.length > SKILL_LIMITS.maxBodyChars) throw error('Skill 正文不能超过 12000 个字符；请拆分指南，不能截断必要步骤后执行。', 'ERR_SKILL_SIZE');
+  if (body.length > SKILL_LIMITS.maxBodyChars) throw error(`Skill 正文不能超过 ${SKILL_LIMITS.maxBodyChars} 个字符；请拆分指南，不能截断必要步骤后执行。`, 'ERR_SKILL_SIZE');
   let name = fields.name?.trim();
   if (!name) {
     name = /^#\s+(.+)$/m.exec(body)?.[1]?.trim() || fileName.split(/[\\/]/).at(-1).replace(/\.(?:md|markdown)$/i, '');

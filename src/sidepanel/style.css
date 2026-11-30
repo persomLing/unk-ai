@@ -2605,6 +2605,35 @@ img[data-image-preview]:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.message-error.is-partial {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  border-color: var(--line);
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.message-error.is-partial .message-error-detail {
+  flex: 1 1 220px;
+}
+
+.message-error.is-partial .message-diagnostic-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.message-error.is-partial .message-diagnostic-help > span {
+  display: none;
+}
+
 .message-error.is-expanded .message-error-detail {
   display: block;
   -webkit-line-clamp: unset;

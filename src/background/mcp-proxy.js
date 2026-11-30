@@ -1,4 +1,4 @@
-import { isBuiltInAccountMcpProxyUrl } from '../utils/account-auth.js';
+import { getAccountSession, isBuiltInAccountMcpProxyUrl } from '../utils/account-auth.js';
 
 const MAX_PROXY_TIMEOUT_MS = 90000;
 const DEFAULT_PROXY_TIMEOUT_MS = 20000;
@@ -6,7 +6,7 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap per MCP HTTP res
 
 const activeRequests = new Map();
 
-function validateProxyUrl(rawUrl) {
+function validateProxyUrl(rawUrl, { allowedAccountServerUrl = '' } = {}) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || '').trim());
@@ -15,7 +15,9 @@ function validateProxyUrl(rawUrl) {
   }
   const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (isLoopback || isBuiltInAccountMcpProxyUrl(parsed)))) {
+  const isBuiltIn = isBuiltInAccountMcpProxyUrl(parsed)
+    || Boolean(allowedAccountServerUrl && isBuiltInAccountMcpProxyUrl(parsed, allowedAccountServerUrl));
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (isLoopback || isBuiltIn))) {
     throw new Error('MCP 代理仅允许访问 HTTPS 服务（或内置授权地址 / 本机回环地址）。');
   }
   return parsed.toString();
@@ -94,9 +96,26 @@ export function abortMcpProxyRequest(requestId) {
   return true;
 }
 
-export async function executeMcpProxyRequest(message, { fetchImpl = globalThis.fetch } = {}) {
+export async function executeMcpProxyRequest(message, {
+  fetchImpl = globalThis.fetch,
+  storage = globalThis.chrome?.storage?.local,
+} = {}) {
   const requestId = String(message?.requestId || '').trim() || `mcp-${Date.now()}`;
-  const url = validateProxyUrl(message?.url);
+  let url;
+  try {
+    url = validateProxyUrl(message?.url);
+  } catch (validationError) {
+    if (storage?.get) {
+      const session = await getAccountSession(storage).catch(() => null);
+      if (session?.mode === 'account' && session.status === 'active' && session.token && session.serverUrl) {
+        url = validateProxyUrl(message?.url, { allowedAccountServerUrl: session.serverUrl });
+      } else {
+        throw validationError;
+      }
+    } else {
+      throw validationError;
+    }
+  }
   const method = String(message?.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST';
   const headers = sanitizeHeaders(message?.headers);
   const body = typeof message?.body === 'string' ? message.body : '';

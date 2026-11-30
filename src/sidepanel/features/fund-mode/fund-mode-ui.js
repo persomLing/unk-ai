@@ -6,6 +6,7 @@ import {
   hasFundModeApiKey,
   loadCachedMcpTools,
   loadFundModeConfig,
+  syncFundModeWithAccount,
 } from './fund-mode-config.js';
 import {
   beijingDateKey,
@@ -560,10 +561,14 @@ export function createFundModeController({
     const dotClass = configured ? 'fund-mode-dot is-live' : 'fund-mode-dot is-unconfigured';
     let usageMarkup = '<span class="fund-mode-usage">未配置密钥</span>';
     if (configured) {
+      const channelPrefix = config?.source === 'server-default' ? '默认盈米 · ' : '';
+      const serverTip = config?.source === 'server-default'
+        ? '当前自动使用账号后台默认盈米密钥（无需个人填写） · '
+        : '';
       if (usage.source === 'remote' && usage.limit) {
-        usageMarkup = `<a class="fund-mode-usage fund-mode-usage-link" href="https://qieman.com/mcp/account?tab=usage" target="_blank" rel="noopener noreferrer" title="来自 MCP 服务端实时额度 · 点击打开控制台">今日 ${usage.count}/${usage.limit}</a>`;
+        usageMarkup = `<a class="fund-mode-usage fund-mode-usage-link" href="https://qieman.com/mcp/account?tab=usage" target="_blank" rel="noopener noreferrer" title="${serverTip}来自 MCP 服务端实时额度 · 点击打开控制台">${channelPrefix}今日 ${usage.count}/${usage.limit}</a>`;
       } else {
-        usageMarkup = `<a class="fund-mode-usage fund-mode-usage-link" href="https://qieman.com/mcp/account?tab=usage" target="_blank" rel="noopener noreferrer" title="本机兜底计数（盈米 MCP 网关未返回实时额度头）· 点击前往控制台查看全端真实用量">本机今日 ${usage.count} 次 ↗</a>`;
+        usageMarkup = `<a class="fund-mode-usage fund-mode-usage-link" href="https://qieman.com/mcp/account?tab=usage" target="_blank" rel="noopener noreferrer" title="${serverTip}本机兜底计数（盈米 MCP 网关未返回实时额度头）· 点击前往控制台查看全端真实用量">${channelPrefix}本机今日 ${usage.count} 次 ↗</a>`;
       }
     }
     const nextHtml = `
@@ -851,7 +856,12 @@ export function createFundModeController({
     tempController?.abort();
     tempController = new AbortController();
     try {
-      const client = createYingmiMcpClient({ endpoint: config.endpoint, apiKey: config.apiKey, authMode: config.authMode });
+      const client = createYingmiMcpClient({
+        endpoint: config.endpoint,
+        apiKey: config.apiKey,
+        authMode: config.authMode,
+        accountServerUrl: config.accountServerUrl,
+      });
       const result = await client.callTool('GetLatestQuotations', {}, { signal: tempController.signal, timeoutMs: 18000 });
       if (client.lastQuota) await saveRemoteFundQuota(client.lastQuota, { storage, now });
       usage = await incrementDailyFundUsage(1, { storage, now });
@@ -898,7 +908,12 @@ export function createFundModeController({
     const controller = new AbortController();
     feedControllers[targetTab] = controller;
     try {
-      const client = createYingmiMcpClient({ endpoint: config.endpoint, apiKey: config.apiKey, authMode: config.authMode });
+      const client = createYingmiMcpClient({
+        endpoint: config.endpoint,
+        apiKey: config.apiKey,
+        authMode: config.authMode,
+        accountServerUrl: config.accountServerUrl,
+      });
       const toolName = targetTab === 'topics' ? 'SearchHotTopic' : 'GetPopularFund';
       const cachedTools = await loadCachedMcpTools(client.endpoint, { storage, now });
       const toolDef = Array.isArray(cachedTools) ? cachedTools.find(t => t?.name === toolName) : null;
@@ -952,9 +967,12 @@ export function createFundModeController({
     }
   }
 
-  async function refreshState(hasMessages = false, { autoSyncTemp = false } = {}) {
+  async function refreshState(hasMessages = false, { autoSyncTemp = false, syncAccount = false } = {}) {
     lastHasMessages = Boolean(hasMessages);
     config = await loadFundModeConfig(storage);
+    if (syncAccount && !hasFundModeApiKey(config)) {
+      config = await syncFundModeWithAccount({ storage });
+    }
     usage = await loadDailyFundUsage({ storage, now });
     const cachedTemp = await loadDailyMarketTemperature({ storage, now });
     if (cachedTemp && cachedTemp.hasData) {
@@ -994,7 +1012,7 @@ export function createFundModeController({
     syncMenuAndComposer();
     renderBar();
     renderWelcome(hasMessages);
-    if (active) void refreshState(hasMessages, { autoSyncTemp: true });
+    if (active) void refreshState(hasMessages, { autoSyncTemp: true, syncAccount: true });
     if (!silent) onModeChange?.(active);
     return active;
   }
@@ -1206,7 +1224,7 @@ export function createFundModeController({
   const onStorageChange = (changes, area) => {
     if (area !== 'local' || disposed) return;
     if (changes.fundModeConfig || changes.accountSession || changes.fundModeDailyUsage || changes.fundModeRemoteQuota || changes.fundModeDailyMarketTemp || changes.fundModeDailyFeed) {
-      void refreshState(lastHasMessages);
+      void refreshState(lastHasMessages, { autoSyncTemp: active });
     }
   };
 
@@ -1244,7 +1262,11 @@ export function createFundModeController({
       renderWelcome(hasMessages);
     },
     async ensureConfigured() {
-      config = await loadFundModeConfig(storage);
+      config = await syncFundModeWithAccount({ storage });
+      if (!disposed) {
+        renderBar();
+        renderWelcome(lastHasMessages);
+      }
       return hasFundModeApiKey(config);
     },
     dispose() {

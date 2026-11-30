@@ -6,6 +6,7 @@ import {
   loadFundModeConfig,
   loadOwnFundModeConfig,
   saveFundModeConfig,
+  syncFundModeWithAccount,
   testFundModeConnection,
 } from '../sidepanel/features/fund-mode/fund-mode-config.js';
 import { clearDailyMarketTemperature, loadDailyFundUsage } from '../sidepanel/features/fund-mode/fund-tool-cache.js';
@@ -63,6 +64,12 @@ export function installFundSettings(document = globalThis.document) {
     if (apiKeyInput) apiKeyInput.value = ownConfig.apiKey || '';
     if (endpointInput) endpointInput.value = ownConfig.endpoint || DEFAULT_YINGMI_ENDPOINT;
     await refreshSummary(effectiveConfig);
+    if (!hasFundModeApiKey(effectiveConfig)) {
+      const syncedConfig = await syncFundModeWithAccount();
+      if (!disposed && syncedConfig?.source === 'server-default') {
+        await refreshSummary(syncedConfig);
+      }
+    }
   }
 
   function currentDraft() {
@@ -102,12 +109,20 @@ export function installFundSettings(document = globalThis.document) {
   const onTest = async () => {
     if (busy || disposed) return;
     const draft = currentDraft();
-    const effective = await loadFundModeConfig();
+    let effective = await loadFundModeConfig();
+    if (!draft.apiKey && effective.source !== 'server-default') {
+      effective = await syncFundModeWithAccount({ force: true });
+    }
     if (disposed) return;
     const usingServerDefault = !draft.apiKey && effective.source === 'server-default';
     const testTarget = usingServerDefault
-      ? { endpoint: effective.endpoint, apiKey: effective.apiKey, authMode: effective.authMode }
-      : { endpoint: draft.endpoint, apiKey: draft.apiKey, authMode: 'x-api-key' };
+      ? {
+          endpoint: effective.endpoint,
+          apiKey: effective.apiKey,
+          authMode: effective.authMode,
+          accountServerUrl: effective.accountServerUrl,
+        }
+      : { endpoint: draft.endpoint, apiKey: draft.apiKey, authMode: 'x-api-key', accountServerUrl: '' };
     if (!testTarget.apiKey) {
       setFeedback('请先填写盈米 MCP API Key，或登录已启用默认盈米的账号。', 'error');
       apiKeyInput?.focus();
@@ -130,6 +145,7 @@ export function installFundSettings(document = globalThis.document) {
         endpoint: testTarget.endpoint,
         apiKey: testTarget.apiKey,
         authMode: testTarget.authMode,
+        accountServerUrl: testTarget.accountServerUrl,
         signal: testController.signal,
       });
       if (disposed) return;

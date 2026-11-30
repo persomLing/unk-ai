@@ -189,6 +189,7 @@ export async function createFundToolSession({
     endpoint: resolvedConfig.endpoint,
     apiKey: resolvedConfig.apiKey,
     authMode: resolvedConfig.authMode,
+    accountServerUrl: resolvedConfig.accountServerUrl,
     transport,
   });
 

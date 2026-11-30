@@ -892,14 +892,24 @@ async function streamCompletion({
     };
     let buffer = '';
 
+    const hasTerminalFinish = () => state.finishReason === 'stop' || (toolMode && state.finishReason === 'tool_calls');
+    let terminalGraceDone = false;
+
     const readNextChunk = () => {
       if (!receivedChunk || !idleEnabled) return wait(reader.read());
       let idleTimer;
+      const finishing = hasTerminalFinish();
+      const waitMs = finishing ? Math.min(streamIdleTimeoutMs, 2000) : streamIdleTimeoutMs;
       const readPromise = awaitWithAbort(reader.read(), streamSignal);
       readPromise.catch(() => {});
-      const idlePromise = new Promise((_, reject) => {
+      const idlePromise = new Promise((resolve, reject) => {
         idleTimer = setTimeout(() => {
           idleTimedOut = true;
+          if (finishing) {
+            terminalGraceDone = true;
+            resolve({ done: true, value: undefined });
+            return;
+          }
           const idleSeconds = Math.max(1, Math.round(streamIdleTimeoutMs / 1000));
           const error = new DOMException(
             `模型流式输出超过 ${idleSeconds} 秒无新内容，连接可能已中断，请重试。`,
@@ -907,7 +917,7 @@ async function streamCompletion({
           );
           streamController.abort(error);
           reject(error);
-        }, streamIdleTimeoutMs);
+        }, waitMs);
       });
       return Promise.race([readPromise, idlePromise]).finally(() => clearTimeout(idleTimer));
     };
@@ -915,7 +925,7 @@ async function streamCompletion({
     try {
       while (!state.done) {
         const { done, value } = await readNextChunk();
-        if (toolMode) streamSignal.throwIfAborted();
+        if (toolMode) (terminalGraceDone ? signal : streamSignal)?.throwIfAborted();
         if (done) break;
         if (value?.byteLength > 0) receivedChunk = true;
         diagnostic.chunk(value);
@@ -926,7 +936,7 @@ async function streamCompletion({
       buffer += decoder.decode();
       if (!state.done && buffer) drainEvents(buffer, state, true);
       flushContentBuffer(state);
-      if (toolMode) streamSignal.throwIfAborted();
+      if (toolMode) (terminalGraceDone ? signal : streamSignal)?.throwIfAborted();
       if (state.finishReason && state.finishReason !== 'stop' && !(toolMode && state.finishReason === 'tool_calls')) {
         diagnostic.reason('truncated');
         const reason = state.finishReason === 'length'
@@ -945,6 +955,9 @@ async function streamCompletion({
       diagnostic.emit('body-completed');
       return result;
     } finally {
+      if (terminalGraceDone) {
+        try { streamController.abort(new DOMException('Stream finished without [DONE]', 'AbortError')); } catch {}
+      }
       if (toolMode || idleTimedOut) {
         // Cancellation and idle timeouts must not wait for stalled stream cleanup.
         try { Promise.resolve(reader.cancel?.()).catch(() => {}); } catch {}
