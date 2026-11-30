@@ -5,6 +5,7 @@ const MAX_ERROR_LENGTH = 1000;
 const ENDPOINT_SUFFIX = /\/(?:chat\/completions|images\/(?:generations|edits)|models|web_search|web_fetch)\/?$/i;
 export const DEFAULT_WEB_SEARCH_ENDPOINT = 'web_search';
 export const DEFAULT_WEB_FETCH_ENDPOINT = 'web_fetch';
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000;
 export const IMAGE_SIZES = Object.freeze(['auto', '1024x1024', '1536x1024', '1024x1536']);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const RESEARCH_ENDPOINT_CANDIDATES = Object.freeze({
@@ -777,6 +778,7 @@ async function streamCompletion({
   reasoningEnabled,
   reasoningEffort,
   signal,
+  streamIdleTimeoutMs = DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   onDelta,
   onReasoning,
   toolMode = false,
@@ -816,109 +818,142 @@ async function streamCompletion({
   }
 
   const url = resolveApiUrl(endpointUrl, 'chat');
-  const wait = pending => toolMode ? awaitWithAbort(pending, signal) : pending;
-  signal?.throwIfAborted();
-  let response = await wait(fetchImpl(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  }));
-  if (toolMode) signal?.throwIfAborted();
+  const streamController = new AbortController();
+  const forwardAbort = () => streamController.abort(signal?.reason);
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  if (signal?.aborted) forwardAbort();
+  const streamSignal = streamController.signal;
+  const idleEnabled = Number.isFinite(streamIdleTimeoutMs) && streamIdleTimeoutMs > 0;
+  let receivedChunk = false;
+  let idleTimedOut = false;
 
-  if (!response.ok && body.reasoning_effort && [400, 422].includes(response.status)) {
-    const detail = await wait(response.text());
-    // Some OpenAI-compatible providers reject reasoning_effort although they
-    // expose reasoning models. Retry once without the optional capability.
-    if ((toolMode ? /reasoning|thinking/i : /reasoning|thinking|参数/i).test(detail)
-      && !(toolMode && /\btools?\b|tool_choice|function.call/i.test(detail))) {
-      diagnostic.emit('fallback', { reason: 'unsupported-parameter' });
-      const fallbackBody = { ...body };
-      delete fallbackBody.reasoning_effort;
-      if (toolMode) signal?.throwIfAborted();
-      response = await wait(fetchImpl(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(fallbackBody),
-        signal,
-      }));
-    } else {
-      const status = `${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
-      throw new Error(`LLM request failed (${status})${detail ? `: ${redact(detail, apiKey)}` : ''}`);
-    }
-  }
-
-  if (!response.ok) {
-    const detail = await wait(readErrorBody(response, apiKey));
-    const status = `${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
-    throw new Error(`LLM request failed (${status})${detail ? `: ${detail}` : ''}`);
-  }
-  if (!response.body) { diagnostic.reason('missing-body'); throw new Error('Streaming response body is unavailable.'); }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  const state = {
-    text: '',
-    reasoning: '',
-    done: false,
-    finishReason: null,
-    apiKey,
-    inThink: false,
-    contentBuffer: '',
-    diagnostic,
-    toolMode,
-    signal,
-    ...(toolMode ? { toolCalls: new Map(), eventIds: new Map(), rawContent: '', nativeReasoning: '' } : {}),
-    onDelta: diagnostic.active || toolMode ? (...args) => {
-      if (toolMode) signal?.throwIfAborted();
-      diagnostic.first('content'); onDelta?.(...args);
-    } : onDelta,
-    onReasoning: diagnostic.active || toolMode ? (...args) => {
-      if (toolMode) signal?.throwIfAborted();
-      diagnostic.first('reasoning'); onReasoning?.(...args);
-    } : onReasoning,
-  };
-  let buffer = '';
-
+  const wait = pending => toolMode ? awaitWithAbort(pending, streamSignal) : pending;
   try {
-    while (!state.done) {
-      const { done, value } = await wait(reader.read());
-      if (toolMode) signal?.throwIfAborted();
-      if (done) break;
-      diagnostic.chunk(value);
-      buffer += decoder.decode(value, { stream: true });
-      buffer = drainEvents(buffer, state);
+    streamSignal.throwIfAborted();
+    let response = await wait(fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: streamSignal,
+    }));
+    if (toolMode) streamSignal.throwIfAborted();
+
+    if (!response.ok && body.reasoning_effort && [400, 422].includes(response.status)) {
+      const detail = await wait(response.text());
+      // Some OpenAI-compatible providers reject reasoning_effort although they
+      // expose reasoning models. Retry once without the optional capability.
+      if ((toolMode ? /reasoning|thinking/i : /reasoning|thinking|参数/i).test(detail)
+        && !(toolMode && /\btools?\b|tool_choice|function.call/i.test(detail))) {
+        diagnostic.emit('fallback', { reason: 'unsupported-parameter' });
+        const fallbackBody = { ...body };
+        delete fallbackBody.reasoning_effort;
+        if (toolMode) streamSignal.throwIfAborted();
+        response = await wait(fetchImpl(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(fallbackBody),
+          signal: streamSignal,
+        }));
+      } else {
+        const status = `${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+        throw new Error(`LLM request failed (${status})${detail ? `: ${redact(detail, apiKey)}` : ''}`);
+      }
     }
 
-    buffer += decoder.decode();
-    if (!state.done && buffer) drainEvents(buffer, state, true);
-    flushContentBuffer(state);
-    if (toolMode) signal?.throwIfAborted();
-    if (state.finishReason && state.finishReason !== 'stop' && !(toolMode && state.finishReason === 'tool_calls')) {
-      diagnostic.reason('truncated');
-      const reason = state.finishReason === 'length'
-        ? '已达到模型输出上限，回答未完成。'
-        : state.finishReason === 'content_filter'
-          ? '模型服务中止了回答。'
-          : `模型以 ${state.finishReason} 结束，未返回完整文本回答。`;
-      throw new Error(reason);
+    if (!response.ok) {
+      const detail = await wait(readErrorBody(response, apiKey));
+      const status = `${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+      throw new Error(`LLM request failed (${status})${detail ? `: ${detail}` : ''}`);
     }
-    if (!state.done && state.finishReason !== 'stop' && !(toolMode && state.finishReason === 'tool_calls')) {
-      diagnostic.reason('truncated');
-      throw new Error('模型连接已结束，但没有收到完成标记，已保留部分回答。');
+    if (!response.body) { diagnostic.reason('missing-body'); throw new Error('Streaming response body is unavailable.'); }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const state = {
+      text: '',
+      reasoning: '',
+      done: false,
+      finishReason: null,
+      apiKey,
+      inThink: false,
+      contentBuffer: '',
+      diagnostic,
+      toolMode,
+      signal: streamSignal,
+      ...(toolMode ? { toolCalls: new Map(), eventIds: new Map(), rawContent: '', nativeReasoning: '' } : {}),
+      onDelta: diagnostic.active || toolMode ? (...args) => {
+        if (toolMode) streamSignal.throwIfAborted();
+        diagnostic.first('content'); onDelta?.(...args);
+      } : onDelta,
+      onReasoning: diagnostic.active || toolMode ? (...args) => {
+        if (toolMode) streamSignal.throwIfAborted();
+        diagnostic.first('reasoning'); onReasoning?.(...args);
+      } : onReasoning,
+    };
+    let buffer = '';
+
+    const readNextChunk = () => {
+      if (!receivedChunk || !idleEnabled) return wait(reader.read());
+      let idleTimer;
+      const readPromise = awaitWithAbort(reader.read(), streamSignal);
+      readPromise.catch(() => {});
+      const idlePromise = new Promise((_, reject) => {
+        idleTimer = setTimeout(() => {
+          idleTimedOut = true;
+          const idleSeconds = Math.max(1, Math.round(streamIdleTimeoutMs / 1000));
+          const error = new DOMException(
+            `模型流式输出超过 ${idleSeconds} 秒无新内容，连接可能已中断，请重试。`,
+            'TimeoutError',
+          );
+          streamController.abort(error);
+          reject(error);
+        }, streamIdleTimeoutMs);
+      });
+      return Promise.race([readPromise, idlePromise]).finally(() => clearTimeout(idleTimer));
+    };
+
+    try {
+      while (!state.done) {
+        const { done, value } = await readNextChunk();
+        if (toolMode) streamSignal.throwIfAborted();
+        if (done) break;
+        if (value?.byteLength > 0) receivedChunk = true;
+        diagnostic.chunk(value);
+        buffer += decoder.decode(value, { stream: true });
+        buffer = drainEvents(buffer, state);
+      }
+
+      buffer += decoder.decode();
+      if (!state.done && buffer) drainEvents(buffer, state, true);
+      flushContentBuffer(state);
+      if (toolMode) streamSignal.throwIfAborted();
+      if (state.finishReason && state.finishReason !== 'stop' && !(toolMode && state.finishReason === 'tool_calls')) {
+        diagnostic.reason('truncated');
+        const reason = state.finishReason === 'length'
+          ? '已达到模型输出上限，回答未完成。'
+          : state.finishReason === 'content_filter'
+            ? '模型服务中止了回答。'
+            : `模型以 ${state.finishReason} 结束，未返回完整文本回答。`;
+        throw new Error(reason);
+      }
+      if (!state.done && state.finishReason !== 'stop' && !(toolMode && state.finishReason === 'tool_calls')) {
+        diagnostic.reason('truncated');
+        throw new Error('模型连接已结束，但没有收到完成标记，已保留部分回答。');
+      }
+      const result = toolMode ? completeToolTurn(state) : state.text;
+      if (!toolMode && !state.text.trim()) diagnostic.reason(state.reasoning.trim() ? 'reasoning-only' : 'empty');
+      diagnostic.emit('body-completed');
+      return result;
+    } finally {
+      if (toolMode || idleTimedOut) {
+        // Cancellation and idle timeouts must not wait for stalled stream cleanup.
+        try { Promise.resolve(reader.cancel?.()).catch(() => {}); } catch {}
+      } else await reader.cancel?.().catch(() => {});
+      if (toolMode || idleTimedOut) { try { reader.releaseLock(); } catch {} }
+      else reader.releaseLock();
     }
-    const result = toolMode ? completeToolTurn(state) : state.text;
-    if (!toolMode && !state.text.trim()) diagnostic.reason(state.reasoning.trim() ? 'reasoning-only' : 'empty');
-    diagnostic.emit('body-completed');
-    return result;
   } finally {
-    if (toolMode) {
-      // Cancellation must not wait for a provider or reader cleanup that may
-      // itself stall. Observe cleanup failures without reopening the request.
-      try { Promise.resolve(reader.cancel?.()).catch(() => {}); } catch {}
-    } else await reader.cancel?.().catch(() => {});
-    if (toolMode) { try { reader.releaseLock(); } catch {} }
-    else reader.releaseLock();
+    signal?.removeEventListener('abort', forwardAbort);
   }
 }
 

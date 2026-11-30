@@ -19,13 +19,17 @@ export function visualAttachmentsFromResponse(response, page, scope = 'page') {
     scope,
     fullPage: scope === 'page',
   });
-  return uniqBy(captures.map((capture) => prepareImageDataUrl(dataUrlOf(capture), {
-    name: `${scope === 'page' ? '页面' : '画面'}-${Date.now()}.jpg`,
+  const stamp = Date.now();
+  return uniqBy(captures.map((capture, index) => prepareImageDataUrl(dataUrlOf(capture), {
+    name: Number.isInteger(capture?.pageNumber)
+      ? `PDF-第${capture.pageNumber}页-${stamp}.jpg`
+      : `${scope === 'page' ? '页面' : '画面'}-${stamp}${captures.length > 1 ? `-${index + 1}` : ''}.jpg`,
     pageTitle: capture.pageTitle || page?.title,
     pageUrl: capture.pageUrl || page?.url,
     source: 'auto-visual-context',
   })).map((attachment, index) => ({
     ...attachment,
+    caption: captures[index]?.caption || attachment.caption || '',
     scope: captures[index]?.scope || scope,
     fullPage: Boolean(captures[index]?.fullPage),
   })), (item) => item.name);

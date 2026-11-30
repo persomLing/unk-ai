@@ -1,8 +1,18 @@
 const VISUAL_CUES = /(?:图|图表|图片|照片|截图|画面|视觉|布局|颜色|配色|连线|流程|箭头|坐标|曲线|趋势|界面|排版|设计稿|canvas|svg|chart|graph|image|layout|screenshot)/i;
 const TEXT_ONLY_CUES = /(?:总结|概括|提炼|归纳|主要内容|核心观点|关键结论|讲了什么|翻译|润色|改写|引用|文字|正文|段落|代码|表格中的数据)/i;
+const PURE_TEXT_TRANSFORM_CUES = /^(?:请)?(?:帮我)?(?:把.*)?(?:翻译|润色|改写|纠错)/i;
 
 function text(value, limit = 500) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+}
+
+export function hasAutoViewportVisualSignal(page) {
+  return Boolean(page?.visualSignal?.hasVisibleVideo || page?.visualSignal?.visualDominant);
+}
+
+export function shouldAutoCaptureViewport(question, page) {
+  const prompt = text(question, 4000);
+  return Boolean(prompt && hasAutoViewportVisualSignal(page) && !PURE_TEXT_TRANSFORM_CUES.test(prompt));
 }
 
 /**
@@ -13,6 +23,7 @@ export function needsVisualPreflight(question, page) {
   const prompt = text(question, 4000);
   if (!prompt) return false;
   if (VISUAL_CUES.test(prompt)) return true;
+  if (hasAutoViewportVisualSignal(page) && !PURE_TEXT_TRANSFORM_CUES.test(prompt)) return true;
   if (TEXT_ONLY_CUES.test(prompt)) return false;
   // Figure metadata alone is not enough. Summaries and general reading tasks
   // rely on extracted text; screenshots are for explicit visual questions.
@@ -63,6 +74,14 @@ export function localVisualDecision(question, page) {
       return { screenshot: true, scope: 'viewport', reason: '问题涉及当前画面' };
     }
     return { screenshot: true, scope: 'page', reason: '问题涉及页面视觉内容' };
+  }
+  if (hasAutoViewportVisualSignal(page) && !PURE_TEXT_TRANSFORM_CUES.test(prompt)) {
+    return {
+      screenshot: true,
+      scope: 'viewport',
+      reason: page?.visualSignal?.hasVisibleVideo ? '当前页包含可见视频画面' : '当前页以视觉画面为主',
+      direct: true,
+    };
   }
   return { screenshot: false, scope: 'none', reason: '纯文字问题' };
 }

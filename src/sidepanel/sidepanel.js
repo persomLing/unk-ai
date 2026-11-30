@@ -91,16 +91,19 @@ import {
   prepareImageDataUrl,
   safeAttachmentDataUrl,
 } from '../utils/attachments.js';
-import { readPdfFromUrl } from '../utils/pdf-reader.js';
+import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.js';
 import { findOpenTabForSource, pageTargetFields } from '../utils/page-target.js';
 import { normalizePageUrl, resolvePageSource } from './features/page-reading/page-source.js';
+import { createPageCitationNavigator } from './features/page-reading/page-citation-locate.js';
 import { createComposerAddMenu } from './features/composer/composer-add-menu.js';
 import { createImageDraft } from './features/composer/image-draft.js';
 import { createSendMotion } from './features/composer/send-motion.js';
 import { createReadingCompanion } from './features/composer/reading-companion.js';
 import { createSlashCommandPalette } from './features/composer/slash-commands.js';
 import './features/composer/slash-commands.css';
-import { createMultiTabCompare } from './features/page-reading/multi-tab-compare.js';
+import { createTabMentionPalette, replaceTabMentionToken } from './features/composer/tab-mention.js';
+import './features/composer/tab-mention.css';
+import { createMultiTabCompare, formatMultiTabDocument } from './features/page-reading/multi-tab-compare.js';
 import './features/page-reading/multi-tab-compare.css';
 import { createFundModeController, FUND_WORKFLOW_ITEMS, MARKET_TEMP_PROMPT_SCENARIO } from './features/fund-mode/fund-mode-ui.js';
 import './features/fund-mode/fund-mode.css';
@@ -120,6 +123,10 @@ import {
   normalizePageSelection,
   shouldReleaseSelection,
 } from '../utils/selection.js';
+import {
+  pageSelectionBelongsToTab,
+  createPageSelectionLocator,
+} from './features/page-reading/page-selection-sync.js';
 import {
   welcomePromptsFor,
 } from './features/welcome/welcome-prompts.js';
@@ -438,6 +445,14 @@ function recallQueueItem() {
 
 async function processQueue() { return application.conversations.processQueue(); }
 let selectionClearing = false;
+let activeTabResolved = false;
+let selectionSyncGeneration = 0;
+const pageSelectionLocator = createPageSelectionLocator({
+  queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
+  sendMessage: message => chrome.runtime.sendMessage(message),
+  onSyncSelection: value => setPageSelection(value),
+  onNotify: (message, kind) => toast(message, kind),
+});
 const turnNavigator = createTurnNavigator({
   stage: conversationStage,
   view: conversationView,
@@ -746,6 +761,8 @@ function renderPageSelection() {
     ? `来自：${selection.title}`
     : selection.url || (selection.source === 'conversation' ? '对话回答' : '当前网页');
   chip.title = preview;
+  const locateButton = $('#locate-selection');
+  if (locateButton) locateButton.title = `点击定位到页面选中内容 · ${preview}`;
 }
 
 const welcomeView = createWelcomeView($('#welcome'));
@@ -829,7 +846,21 @@ function setPageSelection(value) {
   if (selectionClearing && value) return;
   // A late webpage-selection poll cannot replace an explicitly quoted answer.
   if (state.pageSelection?.source === 'conversation' && value?.source !== 'conversation') return;
-  const next = normalizePageSelection(value);
+  let next = normalizePageSelection(value);
+  const canCheckTabOwnership = typeof activeTabResolved === 'boolean' && activeTabResolved
+    && typeof pageSelectionBelongsToTab === 'function';
+  if (canCheckTabOwnership && next && next.source !== 'conversation'
+    && !pageSelectionBelongsToTab(next, state.activePageSignal)) {
+    next = null;
+  }
+  if (!next && canCheckTabOwnership && state.pageSelection && state.pageSelection.source !== 'conversation'
+    && !pageSelectionBelongsToTab(state.pageSelection, state.activePageSignal)) {
+    state.pageSelection = null;
+    state.articleQuoteDraftOwnerId = null;
+    renderPageSelection();
+    updateComposer();
+    return;
+  }
   if (JSON.stringify(next) === JSON.stringify(state.pageSelection)) return;
   state.pageSelection = next;
   state.articleQuoteDraftOwnerId = next?.source === 'conversation' ? state.conversation?.id || '' : null;
@@ -865,7 +896,7 @@ function toggleAttachMenu(open = $('#attach-menu').hidden) {
   composerAddMenu?.close();
 }
 
-async function addAttachments(files, kind) {
+async function addAttachments(files, kind, extra = null) {
   const selected = Array.from(files || []);
   if (!selected.length || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return;
   const errorForDraft = () => pastedText.enabled && kind !== 'image' ? '生成图片只支持添加参考图。'
@@ -879,6 +910,7 @@ async function addAttachments(files, kind) {
     for (const file of selected) {
       try {
         const prepared = await operation.wait(prepareAttachment(file, kind));
+        if (extra && typeof extra === 'object') Object.assign(prepared, extra);
         const currentError = errorForDraft();
         if (currentError) throw new Error(currentError);
         if (pastedText.enabled) imageReferenceForGeneration([...state.attachments, prepared]);
@@ -1271,6 +1303,21 @@ function imageLayoutForReply(message, previousMessage) {
   return imageReplyLayout(previousMessage?.role === 'user' ? directImageForMessage(previousMessage)?.prompt : '');
 }
 
+function citationContextForReply(message, previousMessage, conversation) {
+  if (message?.role !== 'assistant') return null;
+  const sourceUrl = (previousMessage?.role === 'user' ? previousMessage.pageSource?.url : '')
+    || message.pageSource?.url
+    || '';
+  if (!sourceUrl) return null;
+  const page = conversation?.pageContext;
+  const matchesCurrentPage = Boolean(page?.url && normalizePageUrl(page.url) === normalizePageUrl(sourceUrl));
+  const anchors = matchesCurrentPage && Array.isArray(page.anchors) ? page.anchors : [];
+  const pdfPages = matchesCurrentPage ? (Number(page.structure?.pdf?.pageCount) || 0) : 0;
+  const pdfUrl = isPdfUrl(sourceUrl) ? sourceUrl : '';
+  if (!anchors.length && !pdfUrl) return { anchors: [], pdfPages: 0, pdfUrl: '', stale: true };
+  return { anchors, pdfPages, pdfUrl };
+}
+
 function renderConversation({ scroll = false } = {}) {
   if (state.rewoundCommand?.conversationId !== state.conversation?.id) state.rewoundCommand = null;
   videoTimestampNavigation?.sync();
@@ -1319,6 +1366,7 @@ function renderConversation({ scroll = false } = {}) {
       frameActions: videoFrameActionsFor(message, conversation, application.videoFrameRecovery),
       allowImageReference: true,
       imageLayout: imageLayoutForReply(message, conversation.messages[index - 1]),
+      citationContext: citationContextForReply(message, conversation.messages[index - 1], conversation),
     });
   }
   while (cursor) {
@@ -1476,6 +1524,7 @@ function activePageSignal(tab) {
 }
 
 function syncActivePageSignal(tab = null) {
+  activeTabResolved = true;
   const next = activePageSignal(tab);
   if (state.activePageSignal?.tabId !== next?.tabId || state.activePageSignal?.url !== next?.url) visualPreparation.cancel();
   const enabled = pageContextEnabledForNavigation(state.activePageSignal, next, state.pageContextPreference);
@@ -1483,6 +1532,12 @@ function syncActivePageSignal(tab = null) {
   const toggle = $('#composer-page-toggle');
   if (toggle) toggle.checked = enabled;
   state.activePageSignal = next;
+  if (state.pageSelection && state.pageSelection.source !== 'conversation'
+    && !pageSelectionBelongsToTab(state.pageSelection, next)) {
+    state.pageSelection = null;
+    renderPageSelection();
+    updateComposer();
+  }
   videoTimestampNavigation?.sync();
   renderWelcomePrompts();
   return next;
@@ -1993,6 +2048,7 @@ const composition = createSidepanelComposition({
     modelGateway,
     getProfile: activeChatProfile,
     sendMessage: (message) => chrome.runtime.sendMessage(message),
+    renderPdfPages: (url, pages, options) => renderPdfPagesToImages(url, pages, options),
     isBusy: () => state.preparingAttachments || Boolean(state.generatingId),
   },
   agent: {
@@ -2083,6 +2139,15 @@ const videoFrameActions = createVideoFrameActions({
 videoTimestampNavigation = createVideoTimestampNavigation({ root: messagesElement,
   getConversation: () => state.conversation, getPlaybackTarget: () => state.activePageSignal,
   connect: options => chrome.runtime.connect(options),
+  onNotice: (message, kind) => toast(message, kind),
+});
+const pageCitationNavigator = createPageCitationNavigator({
+  root: messagesElement,
+  getConversation: () => state.conversation,
+  queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
+  sendMessage: message => chrome.runtime.sendMessage(message),
+  updateTab: (tabId, props) => chrome.tabs.update(tabId, props),
+  reloadTab: tabId => chrome.tabs.reload(tabId),
   onNotice: (message, kind) => toast(message, kind),
 });
 function skillApplyBlockReason() {
@@ -2317,6 +2382,7 @@ function updateStreamingMessage(id) {
     followToPage: state.followToPage,
     showSuggestions: showSuggestionsFor(message, latestAssistant?.id, latestMessageRole),
     imageLayout: imageLayoutForReply(message, messages[index - 1]),
+    citationContext: citationContextForReply(message, messages[index - 1], state.conversation),
   });
   updateLatestVisibility();
 }
@@ -2445,6 +2511,7 @@ input.addEventListener('input', () => {
 });
 input.addEventListener('keydown', (event) => {
   if (slashCommands?.handleKeydown(event)) return;
+  if (tabMention?.handleKeydown(event)) return;
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     sendMessage();
@@ -2513,10 +2580,8 @@ const multiTabCompare = createMultiTabCompare({
   notify: (msg, kind) => toast(msg, kind),
   onApply: async formatted => {
     const file = new File([formatted.text], formatted.name, { type: 'text/markdown' });
-    await addAttachments([file], 'document');
-    state.pageContextPreference = false;
-    state.disablePageContext = true;
-    if (!String(input.value || '').trim()) {
+    await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' });
+    if (formatted.prompt && !String(input.value || '').trim()) {
       pastedText.setValue(formatted.prompt);
       state.draft = pastedText.getValue();
       resizeInput();
@@ -2620,7 +2685,7 @@ const slashCommands = createSlashCommandPalette({
     return [
       { id: 'fund', group: state.fundMode ? '基金研究 · 盈米 MCP' : '通用指令', command: '/fund', label: state.fundMode ? '退出基金模式' : '基金研究模式', description: state.fundMode ? '返回普通阅读与对话模式' : '开启盈米 MCP 金融基金研究工作台', icon: 'trending-up', keywords: ['jijin', 'fund', '基金', '理财', '盈米', 'mcp'] },
       ...fundOnlyCommands,
-      { id: 'compare', group: '通用指令', command: '/compare', label: '多页对比', description: '勾选 2–4 个标签页联合阅读并对比', icon: 'layers', keywords: ['duoye', 'duibi', '多页', '对比', 'tab'] },
+      { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
       { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
       { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '为当前 B 站视频生成中文笔记', icon: 'video', disabled: Boolean($('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
       { id: 'img', group: '通用指令', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
@@ -2651,6 +2716,60 @@ const slashCommands = createSlashCommandPalette({
         updateComposer();
         sendMessage();
       }
+    }
+  },
+});
+const tabMention = createTabMentionPalette({
+  input,
+  container: $('#composer'),
+  canOpen: () => !slashCommands.isOpen() && !state.generatingId && !state.isSubmitting && !state.preparingAttachments && !agentSlot?.isBusy() && !pastedText.enabled,
+  loadTabs: async () => {
+    const response = await chrome.runtime.sendMessage({ type: 'LIST_READABLE_TABS' });
+    if (response?.error) throw new Error(response.error);
+    return Array.isArray(response?.tabs) ? response.tabs : [];
+  },
+  onSelect: async (tab, mention) => {
+    const shortTitle = String(tab?.title || tab?.url || '标签页').trim().slice(0, 28) || '标签页';
+    const insertion = `「${shortTitle}」 `;
+    const replaced = replaceTabMentionToken(input.value, mention, insertion);
+    if (typeof input.setRangeText === 'function') {
+      input.setRangeText(insertion, mention.start, mention.end, 'end');
+    } else {
+      input.value = replaced.value;
+      input.setSelectionRange?.(replaced.caret, replaced.caret);
+    }
+    pastedText.handleInput();
+    input.focus();
+
+    const originConvId = state.conversation?.id;
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'EXTRACT_MULTIPLE_TABS',
+        tabs: [{ tabId: tab.id, expectedUrl: tab.url, title: tab.title }],
+      });
+      if (state.conversation?.id !== originConvId || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return;
+      if (response?.error) {
+        toast(`未能引用「${shortTitle}」：${response.error}`, 'error');
+        return;
+      }
+      const results = Array.isArray(response?.pages) ? response.pages : [];
+      const formatted = formatMultiTabDocument(results);
+      if (!formatted) {
+        const reason = results[0]?.error || '未读取到可用正文';
+        toast(`未能引用「${shortTitle}」：${reason}`, 'error');
+        return;
+      }
+      const beforeCount = state.attachments.length;
+      const file = new File([formatted.text], formatted.name, { type: 'text/markdown' });
+      await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' });
+      if (state.conversation?.id !== originConvId) return;
+      updateComposer();
+      if (state.attachments.length > beforeCount) {
+        toast(`已引用「${shortTitle}」，仅用于本轮提问。`);
+      }
+    } catch (error) {
+      if (state.conversation?.id !== originConvId) return;
+      toast(`未能引用「${shortTitle}」：${error?.message || '读取失败'}`, 'error');
     }
   },
 });
@@ -2936,6 +3055,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 $('#page-refresh')?.addEventListener('click', switchToActivePage);
+$('#locate-selection')?.addEventListener('click', () => { void pageSelectionLocator.locate(state.pageSelection); });
 $('#clear-selection').addEventListener('click', clearPageSelection);
 function renderAccountStatus() {
   const session = state.accountSession;
@@ -3257,7 +3377,12 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
     if (state.ready) void processQueue();
   }
   if (area === 'session' && Object.prototype.hasOwnProperty.call(changes, 'pageSelection')) {
-    setPageSelection(changes.pageSelection.newValue);
+    const nextSelection = changes.pageSelection.newValue;
+    if (!nextSelection) {
+      setPageSelection(null);
+    } else if (activeTabResolved && pageSelectionBelongsToTab(nextSelection, state.activePageSignal)) {
+      setPageSelection(nextSelection);
+    }
   }
   if (area === 'session' && Object.prototype.hasOwnProperty.call(changes, PAGE_SELECTION_ACTION_KEY)) {
     selectionExplainAction.receive(changes[PAGE_SELECTION_ACTION_KEY].newValue);
@@ -3282,11 +3407,13 @@ window.addEventListener('pagehide', () => {
   contextUsageTracker.dispose();
   composerAddMenu?.dispose();
   if (typeof slashCommands !== 'undefined') slashCommands.dispose();
+  if (typeof tabMention !== 'undefined') tabMention.dispose();
   if (typeof multiTabCompare !== 'undefined') multiTabCompare.dispose();
   if (typeof fundModeUi !== 'undefined') fundModeUi.dispose();
   videoNotesEntry?.dispose();
   videoFrameActions.dispose();
   videoTimestampNavigation?.dispose();
+  if (typeof pageCitationNavigator !== 'undefined') pageCitationNavigator.dispose();
   skillLibraryView.dispose();
   skillLibrary.dispose();
   if (typeof articleSelectionMenu !== 'undefined') articleSelectionMenu.dispose();
@@ -3352,7 +3479,6 @@ async function initialize() {
     if (composerPageToggle) composerPageToggle.checked = false;
     await waitStartup(initializeConversationSync(), '初始化会话同步');
     const session = await waitStartup(chrome.storage.session.get(['pageSelection', PAGE_SELECTION_ACTION_KEY]), '读取选区');
-    setPageSelection(session?.pageSelection);
     state.storageInfo = await waitStartup(getDirectoryInfo(), '读取文件夹状态');
     if (state.storageInfo.granted) await waitStartup(migrateLegacyConversations(), '兼容旧会话');
     const revision = configRevision;
@@ -3458,23 +3584,61 @@ async function initialize() {
 
 function startSelectionSync() {
   clearInterval(state.selectionPoll);
+  const refreshTabSelection = async (tab) => {
+    const generation = ++selectionSyncGeneration;
+    if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
+      setPageSelection(null);
+      return;
+    }
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: 'GET_PAGE_SELECTION',
+        tabId: tab.id,
+        expectedUrl: tab.url,
+      });
+      if (generation !== selectionSyncGeneration) return;
+      if (state.activePageSignal?.tabId !== tab.id || state.activePageSignal?.url !== tab.url) return;
+      if (result?.error === 'PAGE_CHANGED') {
+        setPageSelection(null);
+        return;
+      }
+      const selection = result?.selection || null;
+      if (!selection || !pageSelectionBelongsToTab(selection, tab)) {
+        setPageSelection(null);
+        return;
+      }
+      setPageSelection(selection);
+    } catch {
+      // A transient worker restart is not proof that the selection is gone.
+      // Keep the last good selection if it still belongs to the active tab.
+    }
+  };
   const syncCurrentTab = async () => {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       syncActivePageSignal(tab);
       updatePageToolbar();
+      await refreshTabSelection(tab);
     } catch {}
   };
   chrome.tabs?.onActivated?.addListener(() => { void syncCurrentTab(); });
   chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status === 'loading') {
       pageReadState.invalidate(tabId);
-      if (tabId === state.activePageSignal?.tabId) pageQuestionChoice.clear();
+      if (tabId === state.activePageSignal?.tabId) {
+        pageQuestionChoice.clear();
+        if (state.pageSelection && state.pageSelection.source !== 'conversation') {
+          setPageSelection(null);
+        }
+      }
     }
     if (tabId === state.activePageSignal?.tabId && (changeInfo.url || changeInfo.status === 'loading')) visualPreparation.cancel();
     if (tab?.active && (changeInfo.url || changeInfo.title || changeInfo.favIconUrl || changeInfo.status === 'complete')) {
       syncActivePageSignal(tab);
       updatePageToolbar();
+      if (changeInfo.url || changeInfo.status === 'complete') {
+        void refreshTabSelection(tab);
+      }
     }
   });
   window.addEventListener('focus', () => { void syncCurrentTab(); });
@@ -3489,18 +3653,7 @@ function startSelectionSync() {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       syncActivePageSignal(tab);
       updatePageToolbar();
-      if (!tab?.id || !/^https?:/i.test(tab.url || '')) return;
-      const result = await chrome.runtime.sendMessage({ type: 'GET_PAGE_SELECTION', tabId: tab.id });
-      const selection = result?.selection || null;
-      if (!selection) {
-        if (state.pageSelection) {
-          const stable = (value) => String(value || '').replace(/#.*$/, '');
-          if (stable(state.pageSelection.url) !== stable(tab.url)) return;
-        }
-        setPageSelection(null);
-        return;
-      }
-      setPageSelection(selection);
+      await refreshTabSelection(tab);
     } catch {
       // A transient worker restart is not proof that the selection is gone.
       // Keep the last good selection; the next user interaction retries.
@@ -3512,7 +3665,10 @@ function watchSelectionInteractions() {
   const resync = () => setTimeout(async () => {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id || !/^https?:/i.test(tab.url || '')) return;
+      if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
+        setPageSelection(null);
+        return;
+      }
       const result = await chrome.runtime.sendMessage({ type: 'GET_PAGE_SELECTION', tabId: tab.id });
       setPageSelection(result?.selection || null);
     } catch {

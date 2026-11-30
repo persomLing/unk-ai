@@ -24,6 +24,7 @@ import { assertImageCommand, directImageForMessage, IMAGE_TURN_TIMEOUT_MS } from
 import { FUND_TURN_TIMEOUT_MS } from '../sidepanel/features/fund-mode/fund-answer-loop.js';
 import { createRetryPagePreparation } from './retry-page-preparation.js';
 import { createConversationQueue } from './conversation-queue.js';
+import { shouldAutoCaptureViewport } from '../utils/visual-intent.js';
 
 /** Application command service. The state object is a compatibility projection
  * consumed by the existing presenters; browser/storage are injected ports.
@@ -603,6 +604,8 @@ export function createConversationService(deps) {
         if (selection.visualsTruncated) toast(`选区共有 ${selection.visualCount} 张图片，本轮读取前 ${selection.visuals.length} 张。`);
       }
       const mentionsVisual = requestPage?.readingAssessment?.visualRecommended === true
+        || shouldAutoCaptureViewport(content, visualPage)
+        || Boolean(visualPage?.structure?.pdf && /(?:第\s*\d+\s*页|p\.?\s*\d+|page\s*\d+|公式|图|表|画面|chart|figure|diagram|formula)/i.test(content))
         || /截图|看图|看下图|图表|图片|界面|样式|长相|长什么样|视觉|颜色|排版/i.test(content);
       if (!researchEnabled && mentionsVisual && content && visualPage && !attachments.some((attachment) => attachment.type === 'image')) {
         const automatic = await waitForPreparation(autoVisualAttachments(content, visualPage, submissionController.signal, modelFor(submissionOwner)), '读取页面图片超时，请重试。');

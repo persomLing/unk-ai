@@ -3,12 +3,14 @@ import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.j
 import { awaitWithAbort } from '../../../utils/abortable.js';
 import { createModelGateway, createModelTransport } from '../../../app/model-gateway.js';
 import { localVisualDecision, needsVisualPreflight, parseVisualDecision } from '../../../utils/visual-intent.js';
+import { selectPdfVisualPages } from '../../../utils/pdf-reader.js';
 import { visualAttachmentsFromResponse, visualDecisionMessages } from './visual-slot.js';
 
 /** Optional visual context uses the submitting run's frozen model when supplied. */
 export function createAutoVisualSlot({
   getProfile,
   sendMessage,
+  renderPdfPages = null,
   fetchImpl,
   modelGateway = createModelGateway({ transport: createModelTransport({ fetchImpl }) }),
   isBusy = () => false,
@@ -65,6 +67,7 @@ export function createAutoVisualSlot({
     signal.throwIfAborted();
     const fallback = localVisualDecision(question, page);
     if (!needsVisualPreflight(question, page)) return { screenshot: false, scope: 'none', reason: '无需视觉判断' };
+    if (fallback?.direct === true) return fallback;
     if (!run) return fallback;
     try {
       const text = await run.request({
@@ -86,6 +89,23 @@ export function createAutoVisualSlot({
 
   function resolve(question, page, options = {}) {
     return withRun(options, async (run, signal) => {
+      if (page?.structure?.pdf) {
+        if (isBusy() || !page?.url || !run?.modelInfo.supportsVision || typeof renderPdfPages !== 'function') return [];
+        const wantsPdfVisual = needsVisualPreflight(question, page)
+          || /(?:第\s*\d+\s*页|p\.?\s*\d+|page\s*\d+|公式|图|表|页面|画面|chart|figure|diagram|formula)/i.test(String(question || ''));
+        if (!wantsPdfVisual) return [];
+        try {
+          const targetPages = selectPdfVisualPages(question, page, { maxPages: 2 });
+          if (!targetPages.length) return [];
+          const response = await awaitWithAbort(renderPdfPages(page.url, targetPages, { signal }), signal);
+          signal.throwIfAborted();
+          return compact(visualAttachmentsFromResponse(response, page, 'pdf-page'));
+        } catch (error) {
+          if (error?.name === 'AbortError' || signal.aborted) throw error;
+          signal.throwIfAborted();
+          return [];
+        }
+      }
       if (isBusy() || !Number.isInteger(page?.tabId) || !page?.url || !run?.modelInfo.supportsVision) return [];
       const target = pageTargetFields(page);
       const decision = await decideWithRun(question, page, run, signal, options.requestId);

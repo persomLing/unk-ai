@@ -171,11 +171,14 @@
         <div id="composer" class="composer">
           <div class="composer-draft">
           <div id="selection-chip" class="selection-chip" hidden>
+            <button id="locate-selection" class="selection-chip-body" type="button" aria-label="定位到页面中的选中内容" title="点击定位页面中选中的内容">
             <span class="selection-chip-icon"><i data-icon="quote"></i></span>
             <span class="selection-chip-copy">
               <strong id="selection-chip-title">已选择 1 项</strong>
               <small id="selection-chip-preview"></small>
             </span>
+              <span class="selection-chip-locate-hint" aria-hidden="true">定位</span>
+            </button>
             <button id="clear-selection" class="selection-chip-close" type="button" aria-label="取消选中内容" title="取消选中内容"><i data-icon="close"></i></button>
           </div>
           <div id="context-chip" class="context-chip" hidden></div>
@@ -206,7 +209,7 @@
                   <button type="button" role="menuitem" data-attach-kind="image"><i data-icon="image"></i><span class="add-menu-name">上传图片</span><span class="add-menu-description">也可直接粘贴</span></button>
                   <button type="button" role="menuitem" data-attach-kind="document"><i data-icon="file"></i><span class="add-menu-name">上传文档</span><span class="add-menu-description">PDF、Word、文本等</span></button>
                   <button id="generate-image-button" type="button" role="menuitem"><i data-icon="sparkles"></i><span class="add-menu-name">生成图片</span><span class="add-menu-description">添加生图指令</span></button>
-                  <button id="multi-tab-compare-button" type="button" role="menuitem"><i data-icon="layers"></i><span class="add-menu-name">多页对比</span><span class="add-menu-description">勾选 2–4 个标签联合阅读</span></button>
+                  <button id="multi-tab-compare-button" type="button" role="menuitem"><i data-icon="layers"></i><span class="add-menu-name">引用 / 对比标签页</span><span class="add-menu-description">按次勾选 1–4 个标签，或输入 @ 快速引用</span></button>
                   <button id="fund-mode-toggle" type="button" role="menuitem" aria-pressed="false"><i data-icon="trending-up"></i><span class="add-menu-name">基金研究模式</span><span class="add-menu-description">盈米 MCP 专业基金数据</span><i class="add-menu-check" data-icon="check"></i></button>
                   <div id="fund-menu-section" class="fund-add-section" role="group" aria-label="基金研究组合" hidden>
                     <div class="add-menu-heading" role="presentation">盈米投研 SOP 组合</div>

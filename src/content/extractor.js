@@ -455,6 +455,7 @@
       return {
         budget: normalizeBudget(budgetOrOptions.maxBudget ?? budgetOrOptions.budget),
         includeStructure: Boolean(budgetOrOptions.includeStructure || budgetOrOptions.structure),
+        includeAnchors: Boolean(budgetOrOptions.includeAnchors),
         includeLinks: budgetOrOptions.includeLinks !== false,
         limits: normalizeLimits(budgetOrOptions.limits ? { limits: budgetOrOptions.limits } : budgetOrOptions),
       };
@@ -462,6 +463,7 @@
     return {
       budget: normalizeBudget(budgetOrOptions),
       includeStructure: false,
+      includeAnchors: false,
       includeLinks: true,
       limits: normalizeLimits(),
     };
@@ -1007,6 +1009,275 @@
     }
   }
 
+  const COMMENT_PAGE_URL_RE = /^https?:\/\/(?:[^/]*\.)?(?:bilibili\.com\/video\/|youtube\.com\/watch|youtu\.be\/|x\.com\/|twitter\.com\/|reddit\.com\/|zhihu\.com\/|v2ex\.com\/t\/|news\.ycombinator\.com\/item|github\.com\/[^/]+\/[^/]+\/(?:issues|pull|discussions)\/)/i;
+
+  function rectIntersectsViewport(rect, view) {
+    if (!rect || !(rect.width > 0 && rect.height > 0)) return false;
+    const vh = Number(view?.innerHeight || 0);
+    const vw = Number(view?.innerWidth || 0);
+    if (vh <= 0) return true;
+    const horizOk = vw <= 0 || (rect.right > 0 && rect.left < vw);
+    return rect.bottom > 0 && rect.top < vh && horizOk;
+  }
+
+  function collectVideoPlayerContext(doc) {
+    if (!doc) return null;
+    const view = doc.defaultView;
+    const videos = matchingElements(doc, "video");
+    let primary = null;
+    let primaryArea = 0;
+    let primaryInViewport = false;
+    for (const video of videos) {
+      if (!video || video.isConnected === false || isHidden(video, doc)) continue;
+      if (typeof video.getBoundingClientRect === "function") {
+        const rect = video.getBoundingClientRect();
+        if (!rect || rect.width < 200 || rect.height < 120) continue;
+        const area = rect.width * rect.height;
+        const visible = rectIntersectsViewport(rect, view);
+        if (!primary || (visible && !primaryInViewport) || (visible === primaryInViewport && area > primaryArea)) {
+          primary = video;
+          primaryArea = area;
+          primaryInViewport = visible;
+        }
+      } else if (Number(video.duration) > 0 || Number(video.currentTime) > 0
+        || Number(video.readyState) > 0 || video.src || video.currentSrc) {
+        primary = video;
+        primaryInViewport = true;
+        break;
+      }
+    }
+    if (!primary) return null;
+
+    let chapter = "";
+    const chapterCandidates = matchingElements(
+      doc,
+      ".ytp-chapter-title-content, .bpx-player-ctrl-viewpoint, [class*='chapter-title'], [data-chapter-active='true']",
+    );
+    for (const node of chapterCandidates) {
+      if (!node || isHidden(node, doc)) continue;
+      const text = trimmedText(collectText(node, doc), 160);
+      if (text) { chapter = text; break; }
+    }
+
+    const subtitleLines = [];
+    const seenSubtitles = new Set();
+    let subtitlesTruncated = false;
+    let subtitleChars = 0;
+    const subtitleNodes = matchingElements(
+      doc,
+      ".bpx-player-subtitle-panel-text, .ytd-transcript-segment-renderer, [class*='subtitle-list'], [class*='transcript-segment']",
+    );
+    for (const node of subtitleNodes) {
+      if (!node || isHidden(node, doc)) continue;
+      const line = trimmedText(collectText(node, doc), 300);
+      if (!line || seenSubtitles.has(line)) continue;
+      if (subtitleChars + line.length + 1 > 2000) {
+        subtitlesTruncated = true;
+        break;
+      }
+      seenSubtitles.add(line);
+      subtitleLines.push(line);
+      subtitleChars += line.length + 1;
+    }
+
+    const descriptionLinks = [];
+    const seenHrefs = new Set();
+    const descLinks = matchingElements(
+      doc,
+      "#v_desc a, .video-desc-container a, #description-inner a, [class*='video-desc'] a",
+    );
+    for (const link of descLinks) {
+      if (!link || isHidden(link, doc)) continue;
+      const href = resolvePageUrl(getAttribute(link, "href"), doc);
+      if (!/^https?:\/\//i.test(href) || seenHrefs.has(href)) continue;
+      seenHrefs.add(href);
+      descriptionLinks.push({
+        text: trimmedText(collectText(link, doc), 120) || href,
+        href,
+      });
+      if (descriptionLinks.length >= 12) break;
+    }
+
+    const currentTime = Number.isFinite(Number(primary.currentTime)) ? Math.max(0, Math.floor(Number(primary.currentTime))) : 0;
+    const duration = Number.isFinite(Number(primary.duration)) && Number(primary.duration) > 0 ? Math.floor(Number(primary.duration)) : 0;
+    const playbackRate = Number.isFinite(Number(primary.playbackRate)) && Number(primary.playbackRate) > 0
+      ? Number(primary.playbackRate) : 1;
+    return {
+      currentTime,
+      duration,
+      paused: Boolean(primary.paused),
+      playbackRate,
+      inViewport: primaryInViewport,
+      ...(chapter ? { chapter } : {}),
+      ...(subtitleLines.length ? { subtitles: subtitleLines.join("\n"), subtitlesTruncated } : {}),
+      ...(descriptionLinks.length ? { descriptionLinks } : {}),
+    };
+  }
+
+  function collectViewportSlice(container, doc, bodyText, bodyTruncated) {
+    const view = doc?.defaultView;
+    const viewportHeight = Number(view?.innerHeight || 0);
+    if (!container || viewportHeight <= 0) return null;
+    if (!bodyTruncated && String(bodyText || "").length <= 2500) return null;
+
+    const candidates = matchingElements(
+      container,
+      "h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,dt,dd",
+    );
+    const chosen = [];
+    const seenText = new Set();
+    const parts = [];
+    let chars = 0;
+    let truncated = false;
+    for (let index = 0; index < Math.min(candidates.length, 600); index += 1) {
+      const el = candidates[index];
+      if (!el || isHidden(el, doc) || isNoise(el)) continue;
+      if (typeof el.getBoundingClientRect !== "function") continue;
+      const rect = el.getBoundingClientRect();
+      if (!rect || !(rect.width > 0 && rect.height > 0) || rect.bottom <= 0 || rect.top >= viewportHeight) continue;
+      if (chosen.some((prev) => contains(prev, el))) continue;
+      const text = collectText(el, doc).trim();
+      if (!text || seenText.has(text)) continue;
+      if (chars + text.length + 2 > 2500) {
+        const remaining = 2500 - chars - (parts.length ? 2 : 0);
+        if (remaining >= 40) parts.push(text.slice(0, remaining));
+        truncated = true;
+        break;
+      }
+      chosen.push(el);
+      seenText.add(text);
+      parts.push(text);
+      chars += text.length + (parts.length > 1 ? 2 : 0);
+    }
+    const output = parts.join("\n\n").trim();
+    return output ? { text: output, truncated } : null;
+  }
+
+  function isInteractiveOrScriptNoise(node) {
+    const tag = tagOf(node);
+    if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "NAV"].includes(tag)) {
+      return true;
+    }
+    const editable = getAttribute(node, "contenteditable");
+    return editable !== null && editable !== undefined && String(editable).toLowerCase() !== "false";
+  }
+
+  function collectCommentText(root, doc) {
+    if (!root || root.nodeType !== 1 || isHidden(root, doc) || isInteractiveOrScriptNoise(root)) return "";
+    const parts = [];
+    function walk(node) {
+      const type = node.nodeType == null ? 1 : node.nodeType;
+      if (type === 3 || type === 4) {
+        parts.push(node.nodeValue == null ? (node.data || "") : node.nodeValue);
+        return;
+      }
+      if (type !== 1) {
+        for (const child of childrenOf(node)) walk(child);
+        return;
+      }
+      if (isHidden(node, doc) || isInteractiveOrScriptNoise(node)) return;
+      const tag = tagOf(node);
+      if (tag === "BR") {
+        parts.push(" ");
+        return;
+      }
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock) parts.push(" ");
+      for (const child of childrenOf(node)) walk(child);
+      if (isBlock) parts.push(" ");
+    }
+    walk(root);
+    return parts.join("").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().slice(0, 500);
+  }
+
+  function collectPageComments(doc, url, hasVideo, bodyText) {
+    if (!doc) return null;
+    if (!hasVideo && !COMMENT_PAGE_URL_RE.test(String(url || ""))) return null;
+    const commentNodes = matchingElements(
+      doc,
+      "[data-testid='tweetText'], .reply-item, .root-reply-container, ytd-comment-thread-renderer #content-text, .comment-body, .CommentItem, [class*='comment-content'], [class*='reply-content'], shreddit-comment [slot='comment']",
+    );
+    const items = [];
+    const seen = new Set();
+    let chars = 0;
+    let truncated = false;
+    const normalizedBody = String(bodyText || "").replace(/\s+/g, " ");
+    for (const node of commentNodes) {
+      if (!node || isHidden(node, doc) || isInteractiveOrScriptNoise(node)) continue;
+      const text = collectCommentText(node, doc);
+      if (text.length < 4 || seen.has(text)) continue;
+      if (text.length > 40 && normalizedBody.includes(text)) continue;
+      if (items.length >= 15 || chars + text.length > 3000) {
+        truncated = true;
+        break;
+      }
+      seen.add(text);
+      items.push({ text });
+      chars += text.length;
+    }
+    return items.length ? { items, count: items.length, truncated, loadedOnly: true } : null;
+  }
+
+  function collectVisualSignal(doc, bodyText, videoPlayer) {
+    const hasVisibleVideo = Boolean(videoPlayer?.inViewport);
+    let visualDominant = false;
+    const compactLength = String(bodyText || "").replace(/\s+/g, "").length;
+    if (!hasVisibleVideo && doc && compactLength < 300) {
+      const view = doc.defaultView;
+      const media = matchingElements(doc, "canvas,img,svg");
+      for (let index = 0; index < Math.min(media.length, 60); index += 1) {
+        const el = media[index];
+        if (!el || isHidden(el, doc) || typeof el.getBoundingClientRect !== "function") continue;
+        const rect = el.getBoundingClientRect();
+        if (rect && rect.width >= 240 && rect.height >= 160 && rectIntersectsViewport(rect, view)) {
+          visualDominant = true;
+          break;
+        }
+      }
+      if (!visualDominant) {
+        const cards = matchingElements(doc, "[class*='card'], [class*='panel'], [class*='stat'], [class*='widget']");
+        let visibleCards = 0;
+        for (let index = 0; index < Math.min(cards.length, 60); index += 1) {
+          const el = cards[index];
+          if (!el || isHidden(el, doc) || typeof el.getBoundingClientRect !== "function") continue;
+          const rect = el.getBoundingClientRect();
+          if (rect && rect.width >= 120 && rect.height >= 60 && rectIntersectsViewport(rect, view)) {
+            visibleCards += 1;
+            if (visibleCards >= 4) { visualDominant = true; break; }
+          }
+        }
+      }
+    }
+    if (!hasVisibleVideo && !visualDominant) return null;
+    return { hasVisibleVideo, visualDominant };
+  }
+
+  function collectPageAnchors(container, doc) {
+    if (!container || !doc) return [];
+    const blocks = matchingElements(container, "h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr");
+    const chosen = [];
+    const anchors = [];
+    const seen = new Set();
+    for (let index = 0; index < Math.min(blocks.length, 800); index += 1) {
+      const el = blocks[index];
+      if (!el || isHidden(el, doc) || isNoise(el)) continue;
+      if (chosen.some((prev) => contains(prev, el))) continue;
+      const text = collectText(el, doc).replace(/\s+/g, " ").trim();
+      if (text.length < 8) continue;
+      const snippet = text.slice(0, 120);
+      if (seen.has(snippet)) continue;
+      chosen.push(el);
+      seen.add(snippet);
+      anchors.push({
+        id: `p${anchors.length + 1}`,
+        tag: tagOf(el).toLowerCase(),
+        text: snippet,
+      });
+      if (anchors.length >= 160) break;
+    }
+    return anchors;
+  }
+
   function extractPageContent(maxBudgetOrOptions = DEFAULT_BUDGET, maybeOptions) {
     const options = maybeOptions && typeof maybeOptions === "object"
       ? normalizeExtractOptions({ ...maybeOptions, maxBudget: maxBudgetOrOptions })
@@ -1022,6 +1293,10 @@
     const text = container ? collectAriaAwareText(container, doc) : "";
     const structure = collectStructure(container, doc);
     const result = truncateText(text, options.budget);
+    const videoPlayer = collectVideoPlayerContext(doc);
+    const viewportSlice = collectViewportSlice(container, doc, text, result.truncated);
+    const pageComments = collectPageComments(doc, url, Boolean(videoPlayer), result.text);
+    const visualSignal = collectVisualSignal(doc, result.text, videoPlayer);
     const output = {
       title,
       url,
@@ -1029,7 +1304,15 @@
       truncated: result.truncated,
       sections: structure.sections,
       figures: structure.figures,
+      ...(videoPlayer ? { videoPlayer } : {}),
+      ...(viewportSlice ? { viewportSlice } : {}),
+      ...(pageComments ? { pageComments } : {}),
+      ...(visualSignal ? { visualSignal } : {}),
     };
+    if (options.includeStructure || options.includeAnchors) {
+      const anchors = collectPageAnchors(container, doc);
+      if (anchors.length) output.anchors = anchors;
+    }
     if (options.includeStructure) {
       const semantics = collectSemanticStructure(container, doc, options.limits);
       output.structure = semantics;

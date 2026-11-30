@@ -111,7 +111,18 @@ export function agentContentForMessage(message) {
   return answer && !trail.includes(answer) ? `${trail}\n\n<assistant_summary>\n${answer}\n</assistant_summary>` : trail;
 }
 
-export function userContentForMessage(message) {
+const LEGACY_TAB_REF_NAME_RE = /^(?:多页对比-\d+个标签页|引用标签页(?:-.+)?)\.md$/;
+const LEGACY_TAB_REF_HEADER_RE = /^# (?:多标签页(?:联合|引用)资料（共 \d+ 页）|引用标签页资料)\r?\n> 以下内容为(?:从所选浏览器标签页提取|本次提问(?:单次)?引用)的外部(?:网页|浏览器标签页)正文/;
+
+function isTurnScopedTabReference(attachment) {
+  if (attachment?.type !== 'document') return false;
+  if (attachment.ephemeralScope === 'turn-tab-reference') return true;
+  const name = String(attachment.name || '').trim();
+  const text = String(attachment.text || '').trimStart();
+  return LEGACY_TAB_REF_NAME_RE.test(name) && LEGACY_TAB_REF_HEADER_RE.test(text);
+}
+
+export function userContentForMessage(message, { includeTurnScopedDocuments = true } = {}) {
   if (!message?.attachments?.length) return message?.content || '';
   let imageIndex = 0;
   const references = message.attachments.map((attachment) => {
@@ -119,6 +130,9 @@ export function userContentForMessage(message) {
       return `\n\n[用户上传了文件：${attachment.name}]`;
     }
     if (attachment.type === 'document') {
+      if (isTurnScopedTabReference(attachment) && !includeTurnScopedDocuments) {
+        return `\n\n[较早回合曾单次引用标签页：${String(attachment.name || '标签页')}（正文已按单轮规则释放）]`;
+      }
       return `\n\n<attachment name="${String(attachment.name).replaceAll('"', "'")}">\n${attachment.text || ''}\n</attachment>`;
     }
     if (attachment.type !== 'image') return '';
@@ -151,12 +165,13 @@ export function requestMessagesFor(conversation, beforeAssistantId, page, { requ
         content: (message.agent ? agentContentForMessage(message) : message.content) + sourceNote(messageSource(message), '这条历史回答的来源'),
       };
     }
-    const images = index === latestUserIndex && message.includeVisual !== false
+    const isLatestUser = index === latestUserIndex;
+    const images = isLatestUser && message.includeVisual !== false
       ? (message.attachments || [])
       .filter((attachment) => attachment.type === 'image' && safeAttachmentDataUrl(attachment.dataUrl))
       .slice(0, MAX_VISUAL_ATTACHMENTS)
       : [];
-    const files = index === latestUserIndex
+    const files = isLatestUser
       ? (message.attachments || [])
           .filter((attachment) => attachment.type === 'file' && attachment.dataUrl)
           .slice(0, 3)
@@ -165,7 +180,7 @@ export function requestMessagesFor(conversation, beforeAssistantId, page, { requ
       return {
         role: 'user',
         content: [
-          { type: 'text', text: userContentForMessage(message) + sourceNote(message.pageSource) },
+          { type: 'text', text: userContentForMessage(message, { includeTurnScopedDocuments: isLatestUser }) + sourceNote(message.pageSource) },
           ...files.map((file) => ({
             type: 'file',
             file: {
@@ -176,11 +191,11 @@ export function requestMessagesFor(conversation, beforeAssistantId, page, { requ
         ],
       };
     }
-    if (!images.length) return { role: 'user', content: userContentForMessage(message) + sourceNote(message.pageSource) };
+    if (!images.length) return { role: 'user', content: userContentForMessage(message, { includeTurnScopedDocuments: isLatestUser }) + sourceNote(message.pageSource) };
     return {
       role: 'user',
       content: [
-        { type: 'text', text: userContentForMessage(message) + sourceNote(message.pageSource) },
+        { type: 'text', text: userContentForMessage(message, { includeTurnScopedDocuments: isLatestUser }) + sourceNote(message.pageSource) },
         ...images.map((image) => ({
           type: 'image_url',
           image_url: { url: image.dataUrl },

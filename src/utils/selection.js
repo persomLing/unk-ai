@@ -1,4 +1,10 @@
 const MAX_SELECTION = 12000;
+const INVISIBLE_SELECTION_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD\u034F\u180E\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const EDGE_INVISIBLE_RE = /^[\s\u200B\u2060\uFEFF\u00AD]+|[\s\u200B\u2060\uFEFF\u00AD]+$/g;
+
+export function hasVisibleSelectionText(value) {
+  return Boolean(String(value || '').replace(INVISIBLE_SELECTION_RE, '').replace(/\s+/g, '').trim());
+}
 
 export const PAGE_SELECTION_ACTION_KEY = 'pageSelectionAction';
 export const PAGE_SELECTION_ACTION_VERSION = 1;
@@ -170,7 +176,8 @@ export function conversationSelectionContextForModel(value) {
 export function normalizePageSelection(value) {
   if (!value || typeof value !== "object") return null;
   if (value.source === 'conversation') return normalizeConversationSelection(value);
-  const text = String(value.text || "").replace(/\r\n?/g, "\n").trim();
+  const rawText = String(value.text || "").replace(/\r\n?/g, "\n").replace(EDGE_INVISIBLE_RE, "");
+  const text = hasVisibleSelectionText(rawText) ? rawText : "";
   const candidates = Array.isArray(value.visuals) ? value.visuals : [];
   const seen = new Set();
   const visuals = candidates.slice(0, 3).flatMap(item => {

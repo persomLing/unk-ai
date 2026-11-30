@@ -63,9 +63,9 @@ export function captureArticleSelection({ selection, root, conversation, now = (
     const answerIndex = conversation.messages.findIndex(message => message?.id === article.dataset?.messageId);
     const answer = conversation.messages[answerIndex];
     if (!answer || answer.role !== 'assistant') return null;
-    const hasIllustrations = Boolean(body.querySelectorAll?.('.message-illustrations')?.length);
-    const snapshot = hasIllustrations ? articleTextSnapshot(body) : null;
-    if (hasIllustrations && !snapshot) return null;
+    const hasDecorations = Boolean(body.querySelectorAll?.('.message-illustrations, [data-page-citation-decoration="true"]')?.length);
+    const snapshot = hasDecorations ? articleTextSnapshot(body) : null;
+    if (hasDecorations && !snapshot) return null;
     const textForRange = selectedRange => snapshot ? articleTextForRange(selectedRange, snapshot) : selectedRange.toString();
     const rawText = textForRange(range);
     const text = normalizedText(rawText);

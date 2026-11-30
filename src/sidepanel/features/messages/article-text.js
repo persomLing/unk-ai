@@ -11,7 +11,8 @@ export function isArticleDecoration(node) {
     || element?.closest?.('[data-mermaid-decoration="true"]')
     || element?.closest?.('[data-chart-decoration="true"]')
     || element?.closest?.('[data-reading-decoration="true"]')
-    || element?.closest?.('[data-table-decoration="true"]'),
+    || element?.closest?.('[data-table-decoration="true"]')
+    || element?.closest?.('[data-page-citation-decoration="true"]'),
   );
 }
 

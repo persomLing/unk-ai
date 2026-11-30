@@ -14,6 +14,13 @@ export function attachmentIcon(attachment) {
 export function attachmentDetail(attachment) {
   if (attachment?.type === 'skill') return 'Skill · 仅用于本次提问';
   if (attachment?.type === 'image') return `${attachment.width || '—'} × ${attachment.height || '—'}`;
+  if (attachment?.ephemeralScope === 'turn-tab-reference') {
+    return [
+      '仅用于本轮',
+      formatBytes(attachment?.size),
+      attachment?.truncated ? '内容已截断' : '',
+    ].filter(Boolean).join(' · ');
+  }
   return [
     formatBytes(attachment?.size),
     attachment?.pages ? `${attachment.pages} 页` : '',

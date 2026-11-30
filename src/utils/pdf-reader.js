@@ -316,7 +316,7 @@ async function loadPdfjs() {
   return pdfjsPromise;
 }
 
-async function openPdfDocument(bytes) {
+async function openPdfDocument(bytes, { forCanvas = false } = {}) {
   const pdfjs = await loadPdfjs();
   const cMapUrl = extensionAsset('pdfjs/cmaps/');
   const standardFontDataUrl = extensionAsset('pdfjs/standard_fonts/');
@@ -326,7 +326,7 @@ async function openPdfDocument(bytes) {
       data: bytes,
       isEvalSupported: false,
       useSystemFonts: true,
-      disableFontFace: true,
+      disableFontFace: !forCanvas,
       ...(cMapUrl ? { cMapUrl, cMapPacked: true } : {}),
       ...(standardFontDataUrl ? { standardFontDataUrl } : {}),
     });
@@ -410,6 +410,150 @@ export async function readPdfFromUrl(url, {
     maxBudget,
     capturedAt,
   });
+}
+
+export function selectPdfVisualPages(question, page, { maxPages = 2 } = {}) {
+  const cap = Math.max(1, Number(maxPages) || 2);
+  const totalPages = Math.max(0, Number(page?.structure?.pdf?.pageCount) || 0);
+  const clamp = (n) => (totalPages > 0 ? Math.min(totalPages, Math.max(1, n)) : Math.max(1, n));
+  const picked = [];
+  const pushPage = (num) => {
+    if (!Number.isInteger(num) || num < 1) return;
+    const bounded = clamp(num);
+    if (!picked.includes(bounded) && picked.length < cap) picked.push(bounded);
+  };
+
+  const prompt = String(question || '');
+  const rangePattern = /(?:第\s*(\d+)\s*[-–—~到至]\s*(\d+)\s*页|\bpages?\s*(\d+)\s*[-–—to]+\s*(\d+)\b)/gi;
+  let match;
+  while ((match = rangePattern.exec(prompt))) {
+    const start = Number(match[1] || match[3]);
+    const end = Number(match[2] || match[4]);
+    if (Number.isInteger(start) && Number.isInteger(end) && end >= start) {
+      for (let p = start; p <= Math.min(end, start + cap - 1); p += 1) pushPage(p);
+    }
+  }
+  const singlePattern = /(?:第\s*(\d+)\s*页|\bp\.?\s*(\d+)\b|\bpage\s*(\d+)\b)/gi;
+  while ((match = singlePattern.exec(prompt))) {
+    pushPage(Number(match[1] || match[2] || match[3]));
+  }
+  if (picked.length) return picked;
+
+  const urlMatch = String(page?.url || '').match(/#(?:.*&)?page=(\d+)/i);
+  if (urlMatch) {
+    pushPage(Number(urlMatch[1]));
+    if (picked.length) return picked;
+  }
+
+  const pageText = String(page?.text || '');
+  const sections = pageText.split(/\[第 (\d+) 页\]/);
+  for (let index = 1; index < sections.length; index += 2) {
+    const pageNum = Number(sections[index]);
+    const body = sections[index + 1] || '';
+    if (/(?:图表|图\s*\d|表\s*\d|figure|fig\.|table|chart|graph|公式)/i.test(body)) {
+      pushPage(pageNum);
+      if (picked.length >= cap) break;
+    }
+  }
+  if (picked.length) return picked;
+
+  if (totalPages >= 1 || pageText) pushPage(1);
+  return picked;
+}
+
+function dataUrlByteLength(dataUrl) {
+  const comma = String(dataUrl || '').indexOf(',');
+  if (comma < 0) return 0;
+  return Math.floor((dataUrl.length - comma - 1) * 0.75);
+}
+
+export async function renderPdfPagesToImages(url, pageNumbers, {
+  maxPages = 2,
+  maxEdge = 1600,
+  maxTotalBytes = 8 * 1024 * 1024,
+  signal,
+  readBytesImpl = readPdfBytes,
+  openDocumentImpl = openPdfDocument,
+  createCanvas = null,
+} = {}) {
+  signal?.throwIfAborted?.();
+  const cap = Math.max(1, Number(maxPages) || 2);
+  const requested = [];
+  for (const raw of Array.isArray(pageNumbers) ? pageNumbers : []) {
+    const num = Number(raw);
+    if (Number.isInteger(num) && num >= 1 && !requested.includes(num)) {
+      requested.push(num);
+      if (requested.length >= cap) break;
+    }
+  }
+  if (!requested.length) return { images: [] };
+
+  const bytes = await readBytesImpl(url, { signal });
+  signal?.throwIfAborted?.();
+  const pdfDoc = await openDocumentImpl(bytes, { forCanvas: true });
+  const images = [];
+  let totalBytes = 0;
+
+  try {
+    const totalPages = Math.max(1, Number(pdfDoc?.numPages) || 1);
+    const targets = [];
+    for (const num of requested) {
+      const clamped = Math.min(totalPages, Math.max(1, num));
+      if (!targets.includes(clamped)) targets.push(clamped);
+    }
+
+    for (const pageNumber of targets) {
+      signal?.throwIfAborted?.();
+      const pdfPage = await pdfDoc.getPage(pageNumber);
+      try {
+        const baseViewport = pdfPage.getViewport({ scale: 1 });
+        const longest = Math.max(1, Number(baseViewport?.width) || 1, Number(baseViewport?.height) || 1);
+        const scale = Math.min(2, maxEdge / longest);
+        const viewport = pdfPage.getViewport({ scale });
+        const width = Math.max(1, Math.round(Number(viewport?.width) || 1));
+        const height = Math.max(1, Math.round(Number(viewport?.height) || 1));
+        const canvas = createCanvas
+          ? createCanvas(width, height)
+          : globalThis.document?.createElement?.('canvas');
+        if (!canvas) throw new Error('当前环境无法创建 PDF 渲染画布。');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext?.('2d');
+        if (!context) throw new Error('无法获取 PDF 画布上下文。');
+        if (typeof context.fillRect === 'function') {
+          context.save?.();
+          context.fillStyle = '#ffffff';
+          context.fillRect(0, 0, width, height);
+          context.restore?.();
+        }
+        await pdfPage.render({ canvasContext: context, viewport }).promise;
+        signal?.throwIfAborted?.();
+
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        let bytesUsed = dataUrlByteLength(dataUrl);
+        if (totalBytes + bytesUsed > maxTotalBytes) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+          bytesUsed = dataUrlByteLength(dataUrl);
+        }
+        if (totalBytes + bytesUsed > maxTotalBytes) break;
+        totalBytes += bytesUsed;
+        images.push({
+          dataUrl,
+          pageNumber,
+          width,
+          height,
+          caption: `PDF 第 ${pageNumber} 页`,
+          scope: 'pdf-page',
+          pageUrl: url,
+        });
+      } finally {
+        pdfPage?.cleanup?.();
+      }
+    }
+    return { images };
+  } finally {
+    await Promise.resolve(pdfDoc?.destroy?.()).catch(() => {});
+  }
 }
 
 export async function readPdfFromFile(file, { maxBudget = 50000, title = '' } = {}) {

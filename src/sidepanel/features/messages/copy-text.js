@@ -3,6 +3,7 @@ import { cjkFriendlyEmphasis, safeDetailsBlock } from '../../../utils/markdown.j
 import { parseFundKpiSpec, parseFundStepsSpec } from '../fund-mode/fund-markdown-view.js';
 import { formatChartSpecPlainText, parseChartSpec } from '../charts/chart-spec.js';
 import { parseExampleSpec, parseQuizSpec, parseStepsSpec, READING_ALERT_LABELS } from './reading-enhancements.js';
+import { stripPageCitationTokens } from '../page-reading/page-citation-locate.js';
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false, typographer: false })
   .enable(['table', 'strikethrough'])
@@ -186,7 +187,7 @@ function renderBlock(node) {
 
 /** Plain clipboard text preserves structure and destinations, without HTML or DOM access. */
 export function markdownToPlainText(value) {
-  return renderBlocks(blockTree(markdown.parse(String(value ?? ''), {})));
+  return stripPageCitationTokens(renderBlocks(blockTree(markdown.parse(String(value ?? ''), {}))), { keepPdfLabel: true });
 }
 
 /** Capture strings once so later streaming updates cannot change a copy choice. */

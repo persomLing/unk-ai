@@ -2944,13 +2944,43 @@ img[data-image-preview]:focus-visible {
 
 .selection-chip {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 4px;
   margin: 0 0 9px;
-  padding: 8px 9px;
+  padding: 4px 5px 4px 4px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface-card);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.selection-chip:has(.selection-chip-body:hover),
+.selection-chip:has(.selection-chip-body:focus-visible) {
+  border-color: color-mix(in srgb, var(--teal) 45%, var(--line));
+}
+
+.selection-chip-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.selection-chip-body:hover {
+  background: color-mix(in srgb, var(--teal-soft) 55%, transparent);
+}
+
+.selection-chip-body:active {
+  transform: translateY(0.5px);
 }
 
 .selection-chip-icon {
@@ -2972,7 +3002,6 @@ img[data-image-preview]:focus-visible {
 .selection-chip-copy {
   min-width: 0;
   flex: 1;
-  padding-top: 2px;
 }
 
 .selection-chip-copy strong,
@@ -2996,9 +3025,27 @@ img[data-image-preview]:focus-visible {
   line-height: 1.4;
 }
 
+.selection-chip-locate-hint {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--teal-soft) 72%, transparent);
+  color: var(--teal);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.selection-chip-body:hover .selection-chip-locate-hint,
+.selection-chip-body:focus-visible .selection-chip-locate-hint {
+  background: var(--teal);
+  color: #fff;
+}
+
 .selection-chip-close {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
@@ -5447,4 +5494,55 @@ img[data-image-preview]:focus-visible {
 
 .try-next-chip:active {
   transform: translateX(1px) scale(.98);
+}
+
+.page-citation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 2px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--teal) 32%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--teal-soft) 78%, transparent);
+  color: var(--teal-dark, var(--teal));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+
+.page-citation-chip:hover,
+.page-citation-chip:focus-visible {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+}
+
+.page-citation-chip:active {
+  transform: scale(0.96);
+}
+
+.page-citation-chip.is-stale {
+  border-color: var(--line);
+  background: var(--surface-alt);
+  color: var(--muted);
+  cursor: default;
+}
+
+.page-citation-chip.is-stale:hover,
+.page-citation-chip.is-stale:focus-visible {
+  border-color: var(--line);
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.page-citation-static {
+  display: inline;
+  margin: 0 1px;
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: 600;
 }

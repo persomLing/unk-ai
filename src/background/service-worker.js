@@ -1323,6 +1323,89 @@ async function getBoundPageSelection(message) {
   return { ...selection, ...identity };
 }
 
+async function sendToBoundVisibleTab(message, sender, buildPayload, { timeoutMessage = '操作网页超时，请重试。', unavailableMessage = '无法操作当前网页，请重试。' } = {}) {
+  const extensionRoot = chrome.runtime.getURL('');
+  if (sender?.id !== chrome.runtime.id
+    || (sender?.tab && !String(sender.tab.url || '').startsWith(extensionRoot))
+    || !String(sender?.url || '').startsWith(extensionRoot)) {
+    return { ok: false, reason: 'FORBIDDEN', message: '网页定位只能由扩展界面触发。' };
+  }
+  const deadline = Date.now() + 5500;
+  const wait = async operation => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(timeoutMessage);
+    const value = await withTimeout(operation(), remaining, timeoutMessage);
+    if (Date.now() >= deadline) throw new Error(timeoutMessage);
+    return value;
+  };
+  try {
+    const tab = await wait(() => activeTab(message));
+    const identity = await wait(() => documentIdentity(tab, message));
+    await wait(() => assertCurrentDocument(identity, { visible: true }));
+    const payload = buildPayload(identity);
+    const send = () => wait(() => chrome.tabs.sendMessage(
+      identity.tabId,
+      payload,
+      { documentId: identity.documentId },
+    ));
+    let response;
+    try { response = await send(); }
+    catch {
+      await wait(() => assertCurrentDocument(identity, { visible: true }));
+      await wait(() => chrome.scripting.executeScript({
+        target: { tabId: identity.tabId, documentIds: [identity.documentId] },
+        files: ['content/page-selection.js'],
+        injectImmediately: true,
+      }));
+      await wait(() => assertCurrentDocument(identity, { visible: true }));
+      response = await send();
+    }
+    await wait(() => assertCurrentDocument(identity, { visible: true }));
+    if (!response || typeof response !== 'object') {
+      return { ok: false, reason: 'UNAVAILABLE', message: unavailableMessage };
+    }
+    return { response, identity };
+  } catch (error) {
+    if (error?.code === 'PAGE_CHANGED') {
+      return { ok: false, reason: 'PAGE_CHANGED', message: error.message };
+    }
+    throw error;
+  }
+}
+
+async function locateBoundPageSelection(message, sender) {
+  const outcome = await sendToBoundVisibleTab(
+    message,
+    sender,
+    () => ({ type: 'LOCATE_PAGE_SELECTION', expected: message.selection || null }),
+    { timeoutMessage: '定位网页选区超时，请重试。', unavailableMessage: '无法定位当前网页选区，请重试。' },
+  );
+  if (!outcome.response) return outcome;
+  const { response, identity } = outcome;
+  let selection = null;
+  if (response.selection?.text) {
+    assertPageTarget({ expectedUrl: identity.url }, response.selection);
+    selection = { ...response.selection, ...identity };
+  }
+  return { ...response, ...(selection ? { selection } : { selection: null }) };
+}
+
+async function locateBoundPageAnchor(message, sender) {
+  const outcome = await sendToBoundVisibleTab(
+    message,
+    sender,
+    () => ({
+      type: 'LOCATE_PAGE_ANCHOR',
+      anchorId: String(message.anchorId || ''),
+      snippet: String(message.snippet || ''),
+      tag: String(message.tag || ''),
+    }),
+    { timeoutMessage: '定位网页原文超时，请重试。', unavailableMessage: '未在当前页面找到对应原文段落。' },
+  );
+  if (!outcome.response) return outcome;
+  return outcome.response;
+}
+
 async function captureSiteResearch(message) {
   const tab = await activeTab(message);
   const identity = await documentIdentity(tab, message);
@@ -1335,6 +1418,16 @@ async function captureSiteResearch(message) {
   await assertCurrentDocument(identity);
   return { ...entry.result, ...identity };
 }
+
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  if (!Number.isInteger(tabId)) return;
+  Promise.resolve(chrome.storage.session?.get?.('pageSelection')).then((stored) => {
+    if (stored?.pageSelection?.tabId === tabId) {
+      return chrome.storage.session.remove('pageSelection');
+    }
+    return undefined;
+  }).catch(() => {});
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const networkMethod = message?.type === 'NETWORK_READING_START' ? 'start'
@@ -1371,8 +1464,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     const targets = Array.isArray(message.tabs) ? message.tabs.slice(0, 4) : [];
-    if (targets.length < 2) {
-      sendResponse({ error: '请至少选择 2 个标签页进行对比。' });
+    if (targets.length < 1) {
+      sendResponse({ error: '请至少选择 1 个标签页。' });
       return false;
     }
     Promise.all(targets.map(async target => {
@@ -1382,12 +1475,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           8000,
           '读取该标签页超时。',
         );
+        const title = page?.title || target.title || target.expectedUrl;
+        const url = page?.url || target.expectedUrl;
+        if (page?.pdf) {
+          return {
+            ok: false,
+            tabId: target.tabId,
+            title,
+            url,
+            error: '暂不支持直接引用 PDF 标签页，请切到该 PDF 后使用当前页阅读',
+          };
+        }
+        const content = String(page?.text || page?.content || '').trim();
+        const normalizedLength = content.replace(/\s+/g, ' ').trim().length;
+        if (!content || normalizedLength < 20) {
+          return {
+            ok: false,
+            tabId: target.tabId,
+            title,
+            url,
+            error: '未读取到可用正文',
+          };
+        }
         return {
           ok: true,
           tabId: target.tabId,
-          title: page?.title || target.title || target.expectedUrl,
-          url: page?.url || target.expectedUrl,
-          content: String(page?.content || ''),
+          title,
+          url,
+          content,
           truncated: Boolean(page?.truncated),
         };
       } catch (error) {
@@ -1537,11 +1652,57 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(error => sendResponse({ selection: null, error: error?.code || 'SELECTION_READ_FAILED', message: error?.message || '网页选区读取失败。' }));
     return true;
   }
+  if (message?.type === 'LOCATE_PAGE_SELECTION') {
+    if (!Number.isInteger(message.tabId)) {
+      sendResponse({ ok: false, reason: 'INVALID_TARGET', message: '缺少有效的页面标签标识。' });
+      return false;
+    }
+    withTimeout(locateBoundPageSelection(message, sender), 6000, '定位网页选区超时，请重试。')
+      .then(sendResponse)
+      .catch(error => sendResponse({
+        ok: false,
+        reason: error?.code || 'LOCATE_FAILED',
+        message: error?.message || '无法定位当前网页选区。',
+      }));
+    return true;
+  }
+  if (message?.type === 'LOCATE_PAGE_ANCHOR') {
+    if (!Number.isInteger(message.tabId)) {
+      sendResponse({ ok: false, reason: 'INVALID_TARGET', message: '缺少有效的页面标签标识。' });
+      return false;
+    }
+    withTimeout(locateBoundPageAnchor(message, sender), 6000, '定位网页原文超时，请重试。')
+      .then(sendResponse)
+      .catch(error => sendResponse({
+        ok: false,
+        reason: error?.code || 'LOCATE_FAILED',
+        message: error?.message || '无法定位网页原文段落。',
+      }));
+    return true;
+  }
   if (message?.type === 'PAGE_SELECTION_CHANGED') {
-    if (sender?.id === chrome.runtime.id && Number.isInteger(sender?.tab?.id)) {
-      chrome.storage.session.set({ pageSelection: message.payload ? { ...message.payload,
-        tabId: sender.tab.id, ...(sender.documentId ? { documentId: sender.documentId } : {}),
-        ...(sender.url ? { url: sender.url } : {}) } : null }).catch(() => {});
+    if (sender?.id === chrome.runtime.id
+      && Number.isInteger(sender?.tab?.id)
+      && !(Number.isInteger(sender?.frameId) && sender.frameId !== 0)
+      && sender.tab.active !== false) {
+      if (message.payload) {
+        chrome.storage.session.set({
+          pageSelection: {
+            ...message.payload,
+            tabId: sender.tab.id,
+            ...(sender.documentId ? { documentId: sender.documentId } : {}),
+            ...(sender.url ? { url: sender.url } : {}),
+          },
+        }).catch(() => {});
+      } else {
+        Promise.resolve(chrome.storage.session.get?.('pageSelection')).then((stored) => {
+          const current = stored?.pageSelection;
+          if (!current) return;
+          if (current.tabId !== sender.tab.id) return;
+          if (current.documentId && sender.documentId && current.documentId !== sender.documentId) return;
+          return chrome.storage.session.remove('pageSelection');
+        }).catch(() => {});
+      }
     }
     return false;
   }
@@ -1595,6 +1756,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         links: Array.isArray(page.links) ? page.links : [],
         tables: Array.isArray(page.structure?.tables) ? page.structure.tables : [],
         structure: page.structure && typeof page.structure === 'object' ? page.structure : null,
+        ...(page.videoPlayer ? { videoPlayer: page.videoPlayer } : {}),
+        ...(page.viewportSlice ? { viewportSlice: page.viewportSlice } : {}),
+        ...(page.pageComments ? { pageComments: page.pageComments } : {}),
+        ...(page.visualSignal ? { visualSignal: page.visualSignal } : {}),
+        ...(Array.isArray(page.anchors) && page.anchors.length ? { anchors: page.anchors } : {}),
         lazyMaterialization: page.lazyMaterialization || null,
         deepReading: page.deepReading || null,
       });
