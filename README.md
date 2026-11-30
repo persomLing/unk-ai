@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.3-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.4-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.3**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.4**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -42,7 +42,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 ## 核心能力
 
 ### 阅读、对比与视频笔记
-- **网页阅读与多页对比**：结合当前网页、PDF 或 GitHub 源码提问，按资料缺口补读并查看来源；支持通过「＋ → 多页对比」或 `/compare` 勾选 2–4 个标签页联合提取并横向对比。
+- **网页阅读、按次引用与双向定位**：结合当前网页、PDF 或 GitHub 源码提问，支持视频/图表视觉主导页的视口画面与评论区自动感知；PDF 图表问答按需渲染页图为视觉模型识图，AI 回答支持点击 `原文 §N` / `第 N 页` 反向定位原文或跳页；支持通过「＋ → 引用 / 对比标签页」（`/compare`）勾选 1–4 个标签或在输入框键入 `@` 按次快速引用（发完即释、不绑定持续共享）。
 - **B 站视频笔记**：把 B 站当前视频 / 当前 P 的字幕写成一篇独立讲解。字幕有充足容量时直接成稿，分批预读时优先保留关键条件和对应原句；代码示例标明来源，关键时间码可回看原视频，支持「截帧」视觉审阅配图。
 - **联网与页面操作**：按需搜索、核对来源（收尾协议异常时原地恢复重试，不重复检索）；在授权范围内辅助点击、输入和导航。
 
@@ -51,7 +51,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 - **结构化投研 SOP**：内置单基深度研报、专业选基与债基排雷、多基横向对比、持仓组合诊断回测、投顾策略追踪、家庭财务配置规划与费率交易日历，并支持一键核验当前浏览网页中的基金。数据工具为纯只读，模型服务需支持流式工具调用。
 
 ### 快捷交互与资料整理
-- **快捷输入与右键直达**：在输入框键入 `/` 可选快捷指令；在网页选中文字后，可从右键菜单解释、中英互译或提炼要点。
+- **快捷输入、选区定位与右键直达**：输入框键入 `/` 可选快捷指令、键入 `@` 可按次引用可读标签页；网页选区卡片支持点击「定位」滚回高亮原文，右键菜单可直接解释、中英互译或提炼核心要点。
 - **图片、文档与生图**：支持上传与粘贴资料；图片可滚轮缩放、拖动查看、单击关闭预览，长文本可预览和编辑；支持聊天生图与参考图引用生图。
 - **引用追问与 Skill 指南**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；可导入单文件 `SKILL.md`，检查兼容性后用于本次提问。
 - **图表与流程图**：在回答中查看 ECharts 图表和 Mermaid 图形，可放大或复制源码。
@@ -65,7 +65,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.3.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.4.zip`。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。
