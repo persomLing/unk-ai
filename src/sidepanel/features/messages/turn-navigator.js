@@ -145,6 +145,7 @@ export function createTurnNavigator({
   let turns = [];
   let conversationId = null;
   let previewTurnId = null;
+  let previewSource = null;
   let directoryOpen = false;
   let updateFrame = null;
   let hideTimer = null;
@@ -156,10 +157,20 @@ export function createTurnNavigator({
     return getConversation()?.id === conversationId;
   }
 
+  function currentPreviewAnchor() {
+    if (!previewTurnId) return null;
+    const escapedId = CSS.escape(previewTurnId);
+    if (previewSource === 'directory') {
+      return directory?.querySelector?.(`.turn-directory-row[data-turn-user-id="${escapedId}"]`) || null;
+    }
+    return rail.querySelector(`[data-turn-user-id="${escapedId}"]`) || null;
+  }
+
   function withdrawPreview() {
     clearTimer(hideTimer);
     hideTimer = null;
     previewTurnId = null;
+    previewSource = null;
     preview.hidden = true;
     preview.replaceChildren();
   }
@@ -168,8 +179,10 @@ export function createTurnNavigator({
     clearTimer(hideTimer);
     hideTimer = setTimer(() => {
       hideTimer = null;
+      const panel = directory?.querySelector?.('.turn-directory-panel');
+      const inDirectoryPanel = Boolean(panel && (panel.matches?.(':hover') || panel.contains?.(document.activeElement)));
       if (!rail.matches(':hover') && !preview.matches(':hover') && !rail.contains(document.activeElement)
-        && !preview.contains(document.activeElement)) withdrawPreview();
+        && !preview.contains(document.activeElement) && !inDirectoryPanel) withdrawPreview();
     }, HIDE_DELAY);
   }
 
@@ -177,8 +190,7 @@ export function createTurnNavigator({
     if (disposed || updateFrame !== null || preview.hidden) return;
     updateFrame = requestFrame(() => {
       updateFrame = null;
-      const button = rail.querySelector(`[data-turn-user-id="${CSS.escape(previewTurnId || '')}"]`);
-      positionPreview(button);
+      positionPreview(currentPreviewAnchor());
     });
   }
 
@@ -188,6 +200,31 @@ export function createTurnNavigator({
     const itemRect = button.getBoundingClientRect();
     const cardHeight = preview.offsetHeight;
     const cardWidth = preview.offsetWidth;
+    const panel = button.closest?.('.turn-directory-panel');
+    if (panel) {
+      const panelRect = panel.getBoundingClientRect();
+      const spaceLeft = panelRect.left - stageRect.left;
+      let top;
+      let left;
+      if (spaceLeft >= cardWidth + 16) {
+        left = Math.max(8, panelRect.left - stageRect.left - cardWidth - 10);
+        const maxTop = Math.max(8, stageRect.height - cardHeight - 8);
+        top = Math.max(8, Math.min(maxTop, itemRect.top - stageRect.top + itemRect.height / 2 - cardHeight / 2));
+      } else {
+        const spaceAbove = panelRect.top - stageRect.top - 8;
+        const spaceBelow = stageRect.bottom - panelRect.bottom - 8;
+        const preferredTop = (spaceAbove >= cardHeight + 8 || spaceAbove >= spaceBelow)
+          ? (panelRect.top - stageRect.top - cardHeight - 8)
+          : (panelRect.bottom - stageRect.top + 8);
+        const maxTop = Math.max(8, stageRect.height - cardHeight - 8);
+        top = Math.max(8, Math.min(maxTop, preferredTop));
+        const maxLeft = Math.max(8, stageRect.width - cardWidth - 8);
+        left = Math.max(8, Math.min(maxLeft, panelRect.right - stageRect.left - cardWidth));
+      }
+      preview.style.top = `${Math.round(top)}px`;
+      preview.style.left = `${Math.round(Math.max(0, left))}px`;
+      return;
+    }
     const maxTop = Math.max(8, stageRect.height - cardHeight - 8);
     const top = Math.max(8, Math.min(maxTop, itemRect.top - stageRect.top + itemRect.height / 2 - cardHeight / 2));
     const anchorLeft = itemRect.right ? itemRect.right - 18 : itemRect.left;
@@ -197,6 +234,7 @@ export function createTurnNavigator({
   }
 
   function renderPreview(turn, button) {
+    const wasHidden = preview.hidden;
     preview.replaceChildren();
     const index = turns.indexOf(turn);
     const meta = document.createElement('div');
@@ -231,13 +269,16 @@ export function createTurnNavigator({
       source.addEventListener('click', event => {
         event.stopPropagation();
         withdrawPreview();
+        closeDirectory();
         openSource(sourceUrl);
       });
       preview.append(source);
     }
     preview.dataset.previewTurn = turn.userId;
     previewTurnId = turn.userId;
+    previewSource = button?.closest?.('.turn-directory-panel') ? 'directory' : 'rail';
     preview.hidden = false;
+    if (!wasHidden) positionPreview(button);
     requestFrame(() => positionPreview(button));
   }
 
@@ -245,7 +286,8 @@ export function createTurnNavigator({
     clearTimer(hideTimer);
     hideTimer = null;
     const turn = turns.find(item => item.userId === button?.dataset.turnUserId);
-    if (!turn || previewTurnId === turn.userId && !preview.hidden) return;
+    const source = button?.closest?.('.turn-directory-panel') ? 'directory' : 'rail';
+    if (!turn || (previewTurnId === turn.userId && previewSource === source && !preview.hidden)) return;
     renderPreview(turn, button);
   }
 
@@ -263,6 +305,7 @@ export function createTurnNavigator({
   }
 
   function closeDirectory() {
+    if (previewSource === 'directory') withdrawPreview();
     if (!directoryOpen || !directory) return;
     directoryOpen = false;
     renderDirectory();
@@ -317,6 +360,7 @@ export function createTurnNavigator({
       event.stopPropagation();
       directoryOpen = !directoryOpen;
       if (directoryOpen) withdrawPreview();
+      else if (previewSource === 'directory') withdrawPreview();
       renderDirectory();
     });
 
@@ -352,9 +396,9 @@ export function createTurnNavigator({
         const textEl = doc.createElement('span');
         textEl.className = 'turn-directory-text';
         textEl.textContent = turn.question || '未命名提问';
-        textEl.title = turn.question || '';
 
         row.append(timeEl, textEl);
+        row.addEventListener('pointerenter', () => showPreview(row));
         row.addEventListener('click', () => {
           navigateToTurn(turn);
           closeDirectory();
@@ -363,6 +407,8 @@ export function createTurnNavigator({
       });
 
       panel.append(header, list);
+      panel.addEventListener('pointerleave', scheduleWithdraw);
+      list.addEventListener('scroll', scheduleUpdate, { passive: true });
       children.push(panel);
     }
 
@@ -395,6 +441,16 @@ export function createTurnNavigator({
     if (button) showPreview(button);
   }
 
+  function onDirectoryPointerOver(event) {
+    const row = event.target?.closest?.('.turn-directory-row');
+    if (row) showPreview(row);
+  }
+
+  function onDirectoryFocusIn(event) {
+    const row = event.target?.closest?.('.turn-directory-row');
+    if (row) showPreview(row);
+  }
+
   function onKeyDown(event) {
     const buttons = [...rail.querySelectorAll('.turn-navigator-item')];
     const index = buttons.indexOf(document.activeElement);
@@ -409,8 +465,24 @@ export function createTurnNavigator({
     buttons[next]?.focus();
   }
 
+  function onDirectoryKeyDown(event) {
+    if (!directory) return;
+    if (event.key === 'Escape') {
+      closeDirectory();
+      directory.querySelector('.turn-directory-dash')?.focus?.();
+      return;
+    }
+    const rows = [...directory.querySelectorAll('.turn-directory-row')];
+    const index = rows.indexOf(document.activeElement);
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || index < 0) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+      : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+    rows[next]?.focus();
+  }
+
   function onDocumentPointerDown(event) {
-    if (directoryOpen && directory && !directory.contains(event.target)) {
+    if (directoryOpen && directory && !directory.contains(event.target) && !preview.contains(event.target)) {
       closeDirectory();
     }
   }
@@ -444,8 +516,7 @@ export function createTurnNavigator({
     scheduleUpdate();
     positionDirectory();
     if (!preview.hidden) {
-      const button = rail.querySelector(`[data-turn-user-id="${CSS.escape(previewTurnId || '')}"]`);
-      if (button) positionPreview(button);
+      positionPreview(currentPreviewAnchor());
     }
   }
 
@@ -454,6 +525,13 @@ export function createTurnNavigator({
   rail.addEventListener('focusin', onFocusIn);
   rail.addEventListener('focusout', scheduleWithdraw);
   rail.addEventListener('keydown', onKeyDown);
+  if (directory) {
+    directory.addEventListener('pointerover', onDirectoryPointerOver);
+    directory.addEventListener('pointerleave', scheduleWithdraw);
+    directory.addEventListener('focusin', onDirectoryFocusIn);
+    directory.addEventListener('focusout', scheduleWithdraw);
+    directory.addEventListener('keydown', onDirectoryKeyDown);
+  }
   preview.addEventListener('pointerenter', () => { clearTimer(hideTimer); hideTimer = null; });
   preview.addEventListener('pointerleave', scheduleWithdraw);
   preview.addEventListener('focusout', scheduleWithdraw);
@@ -485,6 +563,13 @@ export function createTurnNavigator({
       rail.removeEventListener('focusin', onFocusIn);
       rail.removeEventListener('focusout', scheduleWithdraw);
       rail.removeEventListener('keydown', onKeyDown);
+      if (directory) {
+        directory.removeEventListener('pointerover', onDirectoryPointerOver);
+        directory.removeEventListener('pointerleave', scheduleWithdraw);
+        directory.removeEventListener('focusin', onDirectoryFocusIn);
+        directory.removeEventListener('focusout', scheduleWithdraw);
+        directory.removeEventListener('keydown', onDirectoryKeyDown);
+      }
       preview.removeEventListener('keydown', onKeyDown);
       view.removeEventListener('scroll', scheduleUpdate);
       globalThis.document?.removeEventListener?.('pointerdown', onDocumentPointerDown);

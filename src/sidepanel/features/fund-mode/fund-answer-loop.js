@@ -44,6 +44,7 @@ const DEFAULT_TOOL_BUDGET_MS = Infinity;
 const MAX_BATCH_CALLS = 32;
 const MAX_BATCH_CONCURRENCY = 5;
 const MAX_PROTOCOL_RETRIES = 5;
+const MAX_TIMEOUT_RETRIES = 1;
 const MAX_STALLED_ROUNDS = 3;
 const SINGLE_TOOL_TIMEOUT_MS = 45000;
 const MODEL_REQUEST_TIMEOUT_MS = 180000;
@@ -466,6 +467,7 @@ export async function runFundResearchAnswer({
   let remainingToolMs = toolBudgetMs;
   let forceFinal = false;
   let protocolRetries = 0;
+  let timeoutRetries = 0;
   let stalledRounds = 0;
   const fundSources = [];
   const fundCharts = [];
@@ -491,10 +493,11 @@ export async function runFundResearchAnswer({
       const prefix = content;
       const reasoningPrefix = reasoning;
       let result;
+      let retryDueToProtocol = false;
       for (let attempt = 0; ; attempt++) {
         run.assertCurrent();
         const requestId = attempt === 0 ? `fund-answer-${round}` : `fund-answer-${round}-retry-${attempt}`;
-        const retryForceFinal = attempt > 0 && (exhausted || fundSources.length > 0);
+        const retryForceFinal = retryDueToProtocol && (exhausted || fundSources.length > 0);
         const attemptTools = retryForceFinal ? [] : tools;
         if (retryForceFinal) {
           budgetStatus.content = budgetInstructions(remoteCallsUsed, round, true, { maxToolRounds, maxRemoteCalls });
@@ -516,13 +519,25 @@ export async function runFundResearchAnswer({
         } catch (error) {
           run.assertCurrent();
           const deadlineRemaining = Number.isFinite(run.deadlineAt) ? run.deadlineAt - now() : Infinity;
-          if (!isRetryableToolProtocolError(error)
-            || hasSubstantiveContent(attemptContent)
-            || protocolRetries >= MAX_PROTOCOL_RETRIES
-            || deadlineRemaining <= 5000) {
+          const canRetryTimeout = error?.name === 'TimeoutError'
+            && !run.signal.aborted
+            && !hasSubstantiveContent(attemptContent)
+            && timeoutRetries < MAX_TIMEOUT_RETRIES
+            && deadlineRemaining > 5000;
+          const canRetryProtocol = isRetryableToolProtocolError(error)
+            && !hasSubstantiveContent(attemptContent)
+            && protocolRetries < MAX_PROTOCOL_RETRIES
+            && deadlineRemaining > 5000;
+          if (!canRetryTimeout && !canRetryProtocol) {
             throw error;
           }
-          protocolRetries++;
+          if (canRetryTimeout) {
+            timeoutRetries++;
+            retryDueToProtocol = false;
+          } else {
+            protocolRetries++;
+            retryDueToProtocol = true;
+          }
           if (attemptContent) onDelta?.('', prefix);
           if (attemptReasoning) onReasoning?.('', reasoningPrefix);
           run.phase('waiting-model');
@@ -540,6 +555,7 @@ export async function runFundResearchAnswer({
           throw new Error('模型在基金数据收尾时仍请求工具或响应异常中断，请重试。');
         }
         protocolRetries++;
+        retryDueToProtocol = true;
         if (result.content) onDelta?.('', prefix);
         if (result.reasoning) onReasoning?.('', reasoningPrefix);
         run.phase('waiting-model');

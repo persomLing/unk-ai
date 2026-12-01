@@ -170,26 +170,28 @@
         </div>
         <div id="composer" class="composer">
           <div class="composer-draft">
-          <div id="selection-chip" class="selection-chip" hidden>
-            <button id="locate-selection" class="selection-chip-body" type="button" aria-label="定位到页面中的选中内容" title="点击定位页面中选中的内容">
-            <span class="selection-chip-icon"><i data-icon="quote"></i></span>
-            <span class="selection-chip-copy">
-              <strong id="selection-chip-title">已选择 1 项</strong>
-              <small id="selection-chip-preview"></small>
-            </span>
-              <span class="selection-chip-locate-hint" aria-hidden="true">定位</span>
-            </button>
-            <button id="clear-selection" class="selection-chip-close" type="button" aria-label="取消选中内容" title="取消选中内容"><i data-icon="close"></i></button>
-          </div>
           <div id="context-chip" class="context-chip" hidden></div>
-          <div id="article-quote-draft" hidden></div>
-          <div id="attachment-list" class="attachment-list" aria-label="待发送附件" hidden></div>
-          <div id="pasted-text-list" class="pasted-text-list" hidden></div>
-          <div id="composer-image-mode" class="composer-image-mode" hidden>
-            <span class="composer-image-chip"><i data-icon="sparkles"></i><strong>生成图片</strong><button id="clear-image-mode" type="button" aria-label="退出生图模式" title="退出生图模式，保留提示词"><i data-icon="close"></i></button></span>
-            <small id="composer-image-scope">只使用提示词和参考图</small>
+          <div class="composer-tray">
+            <div id="composer-image-mode" class="composer-image-mode" hidden>
+              <span class="composer-image-chip"><i data-icon="sparkles"></i><strong>生成图片</strong><button id="clear-image-mode" type="button" aria-label="退出生图模式" title="退出生图模式，保留提示词"><i data-icon="close"></i></button></span>
+              <small id="composer-image-scope">只使用提示词和参考图</small>
+            </div>
+            <div id="fund-skill-chip" class="fund-skill-chip" hidden></div>
+            <div id="article-quote-draft" hidden></div>
+            <div id="selection-chip" class="selection-chip" hidden>
+              <button id="locate-selection" class="selection-chip-body" type="button" aria-label="定位到页面中的选中内容" title="点击定位页面中选中的内容">
+                <span class="selection-chip-icon"><i data-icon="globe"></i></span>
+                <span class="selection-chip-copy">
+                  <strong id="selection-chip-title">网页选区</strong>
+                  <small id="selection-chip-preview"></small>
+                </span>
+                <span class="selection-chip-locate-hint" aria-hidden="true">定位</span>
+              </button>
+              <button id="clear-selection" class="selection-chip-close" type="button" aria-label="取消选中内容" title="取消选中内容"><i data-icon="close"></i></button>
+            </div>
+            <div id="attachment-list" class="attachment-list" aria-label="待发送附件" hidden></div>
+            <div id="pasted-text-list" class="pasted-text-list" hidden></div>
           </div>
-          <div id="fund-skill-chip" class="fund-skill-chip" hidden></div>
           <textarea id="message-input" rows="1" maxlength="200000" placeholder="输入消息…" aria-label="输入消息"></textarea>
           <div id="composer-page-choice" class="composer-page-choice" role="group" aria-labelledby="composer-page-choice-text" hidden>
             <span id="composer-page-choice-text"></span>

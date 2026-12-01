@@ -5,7 +5,7 @@ const MAX_ERROR_LENGTH = 1000;
 const ENDPOINT_SUFFIX = /\/(?:chat\/completions|images\/(?:generations|edits)|models|web_search|web_fetch)\/?$/i;
 export const DEFAULT_WEB_SEARCH_ENDPOINT = 'web_search';
 export const DEFAULT_WEB_FETCH_ENDPOINT = 'web_fetch';
-export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000;
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 0;
 export const IMAGE_SIZES = Object.freeze(['auto', '1024x1024', '1536x1024', '1024x1536']);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const RESEARCH_ENDPOINT_CANDIDATES = Object.freeze({
@@ -893,13 +893,16 @@ async function streamCompletion({
     let buffer = '';
 
     const hasTerminalFinish = () => state.finishReason === 'stop' || (toolMode && state.finishReason === 'tool_calls');
+    const TERMINAL_FINISH_GRACE_MS = 2000;
     let terminalGraceDone = false;
 
     const readNextChunk = () => {
-      if (!receivedChunk || !idleEnabled) return wait(reader.read());
-      let idleTimer;
       const finishing = hasTerminalFinish();
-      const waitMs = finishing ? Math.min(streamIdleTimeoutMs, 2000) : streamIdleTimeoutMs;
+      if (!receivedChunk || (!idleEnabled && !finishing)) return wait(reader.read());
+      let idleTimer;
+      const waitMs = finishing
+        ? (idleEnabled ? Math.min(streamIdleTimeoutMs, TERMINAL_FINISH_GRACE_MS) : TERMINAL_FINISH_GRACE_MS)
+        : streamIdleTimeoutMs;
       const readPromise = awaitWithAbort(reader.read(), streamSignal);
       readPromise.catch(() => {});
       const idlePromise = new Promise((resolve, reject) => {

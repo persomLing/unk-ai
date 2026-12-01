@@ -174,13 +174,18 @@ function userMessageMarkup(message) {
   const body = !bodyText ? '' : shouldCollapseMessageText(bodyText)
     ? `<div class="user-text-preview" data-text-preview-candidate><div class="message-content user-text-preview-content" data-text-preview-content>${escape(bodyText).replace(/\r/g, '&#13;')}</div><span class="user-text-preview-more" aria-hidden="true" hidden>查看全文 ${icon('external')}</span></div>`
     : `<div class="message-content">${escapeHtml(bodyText)}</div>`;
-  const preview = String(message.selection?.text || '').replace(/\s+/g, ' ').slice(0, 180);
-  const annotations = message.selection?.sourceVersion === 2 ? articleQuotes(message.selection) : [];
-  const selection = annotations.length
-    ? `<details class="message-quote-bundle"><summary>${icon('quote')}<span>${annotations.length} 条引用注释</span></summary><ol>${annotations.map((quote, index) => `<li><span class="article-quote-number">${index + 1}</span><div><blockquote>${escapeHtml(quote.text)}</blockquote>${quote.comment ? `<p>${escapeHtml(quote.comment)}</p>` : '<small>仅引用原文</small>'}<small>${escapeHtml(quote.heading || quote.title || '对话回答')}</small></div></li>`).join('')}</ol></details>`
-    : message.selection
-    ? `<div class="message-selection"><span class="message-selection-icon">${icon('quote')}</span><div><strong>已选择文字</strong><small>${escapeHtml(preview)}${message.selection.text.length > 180 ? '…' : ''}</small></div></div>`
+  const quoteBundle = message.selection?.sourceVersion === 2 ? articleQuotes(message.selection) : [];
+  const quoteMarkup = quoteBundle.length
+    ? `<details class="message-quote-bundle"><summary>${icon('quote')}<span>${quoteBundle.length} 条引用注释</span></summary><ol>${quoteBundle.map((quote, index) => `<li><span class="article-quote-number">${index + 1}</span><div><blockquote>${escapeHtml(quote.text)}</blockquote>${quote.comment ? `<p>${escapeHtml(quote.comment)}</p>` : '<small>仅引用原文</small>'}<small>${escapeHtml(quote.heading || quote.title || '对话回答')}</small></div></li>`).join('')}</ol></details>`
+    : message.selection?.source === 'conversation'
+    ? `<div class="message-selection"><span class="message-selection-icon">${icon('quote')}</span><div><strong>已引用回答</strong><small>${escapeHtml(String(message.selection.text || '').replace(/\s+/g, ' ').slice(0, 180))}${String(message.selection.text || '').length > 180 ? '…' : ''}</small></div></div>`
     : '';
+  const webSelection = message.selection?.source === 'conversation' ? message.selection.webpageSelection : message.selection;
+  const preview = String(webSelection?.text || '').replace(/\s+/g, ' ').slice(0, 180);
+  const webSelectionMarkup = webSelection?.text
+    ? `<div class="message-selection is-web-selection"><span class="message-selection-icon">${icon('globe')}</span><div><strong>${escapeHtml(webSelection.title ? `网页选区 · ${webSelection.title}` : '网页选区')}</strong><small>${escapeHtml(preview)}${webSelection.text.length > 180 ? '…' : ''}</small></div></div>`
+    : '';
+  const selection = `${quoteMarkup}${webSelectionMarkup}`;
   const actions = `<div class="user-message-actions" role="group" aria-label="提问操作">
     <button class="user-action-btn" data-action="rewind" data-message-id="${message.id}" type="button" aria-label="回退并重新编辑" title="回退到此提问并编辑">
       ${icon('rewind')}

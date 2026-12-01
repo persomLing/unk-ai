@@ -35,20 +35,37 @@ export function restoreViewPosition(view, messages, saved, follow = false) {
     const panel = article?.querySelectorAll(item.selector)[item.index];
     if (!panel) continue;
     if (collapsedError(item.selector, panel)) {
-      panel.scrollTop = 0;
-      panel.scrollLeft = 0;
+      if (Math.abs(panel.scrollTop) > 0.5) panel.scrollTop = 0;
+      if (Math.abs(panel.scrollLeft) > 0.5) panel.scrollLeft = 0;
       continue;
     }
-    panel.scrollTop = item.atBottom ? Math.max(0, panel.scrollHeight - panel.clientHeight) : item.top;
-    panel.scrollLeft = item.left;
+    const targetTop = item.atBottom ? Math.max(0, panel.scrollHeight - panel.clientHeight) : item.top;
+    if (Math.abs(panel.scrollTop - targetTop) > 0.5) panel.scrollTop = targetTop;
+    if (Math.abs(panel.scrollLeft - item.left) > 0.5) panel.scrollLeft = item.left;
   }
-  view.dataset.scrollRestoringUntil = String(Date.now() + 100);
-  if (follow) view.scrollTop = view.scrollHeight;
-  else {
-    view.scrollTop = saved.top;
+  let moved = false;
+  if (follow) {
+    const maxTop = Math.max(0, view.scrollHeight - view.clientHeight);
+    if (Math.abs(view.scrollTop - maxTop) > 1) {
+      view.scrollTop = view.scrollHeight;
+      moved = true;
+    }
+  } else {
+    if (Math.abs(view.scrollTop - saved.top) > 1) {
+      view.scrollTop = saved.top;
+      moved = true;
+    }
     const anchor = articles.find(node => node.dataset.messageId === saved.anchorId);
     if (anchor && view.getBoundingClientRect) {
-      view.scrollTop += anchor.getBoundingClientRect().top - view.getBoundingClientRect().top - saved.offset;
+      const delta = anchor.getBoundingClientRect().top - view.getBoundingClientRect().top - saved.offset;
+      if (Math.abs(delta) > 0.5) {
+        view.scrollTop += delta;
+        moved = true;
+      }
     }
+  }
+  if (moved) {
+    view.dataset.scrollRestoringUntil = String(Date.now() + 100);
+    view.dataset.scrollRestoringTarget = String(Math.round(view.scrollTop));
   }
 }

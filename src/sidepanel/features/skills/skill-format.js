@@ -6,6 +6,19 @@ export const SKILL_LIMITS = Object.freeze({
 });
 
 const simpleKeys = new Set(['name', 'description', 'allowed-tools', 'metadata', 'license']);
+const descriptiveTextKeys = new Set(['title', 'summary']);
+const descriptiveMetaKeys = new Set([
+  'tags', 'created', 'updated', 'date', 'author', 'version',
+  'type', 'category', 'categories', 'lang', 'language', 'source',
+]);
+const EXTERNAL_TOOL_PATTERN = new RegExp([
+  '\\bmcp__[a-z0-9_-]+',
+  '\\b(?:call|use|invoke|connect(?:\\s+to)?|query|run|execute|enable|configure|attach|require(?:s|d)?|depends?\\s+on|via|through)\\b[^\\n]{0,40}\\bmcp(?:[_-][a-z0-9_-]+|\\s+(?:server|tool|client|endpoint|integration)s?)\\b',
+  '(?:使用|调用|连接|通过|借助|依赖|接入|启用|配置|需要)[^\\n]{0,24}MCP\\s*(?:服务|服务器|工具|接口|客户端|Server|Tool)',
+  '\\b(?:tools|functions)\\.[a-z_]\\w*\\s*\\(',
+  '\\b(?:tool_search|cua_repl|playwright-cli)\\b',
+  '\\bchrome\\.[a-z_]+\\.',
+].join('|'), 'i');
 const dangerousKeys = new Set(['__proto__', 'prototype', 'constructor']);
 const error = (message, code = 'ERR_SKILL_FORMAT') => Object.assign(new Error(message), { code });
 const excerpt = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 180);
@@ -83,6 +96,22 @@ function toolsField(group) {
   return values.every(item => item.ok && typeof item.value === 'string') ? values.map(item => item.value) : null;
 }
 
+function metadataFieldValue(group) {
+  if (group.value.trim()) {
+    if (group.children.some(line => line.trim() && !/^\s*#/.test(line))) return { ok: false };
+    const list = inlineList(group.value);
+    return list ? { ok: true, value: list } : scalar(group.value);
+  }
+  const lines = group.children.filter(line => line.trim() && !/^\s*#/.test(line));
+  if (!lines.length) return { ok: true, value: '' };
+  const items = lines.map(line => /^ +-[ ]+(.+)$/.exec(line));
+  if (items.some(item => !item)) return { ok: false };
+  const parsed = items.map(item => scalar(item[1]));
+  return parsed.every(item => item.ok && typeof item.value === 'string')
+    ? { ok: true, value: parsed.map(item => item.value) }
+    : { ok: false };
+}
+
 function readFrontmatter(lines, add) {
   const groups = [], seen = new Set();
   let current = null;
@@ -107,7 +136,7 @@ function readFrontmatter(lines, add) {
   }
   const fields = { metadata: {}, allowedTools: [] };
   for (const group of groups) {
-    if (!simpleKeys.has(group.key)) {
+    if (!simpleKeys.has(group.key) && !descriptiveTextKeys.has(group.key) && !descriptiveMetaKeys.has(group.key)) {
       add('needs-review', 'UNKNOWN_FIELD', `当前导入器尚未解释元数据字段 ${group.key}。`, group.key);
       continue;
     }
@@ -125,7 +154,8 @@ function readFrontmatter(lines, add) {
       const metadataKeys = new Set();
       for (const line of group.children.filter(line => line.trim() && !/^\s*#/.test(line))) {
         const match = /^ {2}([A-Za-z_][\w.-]*):\s*(.*)$/.exec(line);
-        if (!match || dangerousKeys.has(match?.[1]) || metadataKeys.has(match?.[1])) {
+        if (!match || dangerousKeys.has(match?.[1]) || metadataKeys.has(match?.[1])
+          || Object.prototype.hasOwnProperty.call(fields.metadata, match[1])) {
           add('needs-review', 'METADATA_STRUCTURE', 'metadata 中有嵌套、重复或未支持的字段，需要核对。', line);
           continue;
         }
@@ -137,12 +167,32 @@ function readFrontmatter(lines, add) {
       }
       continue;
     }
+    if (descriptiveMetaKeys.has(group.key)) {
+      const parsed = metadataFieldValue(group);
+      if (!parsed.ok) {
+        add('needs-review', 'METADATA_STRUCTURE', `${group.key} 中有尚未支持的值，需要核对。`, group.value || group.children.join(' '));
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(fields.metadata, group.key)) {
+        add('needs-review', 'DUPLICATE_FIELD', `元数据字段 ${group.key} 重复，不能确定应采用哪一份。`, group.key);
+      } else {
+        fields.metadata[group.key] = parsed.value;
+      }
+      continue;
+    }
     const parsed = textField(group);
     if (!parsed.ok || typeof parsed.value !== 'string') {
       add('needs-review', 'TEXT_FIELD_FORMAT', `${group.key} 必须使用当前支持的文本格式。`, group.value);
       continue;
     }
     fields[group.key] = parsed.value;
+    if (descriptiveTextKeys.has(group.key)) {
+      if (Object.prototype.hasOwnProperty.call(fields.metadata, group.key)) {
+        add('needs-review', 'DUPLICATE_FIELD', `元数据字段 ${group.key} 重复，不能确定应采用哪一份。`, group.key);
+      } else {
+        fields.metadata[group.key] = parsed.value;
+      }
+    }
   }
   return fields;
 }
@@ -156,7 +206,7 @@ function scanDependencies(raw, allowedTools, add) {
       '引用了本机路径或环境目录，浏览器扩展无法按该路径读取文件。'],
     ['PACKAGE_RESOURCE', /\b(?:scripts|references|assets|templates)\/[\w./%-]+|(?:\.\/|\.\.\/)[\w./%-]+/i,
       '依赖 Skill 包中的其他文件；本次只导入了一个 Markdown 文件。'],
-    ['EXTERNAL_TOOL', /\bmcp(?:__|[_-]|\s+(?:server|tool))|MCP\s*(?:服务|工具)|\b(?:tools|functions)\.[a-z_]\w*\s*\(|\b(?:tool_search|cua_repl|playwright-cli)\b|\bchrome\.[a-z_]+\./i,
+    ['EXTERNAL_TOOL', EXTERNAL_TOOL_PATTERN,
       '依赖 MCP、宿主或自动化工具，当前 Skill 接入没有这些执行接口。'],
     ['RUNTIME', /\b(?:run|execute|invoke|install|launch|require(?:s|d)?|depends? on)\b[^\n]{0,100}\b(?:python\d?|pip\d?|node(?:\.js)?|npm|npx|yarn|pnpm|bash|zsh|powershell|pwsh|shell|terminal|cli|ffmpeg|pandoc|libreoffice|docker)\b|(?:运行|执行|安装|启动|调用)[^\n]{0,55}(?:Python|Node(?:\.js)?|npm|npx|Shell|Bash|PowerShell|命令行|终端|脚本)/i,
       '要求执行本机命令、脚本或安装依赖，浏览器 Skill 暂不支持。'],
@@ -229,13 +279,17 @@ export function parseSkillMarkdown(source, { fileName = 'SKILL.md' } = {}) {
   } else add('needs-review', 'MISSING_FRONTMATTER', '没有找到 YAML 元数据，请补充 name 和 description 后使用。', fileName);
   if (!body) throw error('Skill 没有可使用的正文。');
   if (body.length > SKILL_LIMITS.maxBodyChars) throw error(`Skill 正文不能超过 ${SKILL_LIMITS.maxBodyChars} 个字符；请拆分指南，不能截断必要步骤后执行。`, 'ERR_SKILL_SIZE');
+  const heading = /^#\s+(.+)$/m.exec(body)?.[1]?.trim() || '';
+  const fileBase = fileName.split(/[\\/]/).at(-1).replace(/\.(?:md|markdown)$/i, '');
   let name = fields.name?.trim();
   if (!name) {
-    name = /^#\s+(.+)$/m.exec(body)?.[1]?.trim() || fileName.split(/[\\/]/).at(-1).replace(/\.(?:md|markdown)$/i, '');
-    add('needs-review', 'MISSING_NAME', '没有有效的 name，当前名称仅根据标题或文件名显示。', name);
+    const title = fields.title?.trim() || '';
+    // Keep H1 priority when title is also present so already-stored records retain their imported name.
+    name = heading || title || fileBase;
+    if (!title) add('needs-review', 'MISSING_NAME', '没有有效的 name，当前名称仅根据标题或文件名显示。', name);
   }
   if (name.length > SKILL_LIMITS.maxNameChars || /[\r\n]/.test(name)) throw error('Skill 名称必须是单行，且不超过 120 个字符。');
-  const description = fields.description?.trim() || '';
+  const description = fields.description?.trim() || fields.summary?.trim() || '';
   if (!description) add('needs-review', 'MISSING_DESCRIPTION', '没有有效的 description，需要补充使用范围。', 'description');
   if (description.length > SKILL_LIMITS.maxDescriptionChars) throw error('Skill 描述不能超过 1000 个字符。');
   scanDependencies(raw, fields.allowedTools, add);

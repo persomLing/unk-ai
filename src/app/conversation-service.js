@@ -1,6 +1,6 @@
 import { awaitWithTimeout } from '../utils/abortable.js';
 import { finalizePendingTurn, pageSourceFor } from '../utils/turn-source.js';
-import { messageWithSelection, pageSelectionMatches } from '../utils/selection.js';
+import { messageWithSelection, pageSelectionMatches, shouldReleaseSelection } from '../utils/selection.js';
 import { captureSelectionVisuals, retainedSelectionVisuals } from '../sidepanel/features/visual-context/selection-visual-context.js';
 import { readingPolicyForTurn } from '../utils/reading-plan.js';
 import { parseRepositoryUrl } from '../utils/repository-reader.js';
@@ -185,8 +185,9 @@ export function createConversationService(deps) {
       : Object.hasOwn(options, 'selection') ? options.selection : options.fromQueue ? options.selection : state.pageSelection;
     const selection = capturedSelection ? structuredClone(capturedSelection) : null;
     const clearSubmittedQuote = () => {
-      if (!options.fromQueue && capturedSelection?.source === 'conversation' && state.pageSelection === capturedSelection) {
-        setPageSelection(null);
+      if (!options.fromQueue && capturedSelection?.source === 'conversation'
+        && (state.pageSelection === capturedSelection || shouldReleaseSelection(state.pageSelection, capturedSelection))) {
+        setPageSelection(capturedSelection.webpageSelection || null);
       }
     };
     const agentTask = !command && !independent && Boolean(options.agentTask ?? agentSlot?.isMode());
@@ -348,7 +349,9 @@ export function createConversationService(deps) {
       }
       state.draft = draft.value;
       state.attachments = [...state.attachments, ...attachments.filter(item => !state.attachments.some(existing => existing.id === item.id))];
-      if (!state.pageSelection && selection) setPageSelection(selection);
+      if (selection && (!state.pageSelection || (selection.source === 'conversation' && state.pageSelection.source !== 'conversation'))) {
+        setPageSelection(selection);
+      }
       renderAttachments();
       resizeInput();
       updateComposer();
@@ -459,14 +462,15 @@ export function createConversationService(deps) {
         profiles.set(submissionOwner.runId, structuredClone(command ? commandProfile : available));
       }
       assertSubmission();
-      const savedSelectedImages = !agentTask ? retainedSelectionVisuals(selection, attachments) : [];
-      if (!agentTask && selection?.visuals?.length && (!pageContextEnabled || readingPolicy.scope === 'none')) {
+      const webSelection = selection?.source === 'conversation' ? (selection.webpageSelection || null) : selection;
+      const savedSelectedImages = !agentTask ? retainedSelectionVisuals(webSelection, attachments) : [];
+      if (!agentTask && webSelection?.visuals?.length && (!pageContextEnabled || readingPolicy.scope === 'none')) {
         throw new Error('选区包含图片，请开启“基于当前页”后重新发送。');
       }
-      if (!agentTask && selection?.visuals?.length && !profiles.get(submissionOwner.runId)?.supportsVision) {
+      if (!agentTask && webSelection?.visuals?.length && !profiles.get(submissionOwner.runId)?.supportsVision) {
         throw new Error('选区包含图片，请选择支持视觉的模型后重新发送。');
       }
-      if (!agentTask && selection?.visuals?.length) assertPageTarget(selection, intendedTab || {});
+      if (!agentTask && webSelection?.visuals?.length) assertPageTarget(webSelection, intendedTab || {});
       if (agentTask) {
         if (!content) { restoreDraft(); toast('请描述要根据图片完成的页面操作。', 'error'); return; }
         const referenceImages = normalizeAgentReferenceImages(attachments);
@@ -518,10 +522,11 @@ export function createConversationService(deps) {
         state.pendingPage = null;
         if (!options.fromQueue) {
           state.pageSelection = null;
+          state.webpageSelection = null;
           renderPageSelection();
         }
       }
-      if (selection?.url && !savedSelectedImages.length && selection.captureSource !== 'context-menu') {
+      if (webSelection?.url && !savedSelectedImages.length && webSelection.captureSource !== 'context-menu') {
         try {
           const tab = await waitForPreparation(pageTargetPromise, '获取选区页面超时，请重试。');
           if (tab?.id && /^https?:/i.test(tab.url || '')) {
@@ -529,14 +534,26 @@ export function createConversationService(deps) {
               expectedUrl: tab.url, ...(tab.documentId ? { documentId: tab.documentId } : {}) }), '核对网页选区超时，请重试。');
             assertSubmission();
             const liveText = String(result?.selection?.text || '');
-            if (liveText && (liveText !== selection.text || (selection.visuals?.length && !pageSelectionMatches(selection, result.selection)))) {
-              setPageSelection(result.selection);
+            if (liveText && (liveText !== webSelection.text || (webSelection.visuals?.length && !pageSelectionMatches(webSelection, result.selection)))) {
+              if (selection.source === 'conversation') {
+                selection.webpageSelection = result.selection;
+                state.webpageSelection = result.selection;
+                setPageSelection({ ...selection, webpageSelection: result.selection });
+              } else {
+                setPageSelection(result.selection);
+              }
               toast('网页选区已变化，请确认后重新发送。');
               restoreDraft();
               return;
             }
             if (!liveText) {
-              setPageSelection(null);
+              if (selection.source === 'conversation') {
+                delete selection.webpageSelection;
+                state.webpageSelection = null;
+                setPageSelection(selection);
+              } else {
+                setPageSelection(null);
+              }
               toast('网页中的选中文字已取消。');
               restoreDraft();
               return;
@@ -544,7 +561,7 @@ export function createConversationService(deps) {
           }
         } catch (error) {
           if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
-          if (selection?.visuals?.length) throw error;
+          if (webSelection?.visuals?.length) throw error;
           // Privileged pages may block script execution; keep the captured text.
         }
       }
@@ -554,7 +571,7 @@ export function createConversationService(deps) {
         const target = intendedTab;
         assertSubmission();
         if (target?.id && isReadablePageUrl(target.url)) {
-          if (selection?.url && normalizePageUrl(selection.url) !== normalizePageUrl(target.url)) throw new Error('选中文字来自另一页面，请重新选择后发送。');
+          if (webSelection?.url && normalizePageUrl(webSelection.url) !== normalizePageUrl(target.url)) throw new Error('选中文字来自另一页面，请重新选择后发送。');
           const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
           setAssistantPhase(earlyAssistantMessage, 'reading');
           if (repository) readingPolicy = { ...readingPolicy, scope: 'page' };
@@ -587,9 +604,9 @@ export function createConversationService(deps) {
         }
       }
       const visualPage = requestPage;
-      if (selection?.visuals?.length && !savedSelectedImages.length) {
+      if (webSelection?.visuals?.length && !savedSelectedImages.length) {
         setAssistantPhase(earlyAssistantMessage, 'reading');
-        const selectedImages = await captureSelectionVisuals({ selection,
+        const selectedImages = await captureSelectionVisuals({ selection: webSelection,
           target: requestPage || intendedTab, profile: profiles.get(submissionOwner.runId), attachments,
           sendMessage: message => browser.sendMessage(message), signal: submissionController.signal });
         assertSubmission();
@@ -601,7 +618,7 @@ export function createConversationService(deps) {
           preparedTurn.user.attachments = structuredClone(attachments);
           preparedTurn.user.includeVisual = true;
         }
-        if (selection.visualsTruncated) toast(`选区共有 ${selection.visualCount} 张图片，本轮读取前 ${selection.visuals.length} 张。`);
+        if (webSelection.visualsTruncated) toast(`选区共有 ${webSelection.visualCount} 张图片，本轮读取前 ${webSelection.visuals.length} 张。`);
       }
       const mentionsVisual = requestPage?.readingAssessment?.visualRecommended === true
         || shouldAutoCaptureViewport(content, visualPage)
@@ -646,7 +663,7 @@ export function createConversationService(deps) {
       const messageText = messageWithSelection(content, selectionForMessage);
       const turnSource = pageSourceFor(requestPage);
       const includeVisual = attachments.some((attachment) => attachment.type === 'image')
-        && (selection?.visuals?.length ? profiles.get(submissionOwner.runId)?.supportsVision === true : hasVision());
+        && (webSelection?.visuals?.length ? profiles.get(submissionOwner.runId)?.supportsVision === true : hasVision());
       if (earlyAssistantMessage) earlyAssistantMessage.selectionUsed = selectionForMessage;
       if (earlyUserMessage && conversation.messages.includes(earlyUserMessage)) {
         earlyUserMessage.pageSource = turnSource;
@@ -855,7 +872,8 @@ export function createConversationService(deps) {
       if (!question) throw new Error('找不到这条回答对应的提问，无法重新生成。');
       const { target, page: retainedReading } = await waitForCurrent(retryTargetPromise);
       assertCurrent();
-      if (!imageCommand && question.selection?.visuals?.length) assertPageTarget(question.selection, retainedReading || target || {});
+      const retryWebSelection = question.selection?.source === 'conversation' ? (question.selection.webpageSelection || null) : question.selection;
+      if (!imageCommand && retryWebSelection?.visuals?.length) assertPageTarget(retryWebSelection, retainedReading || target || {});
       const ref = repository.retry({ conversation, assistantId, runId: submissionOwner.runId, assistant: replacement });
       const retained = repository.get(ref);
       next = retained.assistant;

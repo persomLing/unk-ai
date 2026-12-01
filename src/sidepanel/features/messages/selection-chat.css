@@ -68,11 +68,22 @@
 .article-quote-editor-cancel { color: var(--muted); background: var(--surface-alt); }
 .article-quote-editor button:disabled { opacity: .5; cursor: default; }
 .article-quote-editor-feedback { margin: 0; font-size: 11px; color: var(--muted); }
-.article-quote-draft { margin: 0 0 8px; min-width: 0; }
-.article-quote-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.article-quote-draft { flex: 0 1 auto; min-width: 0; margin: 0; display: flex; flex-direction: column; }
+.article-quote-draft[data-expanded="true"] { flex: 1 0 100%; }
+.article-quote-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 0; }
 .article-quote-draft[data-expanded="false"] .article-quote-actions { display: none; }
-.article-quote-toggle { display: inline-flex; align-items: center; gap: 7px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-alt); color: var(--ink); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer; }
-.article-quote-toggle::after { content: ''; width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
+.article-quote-toggle {
+  --chip-tone: var(--teal);
+  display: inline-flex; align-items: center; gap: 6px; height: 100%; min-height: 36px; padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--chip-tone) 22%, var(--line));
+  border-radius: 10px; background: color-mix(in srgb, var(--chip-tone) 6%, var(--surface)); color: var(--teal-dark, var(--teal));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+  font: inherit; font-size: 11.5px; font-weight: 600; line-height: 1.3; cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.article-quote-toggle:hover { background: color-mix(in srgb, var(--chip-tone) 9%, var(--surface)); border-color: color-mix(in srgb, var(--chip-tone) 42%, var(--line)); }
+.article-quote-toggle::before { content: '“'; font-family: Georgia, serif; font-size: 15px; line-height: 1; font-weight: 700; opacity: 0.9; }
+.article-quote-toggle::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); opacity: 0.72; }
 .article-quote-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 .article-quote-toggle .icon { width: 13px; height: 13px; }
 .article-quote-list { list-style: none; max-height: min(180px, 25vh); overflow: auto; overscroll-behavior: contain; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }

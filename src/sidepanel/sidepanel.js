@@ -281,6 +281,7 @@ const state = {
   contextUsage: null,
   contextUsageScope: 'preview',
   pageSelection: null,
+  webpageSelection: null,
   activePageSignal: null,
   directModelRequest: '',
   lastSentFingerprint: '',
@@ -324,7 +325,7 @@ const pageQuestionChoice = createPageQuestionChoice({
     tabId: state.activePageSignal?.tabId, url: state.activePageSignal?.url, title: state.activePageSignal?.title,
     mode: `${Boolean(agentSlot?.isMode())}:${state.disablePageContext}`,
     source: normalizeDraftSource(state.draftSource)?.topicId || '',
-    selection: JSON.stringify(state.pageSelection || null), attachments: [...state.attachments] }),
+    selection: JSON.stringify([state.pageSelection || null, state.webpageSelection || null]), attachments: [...state.attachments] }),
   render: value => {
     const panel = $('#composer-page-choice');
     if (!panel) return;
@@ -425,7 +426,7 @@ function renderQueueBar() {
 function recallQueueItem() {
   if (!state.messageQueue || state.messageQueue.length === 0) return;
   if (input.readOnly || state.preparingAttachments) return;
-  if (pastedText.getPrompt().trim() || state.attachments.length || state.pageSelection?.text) {
+  if (pastedText.getPrompt().trim() || state.attachments.length || state.pageSelection?.text || state.webpageSelection?.text) {
     toast('请先处理当前草稿，再撤回排队消息。');
     return;
   }
@@ -748,18 +749,26 @@ function renderContextChip() {
 
 function renderPageSelection() {
   const chip = $('#selection-chip');
+  if (state.pageSelection?.source === 'conversation' && state.pageSelection.webpageSelection) {
+    const { webpageSelection: attachedWeb, ...quoteOnly } = state.pageSelection;
+    state.webpageSelection = attachedWeb ? normalizePageSelection(attachedWeb) : null;
+    state.pageSelection = quoteOnly;
+  }
   const selection = state.pageSelection;
   if (selection?.source === 'conversation' && !state.articleQuoteDraftOwnerId) state.articleQuoteDraftOwnerId = state.conversation?.id || '';
   if (selection?.source !== 'conversation') state.articleQuoteDraftOwnerId = null;
   if (typeof articleQuoteView !== 'undefined') articleQuoteView.sync();
-  chip.hidden = pastedText.enabled || !selection?.text || selection.source === 'conversation';
-  if (!selection?.text) return;
-  const preview = trim(selection.text.replace(/\s+/g, ' '));
-  const visualLabel = selection.visuals?.length ? ` · 含 ${selection.visualCount || selection.visuals.length} 张图片` : '';
-  $('#selection-chip-title').textContent = `${selection.source === 'conversation' ? '已引用回答' : '已选择 1 项'}${visualLabel} · ${preview.slice(0, 34)}${preview.length > 34 ? '…' : ''}`;
-  $('#selection-chip-preview').textContent = selection.title
-    ? `来自：${selection.title}`
-    : selection.url || (selection.source === 'conversation' ? '对话回答' : '当前网页');
+  const webSelection = selection?.source === 'conversation'
+    ? (state.webpageSelection || null)
+    : (selection?.text ? selection : (state.webpageSelection?.text ? state.webpageSelection : null));
+  chip.hidden = pastedText.enabled || !webSelection?.text;
+  if (!webSelection?.text) return;
+  const preview = trim(webSelection.text.replace(/\s+/g, ' '));
+  const visualLabel = webSelection.visuals?.length ? ` · 含 ${webSelection.visualCount || webSelection.visuals.length} 张图片` : '';
+  $('#selection-chip-title').textContent = `网页选区${visualLabel} · ${preview.slice(0, 34)}${preview.length > 34 ? '…' : ''}`;
+  $('#selection-chip-preview').textContent = webSelection.title
+    ? `来自：${webSelection.title}`
+    : webSelection.url || '当前网页';
   chip.title = preview;
   const locateButton = $('#locate-selection');
   if (locateButton) locateButton.title = `点击定位到页面选中内容 · ${preview}`;
@@ -843,38 +852,66 @@ function renderWelcomePrompts() {
 }
 
 function setPageSelection(value) {
-  if (selectionClearing && value) return;
-  // A late webpage-selection poll cannot replace an explicitly quoted answer.
-  if (state.pageSelection?.source === 'conversation' && value?.source !== 'conversation') return;
+  if (selectionClearing && value && value.source !== 'conversation') return;
   let next = normalizePageSelection(value);
+  if (next?.source === 'conversation') {
+    const { webpageSelection: attachedWeb, ...quoteOnly } = next;
+    if (attachedWeb) {
+      state.webpageSelection = attachedWeb;
+    } else if (state.pageSelection && state.pageSelection.source !== 'conversation') {
+      state.webpageSelection = state.pageSelection;
+    }
+    state.pageSelection = attachedWeb ? quoteOnly : next;
+    state.articleQuoteDraftOwnerId = state.conversation?.id || '';
+    renderPageSelection();
+    updateComposer();
+    return;
+  }
   const canCheckTabOwnership = typeof activeTabResolved === 'boolean' && activeTabResolved
     && typeof pageSelectionBelongsToTab === 'function';
-  if (canCheckTabOwnership && next && next.source !== 'conversation'
-    && !pageSelectionBelongsToTab(next, state.activePageSignal)) {
+  if (canCheckTabOwnership && next && !pageSelectionBelongsToTab(next, state.activePageSignal)) {
     next = null;
   }
-  if (!next && canCheckTabOwnership && state.pageSelection && state.pageSelection.source !== 'conversation'
-    && !pageSelectionBelongsToTab(state.pageSelection, state.activePageSignal)) {
-    state.pageSelection = null;
-    state.articleQuoteDraftOwnerId = null;
+  if (!next && canCheckTabOwnership && state.webpageSelection
+    && !pageSelectionBelongsToTab(state.webpageSelection, state.activePageSignal)) {
+    state.webpageSelection = null;
+    if (state.pageSelection?.source !== 'conversation') {
+      state.pageSelection = null;
+      state.articleQuoteDraftOwnerId = null;
+    }
+    renderPageSelection();
+    updateComposer();
+    return;
+  }
+  if (state.pageSelection?.source === 'conversation') {
+    if (JSON.stringify(next) === JSON.stringify(state.webpageSelection || null)) return;
+    state.webpageSelection = next;
     renderPageSelection();
     updateComposer();
     return;
   }
   if (JSON.stringify(next) === JSON.stringify(state.pageSelection)) return;
   state.pageSelection = next;
-  state.articleQuoteDraftOwnerId = next?.source === 'conversation' ? state.conversation?.id || '' : null;
+  state.webpageSelection = next;
+  state.articleQuoteDraftOwnerId = null;
   renderPageSelection();
   updateComposer();
 }
 
-function clearPageSelection() {
-  const wasArticle = state.pageSelection?.source === 'conversation';
+function activeWebSelection() {
+  if (state.pageSelection?.source === 'conversation') return state.webpageSelection || null;
+  return state.pageSelection?.text ? state.pageSelection : (state.webpageSelection?.text ? state.webpageSelection : null);
+}
+
+function clearWebSelection() {
   selectionClearing = true;
-  state.pageSelection = null;
+  state.webpageSelection = null;
+  if (state.pageSelection?.source !== 'conversation') {
+    state.pageSelection = null;
+    state.articleQuoteDraftOwnerId = null;
+  }
   renderPageSelection();
   updateComposer();
-  if (wasArticle) { selectionClearing = false; return; }
   try {
     chrome.runtime.sendMessage({ type: 'CLEAR_PAGE_SELECTION' }).catch(() => {});
     chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
@@ -883,6 +920,20 @@ function clearPageSelection() {
   } finally {
     setTimeout(() => { selectionClearing = false; }, 700);
   }
+}
+
+function clearPageSelection() {
+  const wasArticle = state.pageSelection?.source === 'conversation';
+  if (wasArticle) {
+    selectionClearing = true;
+    state.pageSelection = state.webpageSelection || null;
+    state.articleQuoteDraftOwnerId = null;
+    renderPageSelection();
+    updateComposer();
+    selectionClearing = false;
+    return;
+  }
+  clearWebSelection();
 }
 
 function renderAttachments() {
@@ -1179,8 +1230,12 @@ function activeContextWindow() {
 function currentContextUsage({ beforeAssistantId } = {}) {
   const recent = contextUsageTracker.get(state.conversation);
   if (state.contextUsageScope === 'request' && recent) return recent;
+  const webSel = activeWebSelection();
+  const effectiveSelection = state.pageSelection?.source === 'conversation' && webSel?.text
+    ? { ...state.pageSelection, webpageSelection: webSel }
+    : (state.pageSelection || webSel);
   return estimateDraftContext({ conversation: state.conversation, beforeAssistantId,
-    draft: state.draft, attachments: state.attachments, selection: pastedText.enabled ? null : state.pageSelection,
+    draft: state.draft, attachments: state.attachments, selection: pastedText.enabled ? null : effectiveSelection,
     page: state.pendingPage || state.conversation?.pageContext, target: state.activePageSignal,
     pageEnabled: !pastedText.enabled && !state.disablePageContext,
     independent: Boolean(normalizeDraftSource(state.draftSource)) || Boolean(state.directModelRequest && state.directModelRequest === state.draft),
@@ -1325,7 +1380,7 @@ function renderConversation({ scroll = false } = {}) {
   if (typeof selectionChatSessions !== 'undefined') selectionChatSessions?.syncConversation(state.conversation?.id);
   if (state.pageSelection?.source === 'conversation' && state.articleQuoteDraftOwnerId
     && state.articleQuoteDraftOwnerId !== state.conversation?.id) {
-    state.pageSelection = null;
+    state.pageSelection = state.webpageSelection || null;
     state.articleQuoteDraftOwnerId = null;
   }
   const customTitle = historyOrganization?.titles?.[state.conversation?.id];
@@ -1532,9 +1587,12 @@ function syncActivePageSignal(tab = null) {
   const toggle = $('#composer-page-toggle');
   if (toggle) toggle.checked = enabled;
   state.activePageSignal = next;
-  if (state.pageSelection && state.pageSelection.source !== 'conversation'
-    && !pageSelectionBelongsToTab(state.pageSelection, next)) {
-    state.pageSelection = null;
+  const invalidWeb = state.webpageSelection && !pageSelectionBelongsToTab(state.webpageSelection, next);
+  const invalidPage = state.pageSelection && state.pageSelection.source !== 'conversation'
+    && !pageSelectionBelongsToTab(state.pageSelection, next);
+  if (invalidWeb || invalidPage) {
+    if (invalidWeb) state.webpageSelection = null;
+    if (invalidPage) state.pageSelection = null;
     renderPageSelection();
     updateComposer();
   }
@@ -1635,7 +1693,7 @@ function updateComposer() {
   }
   const draftText = pastedText.getPrompt().trim();
   const imageMode = pastedText.enabled;
-  const hasDraft = Boolean(draftText || (!imageMode && (state.attachments.length || state.pageSelection?.text)));
+  const hasDraft = Boolean(draftText || (!imageMode && (state.attachments.length || state.pageSelection?.text || activeWebSelection()?.text)));
   const canQueue = busy && !agentBusy && !agentMode && !restartPending;
   sendButton.hidden = busy && (!canQueue || !hasDraft);
   sendButton.title = canQueue ? '加入队列' : imageMode ? '生成图片' : '发送消息';
@@ -1671,6 +1729,8 @@ function scrollToLatest(force = false) {
   if (!force && !state.followToPage) return;
 
   conversationView.scrollTo({ top: conversationView.scrollHeight, behavior: 'instant' });
+  conversationView.dataset.scrollRestoringUntil = String(Date.now() + 100);
+  conversationView.dataset.scrollRestoringTarget = String(Math.round(conversationView.scrollTop));
   state.followToPage = true;
   $('#scroll-latest').hidden = true;
 }
@@ -2234,7 +2294,7 @@ async function replaceWithSelectionChat(runtime, { signal, isCurrent }) {
       application.repository.reconcile(conversation);
       application.reconcileIllustrations(conversation);
       state.pendingPage = null;
-      state.pageSelection = null;
+      state.pageSelection = state.webpageSelection || null;
       state.draftSource = null;
       setHistoryOpen(false);
       renderConversation({ scroll: true });
@@ -2348,7 +2408,13 @@ application.subscribe(event => {
     });
   } else if (event.type === 'reply-started') scrollToLatest(false);
   else if (event.type === 'reply-ended') {
-    if (state.pageSelection?.source !== 'conversation' && shouldReleaseSelection(state.pageSelection, event.selectionUsed)) clearPageSelection();
+    const usedWebSelection = event.selectionUsed?.source === 'conversation'
+      ? event.selectionUsed.webpageSelection
+      : event.selectionUsed;
+    const currentWebSelection = activeWebSelection();
+    if (usedWebSelection && currentWebSelection && shouldReleaseSelection(currentWebSelection, usedWebSelection)) {
+      clearWebSelection();
+    }
     renderConversation(); refreshContextUsage(); void refreshHistory().catch(() => {});
   } else if (event.type === 'run:terminal') {
     if (state.conversation?.id === event.conversationId) { renderConversation(); refreshContextUsage(); }
@@ -2403,8 +2469,18 @@ async function sendMessage(text = pastedText.getValue(), options = {}) {
     if (state.fundSkillId) fundModeUi?.setSkill?.('');
   }
   if (!options.fromQueue && state.pageSelection?.source === 'conversation') {
-    options = { ...options, directModelRequest: true, pageContextEnabled: false,
-      agentTask: false, pageTargetPromise: Promise.resolve(null) };
+    const webSelection = state.webpageSelection?.text ? state.webpageSelection : null;
+    if (webSelection) {
+      const cloneSelection = value => (typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
+      options = {
+        ...options,
+        selection: { ...cloneSelection(state.pageSelection), webpageSelection: cloneSelection(webSelection) },
+        agentTask: false,
+      };
+    } else {
+      options = { ...options, directModelRequest: true, pageContextEnabled: false,
+        agentTask: false, pageTargetPromise: Promise.resolve(null) };
+    }
   }
   if (agentTaskRestart.isPending()) { toast('正在准备重新开始任务，请先停止或等待完成。'); return; }
   if (historyMutationBusy) { toast('正在整理历史对话，请稍后发送。'); return; }
@@ -2416,11 +2492,15 @@ async function sendMessage(text = pastedText.getValue(), options = {}) {
   }
   state.draft = pastedText.getValue();
   const restoredCommand = rewoundCommandForDraft(state, text, options);
+  const webSelectionForChoice = state.webpageSelection?.text ? state.webpageSelection : null;
+  const choiceSelection = state.pageSelection?.source === 'conversation' && webSelectionForChoice
+    ? { ...state.pageSelection, webpageSelection: webSelectionForChoice }
+    : (state.pageSelection || webSelectionForChoice);
   if (state.ready && activeChatProfile() && !options.fromQueue && !options.requirePage && !Object.hasOwn(options, 'pageContextEnabled')
     && !restoredCommand && !directImageForMessage({ content: text })
     && needsPageQuestionChoice({ question: text, enabled: !state.disablePageContext,
       active: state.activePageSignal, messages: state.conversation?.messages,
-      attachments: state.attachments, selection: state.pageSelection,
+      attachments: state.attachments, selection: choiceSelection,
       independent: Boolean(normalizeDraftSource(state.draftSource)) || options.directModelRequest === true
         || state.directModelRequest === String(text).trim(), agentMode: Boolean(options.agentTask || agentSlot?.isMode()) })) {
     const replaceActiveReply = state.directReplaceReply === true;
@@ -3055,8 +3135,8 @@ document.addEventListener('keydown', (event) => {
 });
 
 $('#page-refresh')?.addEventListener('click', switchToActivePage);
-$('#locate-selection')?.addEventListener('click', () => { void pageSelectionLocator.locate(state.pageSelection); });
-$('#clear-selection').addEventListener('click', clearPageSelection);
+$('#locate-selection')?.addEventListener('click', () => { void pageSelectionLocator.locate(activeWebSelection()); });
+$('#clear-selection').addEventListener('click', clearWebSelection);
 function renderAccountStatus() {
   const session = state.accountSession;
   const drawerBtn = $('#drawer-account-btn');
@@ -3161,17 +3241,43 @@ historyDrawer.addEventListener('keydown', (event) => {
 $('#scroll-latest button').addEventListener('click', () => scrollToLatest(true));
 
 conversationView.addEventListener('scroll', () => {
-  if (Date.now() < Number(conversationView.dataset.scrollRestoringUntil || 0)) return;
+  const restoringUntil = Number(conversationView.dataset.scrollRestoringUntil || 0);
+  const restoringTarget = Number(conversationView.dataset.scrollRestoringTarget);
+  if (Date.now() < restoringUntil && Number.isFinite(restoringTarget)
+    && Math.abs(conversationView.scrollTop - restoringTarget) <= 2) return;
+  delete conversationView.dataset.scrollRestoringUntil;
+  delete conversationView.dataset.scrollRestoringTarget;
   const atBottom = conversationView.scrollHeight - conversationView.scrollTop - conversationView.clientHeight < 65;
   state.followToPage = atBottom;
   updateLatestVisibility();
 });
 
 conversationView.addEventListener('wheel', (event) => {
+  delete conversationView.dataset.scrollRestoringUntil;
+  delete conversationView.dataset.scrollRestoringTarget;
   if (event.deltaY < 0 && conversationView.scrollHeight > conversationView.clientHeight + 1) state.followToPage = false;
   updateLatestVisibility();
 }, { passive: true });
-conversationView.addEventListener('touchmove', () => { state.followToPage = false; }, { passive: true });
+conversationView.addEventListener('touchmove', () => {
+  delete conversationView.dataset.scrollRestoringUntil;
+  delete conversationView.dataset.scrollRestoringTarget;
+  state.followToPage = false;
+}, { passive: true });
+conversationView.addEventListener('pointerdown', (event) => {
+  delete conversationView.dataset.scrollRestoringUntil;
+  delete conversationView.dataset.scrollRestoringTarget;
+  const rect = conversationView.getBoundingClientRect?.();
+  if (rect && event.clientX >= rect.left + conversationView.clientWidth) {
+    state.followToPage = false;
+  }
+}, { passive: true });
+conversationView.addEventListener('keydown', (event) => {
+  if (['PageUp', 'ArrowUp', 'Home'].includes(event.key)) {
+    delete conversationView.dataset.scrollRestoringUntil;
+    delete conversationView.dataset.scrollRestoringTarget;
+    state.followToPage = false;
+  }
+});
 
 messagesElement.addEventListener('click', async (event) => {
   const tryNextChip = event.target.closest('.try-next-chip');

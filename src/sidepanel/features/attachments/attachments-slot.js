@@ -8,7 +8,10 @@ import { icon } from '../../icons.js';
 export const ATTACHMENT_LIMIT = 6;
 
 export function attachmentIcon(attachment) {
-  return attachment?.type === 'image' ? 'image' : 'file';
+  if (attachment?.type === 'image') return 'image';
+  if (attachment?.type === 'skill') return 'sparkles';
+  if (attachment?.ephemeralScope === 'turn-tab-reference') return 'globe';
+  return 'file';
 }
 
 export function attachmentDetail(attachment) {
@@ -16,7 +19,7 @@ export function attachmentDetail(attachment) {
   if (attachment?.type === 'image') return `${attachment.width || '—'} × ${attachment.height || '—'}`;
   if (attachment?.ephemeralScope === 'turn-tab-reference') {
     return [
-      '仅用于本轮',
+      '本轮网页引用',
       formatBytes(attachment?.size),
       attachment?.truncated ? '内容已截断' : '',
     ].filter(Boolean).join(' · ');
@@ -36,8 +39,11 @@ export function renderAttachmentList(attachments) {
     const image = attachment.type === 'image' ? safeAttachmentDataUrl(attachment.dataUrl) : '';
     const origin = attachmentOriginLabel(attachment);
     const loadError = imageAttachmentLoadError(attachment);
-    return `<div class="attachment-item ${escapeHtml(attachment.type)}${loadError ? ' attachment-unavailable' : ''}" title="${escapeHtml(loadError || attachment.name)}">
-      ${image ? `<img data-image-preview tabindex="0" role="button" aria-haspopup="dialog" aria-label="查看图片 ${escapeHtml(attachment.name)}" title="点击放大" src="${image}" alt="${escapeHtml(attachment.name)}" />` : `<span class="attachment-file-icon">${icon('file')}</span>`}
+    const isTabRef = attachment.ephemeralScope === 'turn-tab-reference';
+    const kindClass = isTabRef ? `${escapeHtml(attachment.type)} tab-ref` : escapeHtml(attachment.type);
+    const iconName = attachmentIcon(attachment);
+    return `<div class="attachment-item ${kindClass}${loadError ? ' attachment-unavailable' : ''}" title="${escapeHtml(loadError || attachment.name)}">
+      ${image ? `<img data-image-preview tabindex="0" role="button" aria-haspopup="dialog" aria-label="查看图片 ${escapeHtml(attachment.name)}" title="点击放大" src="${image}" alt="${escapeHtml(attachment.name)}" />` : `<span class="attachment-file-icon">${icon(iconName)}</span>`}
       <span class="attachment-copy"><strong>${escapeHtml(attachment.name)}</strong><small>${escapeHtml(attachmentDetail(attachment))}</small>${origin ? `<small class="attachment-origin">${escapeHtml(origin)}</small>` : ''}${loadError ? `<small class="attachment-error">${escapeHtml(loadError)}</small>` : ''}</span>
       <button class="attachment-remove" type="button" data-attachment-id="${escapeHtml(attachment.id)}" aria-label="移除附件 ${escapeHtml(attachment.name)}">${icon('close')}</button>
     </div>`;
