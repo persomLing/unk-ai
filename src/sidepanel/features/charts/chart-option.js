@@ -292,6 +292,7 @@ function computeLegendLayout(palette) {
 function buildLineOption(spec, palette, { exportMode, width = 560 }) {
   const hasLegend = spec.series.length > 1;
   const hasY2 = spec.series.some(s => s.yAxisIndex === 1);
+  const hasYName = Boolean(spec.yLabel || (hasY2 && spec.y2Label));
   const useZoom = !exportMode && shouldEnableDataZoom(spec, width);
   const unit0 = spec.unit || '';
   const unit1 = spec.y2Unit || unit0;
@@ -300,6 +301,8 @@ function buildLineOption(spec, palette, { exportMode, width = 560 }) {
   const leftAxis = {
     type: 'value',
     name: spec.yLabel || undefined,
+    nameLocation: 'end',
+    nameGap: 12,
     nameTextStyle: { color: palette.muted, fontSize: 10.5, align: 'left' },
     splitNumber: 4,
     axisLine: { show: false },
@@ -316,6 +319,8 @@ function buildLineOption(spec, palette, { exportMode, width = 560 }) {
   const rightAxis = {
     type: 'value',
     name: spec.y2Label || undefined,
+    nameLocation: 'end',
+    nameGap: 12,
     nameTextStyle: { color: palette.muted, fontSize: 10.5, align: 'right' },
     splitNumber: 4,
     axisLine: { show: false },
@@ -360,7 +365,7 @@ function buildLineOption(spec, palette, { exportMode, width = 560 }) {
       containLabel: true,
       left: 12,
       right: hasY2 ? 14 : 24,
-      top: hasLegend ? 42 : (spec.yLabel ? 30 : 18),
+      top: hasLegend ? (hasYName ? 60 : 42) : (hasYName ? 34 : 18),
       bottom: useZoom ? 48 : 12,
     },
     ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette, { bottom: 14, defaultEnd: 60 }) } : {}),
@@ -510,7 +515,6 @@ function buildBarOption(spec, palette, { exportMode = false, width = 560 } = {})
 
 function buildHbarOption(spec, palette, { width = 560 } = {}) {
   const labels = spec.items.map(i => i.label);
-  const showLeftPad = spec.hasNegative ? 54 : 12;
   const labelWidth = Math.max(76, Math.min(132, Math.round(width * 0.30)));
 
   return {
@@ -531,13 +535,14 @@ function buildHbarOption(spec, palette, { width = 560 } = {}) {
     },
     grid: {
       containLabel: true,
-      left: showLeftPad,
+      left: 12,
       right: 64,
       top: 12,
       bottom: 12,
     },
     xAxis: {
       type: 'value',
+      boundaryGap: spec.hasNegative ? ['26%', '18%'] : [0, '18%'],
       splitNumber: 4,
       axisLine: { show: false },
       axisTick: { show: false },

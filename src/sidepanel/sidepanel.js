@@ -226,7 +226,7 @@ const sendButton = $('#send-message');
 const stopButton = $('#stop-generation');
 const sendMotion = createSendMotion({ send: sendButton, stop: stopButton });
 const readingCompanion = createReadingCompanion({
-  button: $('#reading-companion'), panel: $('#app'), input, messages: messagesElement,
+  button: $('#reading-companion'), panel: $('#app'), input, view: conversationView, messages: messagesElement,
   occluders: [$('#agent-panel'), $('#queue-bar'), $('#attach-menu'), $('#context-popover')],
 });
 const historyDrawer = $('#history-drawer');
@@ -317,6 +317,7 @@ const visualPreparation = createVisualPreparation({
 
 const pageReadState = createPageReadState({ onChange: activity => {
   state.readingPage = activity?.status === 'reading';
+  syncReadingCompanion();
   updatePageToolbar();
 } });
 
@@ -448,9 +449,31 @@ async function processQueue() { return application.conversations.processQueue();
 let selectionClearing = false;
 let activeTabResolved = false;
 let selectionSyncGeneration = 0;
+function currentThemeAccentRgb() {
+  try {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue('--teal').trim();
+    if (!raw) return '';
+    if (raw.startsWith('#')) {
+      const hex = raw.slice(1);
+      if (hex.length === 3) {
+        return [...hex].map(ch => Number.parseInt(ch + ch, 16)).join(',');
+      }
+      if (hex.length === 6) {
+        return [0, 2, 4].map(i => Number.parseInt(hex.slice(i, i + 2), 16)).join(',');
+      }
+    }
+    const rgb = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})/i.exec(raw);
+    return rgb ? `${rgb[1]},${rgb[2]},${rgb[3]}` : '';
+  } catch {
+    return '';
+  }
+}
+
 const pageSelectionLocator = createPageSelectionLocator({
   queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
   sendMessage: message => chrome.runtime.sendMessage(message),
+  openOrFocusTab: ensureSourceTabActive,
+  getAccentRgb: currentThemeAccentRgb,
   onSyncSelection: value => setPageSelection(value),
   onNotify: (message, kind) => toast(message, kind),
 });
@@ -955,6 +978,7 @@ async function addAttachments(files, kind, extra = null) {
   const error = errorForDraft();
   if (error) { toast(error, 'error'); return; }
   const operation = visualPreparation.start();
+  const conversationId = state.conversation?.id;
   toggleAttachMenu(false);
   let added = 0;
   try {
@@ -971,6 +995,7 @@ async function addAttachments(files, kind, extra = null) {
         if (next.length === state.attachments.length) { toast(`“${prepared.name}”已经添加。`); continue; }
         operation.check();
         state.attachments.push(prepared);
+        if (!added) readingCompanion.receive(conversationId);
         added += 1;
       } catch (error) {
         if (error.name === 'AbortError') throw error;
@@ -1007,6 +1032,7 @@ async function captureVisualContext({
     if (!silent) toast('每条消息最多添加 6 个附件。');
     return returnCaptures ? [] : undefined;
   }
+  const conversationId = state.conversation?.id;
   state.preparingAttachments = true;
   renderAttachments();
   updatePageToolbar();
@@ -1123,7 +1149,10 @@ async function captureVisualContext({
       addedAttachments.push(added);
     }
     preparedCaptures = addedAttachments;
-    if (commit) state.attachments.push(...addedAttachments);
+    if (commit && addedAttachments.length) {
+      state.attachments.push(...addedAttachments);
+      readingCompanion.receive(conversationId);
+    }
     renderAttachments();
     updateComposer();
     input.focus();
@@ -1187,6 +1216,7 @@ async function captureFigurePick(pick) {
     toast('当前模型不支持视觉，已取消图表截图。', 'error');
     return;
   }
+  const conversationId = state.conversation?.id;
   state.preparingAttachments = true;
   renderAttachments();
   try {
@@ -1210,6 +1240,7 @@ async function captureFigurePick(pick) {
       nearby: matched?.nearby || '',
       scope: 'figure',
     });
+    readingCompanion.receive(conversationId);
     renderAttachments();
     updateComposer();
     input.focus();
@@ -1373,6 +1404,14 @@ function citationContextForReply(message, previousMessage, conversation) {
   return { anchors, pdfPages, pdfUrl };
 }
 
+function syncReadingCompanion(assistant = state.conversation?.messages.findLast(message => message.role === 'assistant'), terminal) {
+  const run = application.runner.active();
+  const user = run?.ref && state.conversation?.id === run.ref.conversationId
+    ? state.conversation.messages.findLast(message => message.role === 'user' && message.id === run.ref.userId) : null;
+  readingCompanion.project({ conversationId: state.conversation?.id, assistant, user,
+    run, pageRead: pageReadState.current(), terminal });
+}
+
 function renderConversation({ scroll = false } = {}) {
   if (state.rewoundCommand?.conversationId !== state.conversation?.id) state.rewoundCommand = null;
   videoTimestampNavigation?.sync();
@@ -1409,6 +1448,7 @@ function renderConversation({ scroll = false } = {}) {
     .reverse()
     .find((message) => message.role === 'assistant');
   const latestMessageRole = conversation?.messages.at(-1)?.role || '';
+  syncReadingCompanion(latestAssistant);
   if (motion.scene === 'history') messagesElement.replaceChildren();
   const existing = new Map([...messagesElement.children].map(article => [article.dataset.messageId, article]));
   let cursor = messagesElement.firstElementChild;
@@ -1454,6 +1494,73 @@ function renderConversation({ scroll = false } = {}) {
     sendMotion.accepted();
     readingCompanion.accepted();
   }
+}
+
+function waitForTabComplete(tabId, deadlineAt, settleMs = 120) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (tab) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      setTimeout(() => {
+        chrome.tabs.get(tabId).then(latest => resolve(latest || tab)).catch(() => resolve(tab || null));
+      }, settleMs);
+    };
+    const onUpdated = (updatedId, changeInfo, tab) => {
+      if (updatedId === tabId && changeInfo?.status === 'complete') finish(tab);
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    timer = setTimeout(() => finish(null), Math.max(200, deadlineAt - Date.now()));
+    chrome.tabs.get(tabId)
+      .then((tab) => {
+        if (!tab || tab.status === 'complete') finish(tab);
+      })
+      .catch(() => finish(null));
+  });
+}
+
+async function ensureSourceTabActive({ url, tabId, timeoutMs = 8000 } = {}) {
+  const targetUrl = safeHttpUrl(url);
+  if (!targetUrl) return null;
+  const targetNorm = normalizePageUrl(targetUrl);
+  const deadlineAt = Date.now() + timeoutMs;
+  const tabs = await chrome.tabs.query({});
+  const exact = Number.isInteger(tabId)
+    ? tabs.find(item => item?.id === tabId && normalizePageUrl(item.url) === targetNorm)
+    : null;
+  const existing = exact || findOpenTabForSource(tabs, targetUrl);
+  if (existing?.id) {
+    await chrome.tabs.update(existing.id, { active: true });
+    if (Number.isInteger(existing.windowId)) {
+      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+    }
+    const readyTab = existing.status === 'complete'
+      ? await new Promise((resolve) => {
+          setTimeout(() => {
+            chrome.tabs.get(existing.id).then(latest => resolve(latest || existing)).catch(() => resolve(existing));
+          }, 80);
+        })
+      : await waitForTabComplete(existing.id, deadlineAt, 120);
+    return {
+      tab: readyTab || existing,
+      opened: false,
+      sameOriginalTab: Number.isInteger(tabId) ? existing.id === tabId : true,
+    };
+  }
+  const created = await chrome.tabs.create({ url: targetUrl, active: true });
+  if (Number.isInteger(created?.windowId)) {
+    await chrome.windows.update(created.windowId, { focused: true }).catch(() => {});
+  }
+  if (!created?.id) return null;
+  const readyTab = await waitForTabComplete(created.id, deadlineAt, 180);
+  return {
+    tab: readyTab || created,
+    opened: true,
+    sameOriginalTab: false,
+  };
 }
 
 function openSourcePage(options = {}) {
@@ -2208,6 +2315,8 @@ const pageCitationNavigator = createPageCitationNavigator({
   sendMessage: message => chrome.runtime.sendMessage(message),
   updateTab: (tabId, props) => chrome.tabs.update(tabId, props),
   reloadTab: tabId => chrome.tabs.reload(tabId),
+  openOrFocusTab: ensureSourceTabActive,
+  getAccentRgb: currentThemeAccentRgb,
   onNotice: (message, kind) => toast(message, kind),
 });
 function skillApplyBlockReason() {
@@ -2222,6 +2331,7 @@ function applySkill(record) {
   if (blocked) throw new Error(blocked);
   const snapshot = createSkillAttachment(record);
   state.attachments = [...state.attachments.filter(item => item.type !== 'skill'), snapshot];
+  readingCompanion.receive(state.conversation?.id);
   renderAttachments(); updateComposer(); input.focus();
 }
 const skillLibraryView = createSkillLibraryView({
@@ -2385,11 +2495,16 @@ application.subscribe(event => {
   else if (event.type === 'notice') toast(event.message, event.kind);
   else if (event.type === 'model-required') promptForConversationModel();
   else if (event.type === 'conversation') renderConversation({ scroll: event.scroll });
+  else if (event.type === 'run:started' || (event.type === 'run:terminal' && !event.conversationId)) syncReadingCompanion();
+  else if (event.type === 'run:bound' && event.conversationId === state.conversation?.id) syncReadingCompanion();
   else if (event.type === 'progress' || event.type === 'run:phase') {
     if (event.type === 'run:phase' && state.conversation?.id !== event.conversationId) return;
     const assistant = state.conversation?.messages.find(message => message.id === event.assistantId
       && (event.type === 'progress' || message.runId === event.runId));
-    if (assistant) updateStreamingMessage(assistant.id);
+    if (assistant) {
+      if (event.type === 'run:phase') syncReadingCompanion();
+      updateStreamingMessage(assistant.id);
+    }
   } else if (event.type === 'run:message') {
     if (state.conversation?.id !== event.conversationId) return;
     latestReplyPaint = event;
@@ -2417,7 +2532,10 @@ application.subscribe(event => {
     }
     renderConversation(); refreshContextUsage(); void refreshHistory().catch(() => {});
   } else if (event.type === 'run:terminal') {
-    if (state.conversation?.id === event.conversationId) { renderConversation(); refreshContextUsage(); }
+    if (state.conversation?.id === event.conversationId) {
+      syncReadingCompanion(undefined, event);
+      renderConversation(); refreshContextUsage();
+    }
   } else if (event.type === 'run:persistence-error') {
     toast('回答已生成，但保存调度失败，请保留当前会话并重试保存。', 'error');
   } else if (event.type === 'run:commit-error') {
@@ -2634,6 +2752,7 @@ function activateImageDraft(reference) {
     if (reference && !state.attachments.some(item => item.type === 'image' && item.dataUrl === reference.dataUrl)) {
       imageReferenceForGeneration([...state.attachments, reference]);
       state.attachments = [...state.attachments, reference];
+      readingCompanion.receive(state.conversation?.id);
     }
     pastedText.setImageMode(true);
     state.draft = pastedText.getValue();
@@ -2890,6 +3009,8 @@ document.addEventListener('click', (event) => {
 $('#composer').addEventListener('dragover', (event) => {
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
+  if (!event.currentTarget.classList.contains('is-dragging') && !state.isSubmitting && !state.generatingId)
+    readingCompanion.receive(state.conversation?.id);
   $('#composer').classList.add('is-dragging');
 });
 $('#composer').addEventListener('dragleave', (event) => {
@@ -3239,6 +3360,10 @@ historyDrawer.addEventListener('keydown', (event) => {
   }
 });
 $('#scroll-latest button').addEventListener('click', () => scrollToLatest(true));
+// Disclosure transitions and composer resizing change the remaining distance without a scroll event.
+const latestLayoutObserver = new ResizeObserver(updateLatestVisibility);
+latestLayoutObserver.observe(messagesElement, { box: 'border-box' });
+latestLayoutObserver.observe(conversationView);
 
 conversationView.addEventListener('scroll', () => {
   const restoringUntil = Number(conversationView.dataset.scrollRestoringUntil || 0);
@@ -3326,6 +3451,29 @@ messagesElement.addEventListener('click', async (event) => {
   const id = messageElement.dataset.messageId;
   const message = find(state.conversation?.messages, (item) => item.id === id);
   if (!message) return;
+  if (button.dataset.action === 'locate-message-web-selection') {
+    const webSelection = message.selection?.source === 'conversation' ? message.selection.webpageSelection : message.selection;
+    if (webSelection?.text) void pageSelectionLocator.locate(webSelection, { historical: true });
+    return;
+  }
+  if (button.dataset.action === 'locate-message-quote') {
+    const targetId = message.selection?.source === 'conversation' ? message.selection.messageId : '';
+    const targetElement = targetId ? messagesElement.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`) : null;
+    if (!targetElement) {
+      toast('原引用回答已不在当前对话中。');
+      return;
+    }
+    state.followToPage = false;
+    updateLatestVisibility();
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    targetElement.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    targetElement.classList.remove('is-locate-flash');
+    void targetElement.offsetWidth;
+    targetElement.classList.add('is-locate-flash');
+    clearTimeout(targetElement._locateFlashTimer);
+    targetElement._locateFlashTimer = setTimeout(() => targetElement.classList.remove('is-locate-flash'), 1450);
+    return;
+  }
   if (button.dataset.action === 'copy-code') {
     await copyCodeBlock(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
     return;
@@ -3379,7 +3527,6 @@ messagesElement.addEventListener('click', async (event) => {
     message.thinkingExpanded = willOpen;
     if (willOpen) state.followToPage = false;
     setThinkingExpanded(button, willOpen);
-    updateLatestVisibility();
     return;
   }
   if (button.dataset.action === 'copy-user') {
@@ -3503,6 +3650,7 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
 });
 const startupController = new AbortController();
 window.addEventListener('pagehide', () => {
+  latestLayoutObserver.disconnect();
   disposeNextExploration();
   conversationMotion.dispose();
   sendMotion.dispose();

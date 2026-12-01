@@ -219,7 +219,8 @@ export function recommendedChartHeight(spec, width = 560) {
     case 'bar':
     default: {
       const seriesCount = spec.series?.length || 1;
-      return (seriesCount > 1 ? 268 : 244) + zoomPad;
+      const axisNamePad = spec.type === 'line' && seriesCount > 1 && (spec.yLabel || spec.y2Label) ? 16 : 0;
+      return (seriesCount > 1 ? 268 : 244) + axisNamePad + zoomPad;
     }
   }
 }
@@ -811,8 +812,303 @@ function parseTreemapSpec(parsed, { title, subtitle, source, unitExplicit, unit 
   };
 }
 
+function axisObject(axis) {
+  return Array.isArray(axis) ? (axis[0] || {}) : (axis && typeof axis === 'object' ? axis : {});
+}
+
+function unitFromAxis(axisObj) {
+  if (!axisObj || typeof axisObj !== 'object') return '';
+  const fmt = typeof axisObj.axisLabel?.formatter === 'string' ? axisObj.axisLabel.formatter : '';
+  const name = typeof axisObj.name === 'string' ? axisObj.name : '';
+  const combined = `${fmt} ${name}`;
+  if (/%|％/.test(combined)) return '%';
+  const match = /\b(bp|亿|万|元|天|年|倍|°|ms|s)\b/i.exec(combined) || /(°|℃|亿|万|元|天|年|倍)/.exec(combined);
+  return match ? match[1] : '';
+}
+
+function unwrapSeriesDatumValue(entry) {
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    return parseNumericValue(entry.value ?? entry.y ?? entry.val);
+  }
+  return parseNumericValue(entry);
+}
+
+/**
+ * Convert a standard Apache ECharts `option` object/JSON string into a validated,
+ * theme-safe `chart-spec` (ignoring hardcoded colors and unsafe formatter strings).
+ */
+export function parseEChartsOptionToSpec(rawOption, { fallbackTitle = '' } = {}) {
+  const opt = typeof rawOption === 'string' ? tryParseSpecJson(rawOption) : rawOption;
+  if (!opt || typeof opt !== 'object' || Array.isArray(opt)) return null;
+  const rawSeries = Array.isArray(opt.series) ? opt.series.filter(s => s && typeof s === 'object') : [];
+  if (!rawSeries.length) return null;
+
+  const titleObj = Array.isArray(opt.title) ? (opt.title[0] || {}) : (opt.title && typeof opt.title === 'object' ? opt.title : {});
+  const title = clampString(titleObj.text || (typeof opt.title === 'string' ? opt.title : '') || fallbackTitle, 72);
+  const subtitle = clampString(titleObj.subtext || opt.subtitle || '', 96);
+
+  const primaryType = String(rawSeries[0].type || '').trim().toLowerCase();
+
+  if (primaryType === 'pie') {
+    const first = rawSeries[0];
+    const items = (Array.isArray(first.data) ? first.data : [])
+      .map(d => (d && typeof d === 'object' ? { label: d.name ?? d.label, value: d.value, note: d.note } : null))
+      .filter(Boolean);
+    if (!items.length) return null;
+    const isDonut = Array.isArray(first.radius) && first.radius.length >= 2 && String(first.radius[0]) !== '0' && String(first.radius[0]) !== '0%';
+    return parseChartSpec({
+      type: isDonut ? 'donut' : 'pie',
+      ...(isDonut ? { donut: true } : {}),
+      title,
+      subtitle,
+      items,
+    });
+  }
+
+  if (primaryType === 'gauge') {
+    const items = rawSeries.flatMap(s => (Array.isArray(s.data) ? s.data : []).map(d => ({
+      label: d?.name || s.name || title || '指标',
+      value: d?.value ?? d,
+      note: d?.note || '',
+    })));
+    return parseChartSpec({ type: 'gauge', title, subtitle, min: rawSeries[0].min, max: rawSeries[0].max, items });
+  }
+
+  if (primaryType === 'radar') {
+    const radarObj = Array.isArray(opt.radar) ? (opt.radar[0] || {}) : (opt.radar && typeof opt.radar === 'object' ? opt.radar : {});
+    const indicators = Array.isArray(radarObj.indicator)
+      ? radarObj.indicator
+      : Array.isArray(radarObj.indicators) ? radarObj.indicators : [];
+    const series = [];
+    for (const s of rawSeries) {
+      for (const d of (Array.isArray(s.data) ? s.data : [])) {
+        if (d && Array.isArray(d.value)) {
+          series.push({ name: d.name || s.name || `系列 ${series.length + 1}`, values: d.value });
+        }
+      }
+    }
+    return parseChartSpec({ type: 'radar', title, subtitle, indicators, series });
+  }
+
+  if (primaryType === 'heatmap') {
+    const xAxis = axisObject(opt.xAxis);
+    const yAxis = axisObject(opt.yAxis);
+    const xLabels = Array.isArray(xAxis.data) ? xAxis.data : [];
+    const yLabels = Array.isArray(yAxis.data) ? yAxis.data : [];
+    const cells = Array.isArray(rawSeries[0].data) ? rawSeries[0].data : [];
+    return parseChartSpec({
+      type: 'heatmap',
+      title,
+      subtitle,
+      unit: unitFromAxis(xAxis) || unitFromAxis(yAxis) || inferPctUnit(title, subtitle, []),
+      xLabels,
+      yLabels,
+      cells,
+    });
+  }
+
+  if (primaryType === 'sankey') {
+    const first = rawSeries[0];
+    return parseChartSpec({
+      type: 'sankey',
+      title,
+      subtitle,
+      links: Array.isArray(first.links) ? first.links : (Array.isArray(first.data) ? first.data : []),
+    });
+  }
+
+  if (primaryType === 'treemap') {
+    const first = rawSeries[0];
+    return parseChartSpec({
+      type: 'treemap',
+      title,
+      subtitle,
+      items: Array.isArray(first.data) ? first.data : [],
+    });
+  }
+
+  if (primaryType === 'scatter' || primaryType === 'effectscatter') {
+    const xAxis = axisObject(opt.xAxis);
+    const yAxis = axisObject(opt.yAxis);
+    const xLabel = clampString(xAxis.name || 'X 轴', 32);
+    const yLabel = clampString(yAxis.name || 'Y 轴', 32);
+    const xUnit = unitFromAxis(xAxis);
+    const yUnit = unitFromAxis(yAxis);
+    const series = rawSeries.map((s, idx) => {
+      const pts = (Array.isArray(s.data) ? s.data : []).map(pt => {
+        if (Array.isArray(pt)) {
+          return {
+            x: pt[0],
+            y: pt[1],
+            ...(pt[2] !== undefined && parseNumericValue(pt[2]) !== null ? { size: pt[2] } : {}),
+            ...(typeof pt[3] === 'string' ? { label: pt[3] } : {}),
+          };
+        }
+        if (pt && typeof pt === 'object') {
+          if (Array.isArray(pt.value)) {
+            return {
+              x: pt.value[0],
+              y: pt.value[1],
+              ...(pt.value[2] !== undefined && parseNumericValue(pt.value[2]) !== null ? { size: pt.value[2] } : {}),
+              label: pt.name ?? pt.label ?? (typeof pt.value[3] === 'string' ? pt.value[3] : ''),
+              note: pt.note || '',
+            };
+          }
+          return pt;
+        }
+        return null;
+      }).filter(Boolean);
+      return {
+        name: clampString(s.name || `系列 ${idx + 1}`, 28),
+        points: pts,
+      };
+    }).filter(s => s.points.length);
+    return parseChartSpec({
+      type: 'scatter',
+      title,
+      subtitle,
+      xLabel,
+      yLabel,
+      ...(xUnit ? { xUnit } : {}),
+      ...(yUnit ? { yUnit } : {}),
+      series,
+    });
+  }
+
+  if (primaryType === 'line' || primaryType === 'bar') {
+    const xAxes = Array.isArray(opt.xAxis) ? opt.xAxis : (opt.xAxis ? [opt.xAxis] : []);
+    const yAxes = Array.isArray(opt.yAxis) ? opt.yAxis : (opt.yAxis ? [opt.yAxis] : []);
+    const xAxis = xAxes[0] || {};
+    const yAxis = yAxes[0] || {};
+    const horizontalBar = primaryType === 'bar' && (Array.isArray(yAxis.data) || String(yAxis.type || '').toLowerCase() === 'category');
+    const catAxis = horizontalBar ? yAxis : xAxis;
+    const valAxis = horizontalBar ? xAxis : yAxis;
+    const labels = Array.isArray(catAxis.data) ? catAxis.data.map(v => clampString(v, 24)) : [];
+    if (!labels.length) return null;
+    const unit = unitFromAxis(valAxis) || unitFromAxis(yAxes[1]) || inferPctUnit(title, subtitle, []);
+    const y2Unit = unitFromAxis(yAxes[1]);
+
+    if (horizontalBar && rawSeries.length === 1) {
+      const rawVals = Array.isArray(rawSeries[0].data) ? rawSeries[0].data : [];
+      const items = labels.map((label, idx) => ({
+        label,
+        value: unwrapSeriesDatumValue(rawVals[idx]),
+        ...(rawVals[idx]?.note ? { note: rawVals[idx].note } : {}),
+      })).filter(item => item.label && item.value !== null);
+      if (items.length) {
+        return parseChartSpec({
+          type: 'hbar',
+          title,
+          subtitle,
+          unit,
+          items,
+        });
+      }
+    }
+
+    const mappedSeries = rawSeries.map((s, idx) => {
+      const rawVals = Array.isArray(s.data) ? s.data : [];
+      const values = labels.map((_, i) => unwrapSeriesDatumValue(rawVals[i]));
+      const dashed = String(s.lineStyle?.type || '').toLowerCase() === 'dashed' || s.dashed === true;
+      return {
+        name: clampString(s.name || `系列 ${idx + 1}`, 32),
+        values,
+        ...(primaryType === 'line' ? {
+          dashed,
+          area: Boolean(s.areaStyle),
+          smooth: Boolean(s.smooth),
+          ...(s.yAxisIndex === 1 ? { yAxisIndex: 1 } : {}),
+        } : {}),
+        ...(primaryType === 'bar' && s.stack ? { stack: s.stack } : {}),
+      };
+    });
+
+    return parseChartSpec({
+      type: primaryType,
+      title,
+      subtitle,
+      unit,
+      ...(primaryType === 'line' ? {
+        yLabel: clampString(yAxis.name || '', 28),
+        y2Label: clampString(yAxes[1]?.name || '', 28),
+        ...(y2Unit ? { y2Unit } : {}),
+      } : {}),
+      labels,
+      series: mappedSeries,
+    });
+  }
+
+  return null;
+}
+
+/** Serialize a normalized chart spec into compact JSON suitable for ` ```fund-chart `. */
+export function serializeChartSpecForFence(spec) {
+  if (!spec || typeof spec !== 'object') return '';
+  const payload = {
+    type: spec.type === 'donut' && spec.pie ? 'pie' : spec.type,
+    ...(spec.title ? { title: spec.title } : {}),
+    ...(spec.subtitle ? { subtitle: spec.subtitle } : {}),
+    ...(spec.source ? { source: spec.source } : {}),
+  };
+  if (spec.type === 'hbar') {
+    if (spec.unit) payload.unit = spec.unit;
+    if (spec.colorBySign) payload.colorBySign = true;
+    payload.items = spec.items.map(i => ({ label: i.label, value: i.value, ...(i.note ? { note: i.note } : {}) }));
+  } else if (spec.type === 'donut') {
+    if (spec.unit) payload.unit = spec.unit;
+    if (spec.centerLabel) payload.centerLabel = spec.centerLabel;
+    if (spec.centerValue) payload.centerValue = spec.centerValue;
+    payload.items = spec.items.map(i => ({ label: i.label, value: i.value, ...(i.note ? { note: i.note } : {}) }));
+  } else if (spec.type === 'gauge') {
+    if (spec.unit) payload.unit = spec.unit;
+    payload.min = spec.min;
+    payload.max = spec.max;
+    payload.items = spec.items.map(i => ({ label: i.label, value: i.value, ...(i.note ? { note: i.note } : {}) }));
+  } else if (spec.type === 'scatter') {
+    payload.xLabel = spec.xLabel;
+    payload.yLabel = spec.yLabel;
+    if (spec.xUnit) payload.xUnit = spec.xUnit;
+    if (spec.yUnit) payload.yUnit = spec.yUnit;
+    if (spec.sizeLabel) payload.sizeLabel = spec.sizeLabel;
+    if (spec.sizeUnit) payload.sizeUnit = spec.sizeUnit;
+    if (spec.includeZero) payload.includeZero = true;
+    if (spec.refLines?.length) payload.refLines = spec.refLines;
+    payload.series = spec.series;
+  } else if (spec.type === 'radar') {
+    if (spec.unit) payload.unit = spec.unit;
+    payload.indicators = spec.indicators;
+    payload.series = spec.series;
+  } else if (spec.type === 'heatmap') {
+    if (spec.unit) payload.unit = spec.unit;
+    if (spec.colorBySign) payload.colorBySign = true;
+    payload.xLabels = spec.xLabels;
+    payload.yLabels = spec.yLabels;
+    payload.cells = spec.cells;
+  } else if (spec.type === 'sankey') {
+    if (spec.unit) payload.unit = spec.unit;
+    payload.links = spec.links;
+  } else if (spec.type === 'treemap') {
+    if (spec.unit) payload.unit = spec.unit;
+    payload.items = spec.items;
+  } else {
+    if (spec.unit) payload.unit = spec.unit;
+    if (spec.type === 'line') {
+      if (spec.yLabel) payload.yLabel = spec.yLabel;
+      if (spec.y2Label) payload.y2Label = spec.y2Label;
+      if (spec.y2Unit) payload.y2Unit = spec.y2Unit;
+    } else if (spec.stack) {
+      payload.stack = true;
+    }
+    if (spec.colorBySign !== undefined) payload.colorBySign = spec.colorBySign;
+    payload.labels = spec.labels;
+    payload.series = spec.series;
+  }
+  return JSON.stringify(payload);
+}
+
 /**
  * Validate and normalize a `chart` or `fund-chart` JSON specification across all 10 types.
+ * Falls back to `parseEChartsOptionToSpec` when given a standard ECharts `option` object.
  * Returns null if the JSON is malformed or missing minimum required data.
  */
 export function parseChartSpec(rawText) {
@@ -821,7 +1117,10 @@ export function parseChartSpec(rawText) {
 
   const rawType = String(parsed.type || '').trim().toLowerCase();
   const type = CHART_TYPE_SET.has(rawType) ? rawType : TYPE_ALIASES[rawType] || '';
-  if (!type) return null;
+  if (!type) {
+    if (Array.isArray(parsed.series)) return parseEChartsOptionToSpec(parsed);
+    return null;
+  }
 
   const meta = {
     title: clampString(parsed.title, 72),
@@ -901,4 +1200,136 @@ export function formatChartSpecPlainText(spec) {
 
   if (!rows.length) return head || null;
   return head ? `${head}\n${rows.join('\n')}` : rows.join('\n');
+}
+
+const ASCII_BLOCK_CHAR_RE = /[█▓▒▉▊▋▌▍▎▏]/;
+const ASCII_SINGLE_BAR_FIRST_WIDE_RE = /^(.+?)\s{2,}([█▓▒▉▊▋▌▍▎▏]+)\s+([+\-＋−]?\d+(?:\.\d+)?)(%|bp|亿|万|元|天|年|倍)?\s*$/i;
+const ASCII_SINGLE_BAR_FIRST_RE = /^(.+?)\s+([█▓▒▉▊▋▌▍▎▏]+)\s+([+\-＋−]?\d+(?:\.\d+)?)(%|bp|亿|万|元|天|年|倍)?\s*$/i;
+const ASCII_SINGLE_VAL_FIRST_WIDE_RE = /^(.+?)\s{2,}([+\-＋−]?\d+(?:\.\d+)?)(%|bp|亿|万|元|天|年|倍)?\s+([█▓▒▉▊▋▌▍▎▏]+)\s*$/i;
+const ASCII_SINGLE_VAL_FIRST_RE = /^(.+?)\s+([+\-＋−]?\d+(?:\.\d+)?)(%|bp|亿|万|元|天|年|倍)?\s+([█▓▒▉▊▋▌▍▎▏]+)\s*$/i;
+const ASCII_GROUP_PAIR_RE = /(?:([+\-＋−]?\d+(?:\.\d+)?)(%|bp|亿|万|元|天|年|倍)?\s+[█▓▒▉▊▋▌▍▎▏]+|[█▓▒▉▊▋▌▍▎▏]+\s+([+\-＋−]?\d+(?:\.\d+)?)(%|bp|亿|万|元|天|年|倍)?)/gi;
+
+function mostCommonUnit(units) {
+  const counts = new Map();
+  let best = '';
+  let bestCount = 0;
+  for (const unit of units) {
+    if (!unit) continue;
+    const count = (counts.get(unit) || 0) + 1;
+    counts.set(unit, count);
+    if (count > bestCount) {
+      best = unit;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+function splitTrailingNote(line) {
+  const noteMatch = /\s+(?:←|<-)\s*(.+)$/.exec(line);
+  if (!noteMatch) return { body: line, note: '' };
+  return {
+    body: line.slice(0, noteMatch.index).trimEnd(),
+    note: clampString(noteMatch[1], 48),
+  };
+}
+
+function parseGroupedAsciiBars(lines, fallbackTitle) {
+  if (lines.length < 3 || ASCII_BLOCK_CHAR_RE.test(lines[0])) return null;
+  const seriesNames = lines[0].trim().split(/\s{2,}/).map(s => clampString(s, 24)).filter(Boolean);
+  if (seriesNames.length < 2 || seriesNames.length > 4) return null;
+
+  const dataLines = lines.slice(1);
+  const parsedRows = [];
+  const units = [];
+
+  for (const rawLine of dataLines) {
+    const { body } = splitTrailingNote(rawLine);
+    ASCII_GROUP_PAIR_RE.lastIndex = 0;
+    const matches = [...body.matchAll(ASCII_GROUP_PAIR_RE)];
+    if (matches.length !== seriesNames.length) continue;
+    const label = clampString(body.slice(0, matches[0].index), 36);
+    if (!label) continue;
+    const values = [];
+    let valid = true;
+    for (const m of matches) {
+      const valStr = m[1] ?? m[3];
+      const unitStr = m[2] ?? m[4] ?? '';
+      const num = parseNumericValue(valStr);
+      if (num === null) {
+        valid = false;
+        break;
+      }
+      values.push(num);
+      if (unitStr) units.push(unitStr);
+    }
+    if (valid) parsedRows.push({ label, values });
+  }
+
+  if (parsedRows.length < 2 || parsedRows.length / dataLines.length < 0.8) return null;
+  return parseChartSpec({
+    type: 'bar',
+    title: clampString(fallbackTitle, 72) || '多期指标对比',
+    unit: mostCommonUnit(units),
+    labels: parsedRows.map(r => r.label),
+    series: seriesNames.map((name, idx) => ({
+      name,
+      values: parsedRows.map(r => r.values[idx]),
+    })),
+  });
+}
+
+function parseSingleAsciiBarLine(line) {
+  const { body, note } = splitTrailingNote(line);
+  let m = ASCII_SINGLE_BAR_FIRST_WIDE_RE.exec(body) || ASCII_SINGLE_BAR_FIRST_RE.exec(body);
+  if (m) {
+    const value = parseNumericValue(m[3]);
+    if (value === null) return null;
+    return { label: clampString(m[1], 36), value, unit: m[4] || '', note };
+  }
+  m = ASCII_SINGLE_VAL_FIRST_WIDE_RE.exec(body) || ASCII_SINGLE_VAL_FIRST_RE.exec(body);
+  if (m) {
+    const value = parseNumericValue(m[2]);
+    if (value === null) return null;
+    return { label: clampString(m[1], 36), value, unit: m[3] || '', note };
+  }
+  return null;
+}
+
+/**
+ * Deterministically convert Unicode block-character bar charts (e.g. `████`)
+ * from plain code blocks into validated ECharts specs.
+ */
+export function parseAsciiBarChartSpec(rawText, { fallbackTitle = '' } = {}) {
+  const lines = String(rawText ?? '')
+    .split(/\r?\n/)
+    .map(line => line.trimEnd())
+    .filter(line => line.trim().length > 0);
+  if (lines.length < 2 || lines.length > 60) return null;
+  const barLineCount = lines.filter(line => ASCII_BLOCK_CHAR_RE.test(line)).length;
+  if (barLineCount < 2) return null;
+
+  const grouped = parseGroupedAsciiBars(lines, fallbackTitle);
+  if (grouped) return grouped;
+
+  const items = [];
+  const units = [];
+  for (const line of lines) {
+    const parsed = parseSingleAsciiBarLine(line);
+    if (!parsed || !parsed.label) continue;
+    items.push({
+      label: parsed.label,
+      value: parsed.value,
+      ...(parsed.note ? { note: parsed.note } : {}),
+    });
+    if (parsed.unit) units.push(parsed.unit);
+  }
+
+  if (items.length < 2 || items.length / lines.length < 0.8) return null;
+  return parseChartSpec({
+    type: 'hbar',
+    title: clampString(fallbackTitle, 72) || '量化指标对比',
+    unit: mostCommonUnit(units),
+    items,
+  });
 }

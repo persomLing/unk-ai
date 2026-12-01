@@ -1,6 +1,60 @@
 import { escapeHtml } from '../../core/dom.js';
 import { icon } from '../../icons.js';
 
+export function visibleUserAttachments(files = []) {
+  return (Array.isArray(files) ? files : []).filter(item => item?.source !== 'auto-visual-context');
+}
+
+export function selectionPreviewText(text, maxChars = 120) {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+  return normalized.length > maxChars ? `${normalized.slice(0, maxChars)}…` : normalized;
+}
+
+function selectionCardMarkup({ action = '', messageId = '', iconName = 'quote', title = '', preview = '', web = false, locatable = false, ariaLabel = '', tooltip = '' }) {
+  const classes = ['message-selection'];
+  if (web) classes.push('is-web-selection');
+  if (locatable) classes.push('is-locatable');
+  const inner = `<span class="message-selection-icon">${icon(iconName)}</span><span class="message-selection-body"><strong class="message-selection-title">${escapeHtml(title)}</strong><small class="message-selection-preview">${escapeHtml(preview)}</small></span>${locatable ? '<span class="message-selection-locate" aria-hidden="true">定位</span>' : ''}`;
+  if (!locatable) {
+    return `<div class="${classes.join(' ')}">${inner}</div>`;
+  }
+  return `<button type="button" class="${classes.join(' ')}" data-action="${escapeHtml(action)}" data-message-id="${escapeHtml(messageId)}" aria-label="${escapeHtml(ariaLabel)}" title="${escapeHtml(tooltip)}">${inner}</button>`;
+}
+
+/** Render compact, clickable quote / webpage selection cards for a user message bubble. */
+export function userSelectionCardsMarkup(message, { quoteBundle = [] } = {}) {
+  const quoteMarkup = quoteBundle.length
+    ? `<details class="message-quote-bundle"><summary>${icon('quote')}<span>${quoteBundle.length} 条引用注释</span></summary><ol>${quoteBundle.map((quote, index) => `<li><span class="article-quote-number">${index + 1}</span><div><blockquote>${escapeHtml(quote.text)}</blockquote>${quote.comment ? `<p>${escapeHtml(quote.comment)}</p>` : '<small>仅引用原文</small>'}<small>${escapeHtml(quote.heading || quote.title || '对话回答')}</small></div></li>`).join('')}</ol></details>`
+    : message?.selection?.source === 'conversation'
+    ? selectionCardMarkup({
+        action: 'locate-message-quote',
+        messageId: message.id,
+        iconName: 'quote',
+        title: '已引用回答',
+        preview: selectionPreviewText(message.selection.text),
+        locatable: Boolean(message.selection.messageId),
+        ariaLabel: '定位引用的回答',
+        tooltip: '点击定位到引用的回答',
+      })
+    : '';
+  const webSelection = message?.selection?.source === 'conversation' ? message.selection.webpageSelection : message?.selection;
+  const webPreview = selectionPreviewText(webSelection?.text);
+  const webSelectionMarkup = webSelection?.text
+    ? selectionCardMarkup({
+        action: 'locate-message-web-selection',
+        messageId: message.id,
+        iconName: 'globe',
+        title: webSelection.title ? `网页选区 · ${webSelection.title}` : '网页选区',
+        preview: webPreview,
+        web: true,
+        locatable: true,
+        ariaLabel: '定位网页选区原文',
+        tooltip: `点击定位网页原文 · ${webPreview}`,
+      })
+    : '';
+  return `${quoteMarkup}${webSelectionMarkup}`;
+}
+
 function errorText(value) {
   return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
 }

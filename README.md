@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.4-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.5-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.4**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.5**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -57,7 +57,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 - **图表与流程图**：在回答中查看 ECharts 图表和 Mermaid 图形，可放大或复制源码。
 
 ### 视觉体验与本地会话管理
-- **Paper & Ink 界面外观**：温润纸感视觉与独立单字 Logo，提供 6 套低疲劳护眼主题色与 6 种画布纹理；支持调整正文字号、字体、间距与阅读搭子小笺（含轻语互动）。
+- **Paper & Ink 界面外观**：提供 6 套明暗主题色与 7 种画布纹理，可选原木纹理、散落树叶及随主题色变化的柔光水波，支持调整正文字号、字体和间距。输入框旁的小笺会随当前回复扫读、思考、执笔，也会陪你翻阅长回答。空闲打盹、长文随读与研究和视频笔记微光都可单独开关。
 - **会话管理与回合导航**：分组、搜索历史，为每段对话记住模型，长对话提供右侧轮次预览。可导出 Markdown、图片、PDF 或保留交互图表的离线 HTML。
 - **容量提示与自动整理**：查看下一次提问预估和最近请求的 Token 分类与环形容量圈，按输入预算自动整理较早记录。
 
@@ -65,7 +65,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.4.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.5.zip`。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。

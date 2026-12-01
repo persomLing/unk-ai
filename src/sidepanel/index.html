@@ -118,13 +118,13 @@
 
         <section id="fund-welcome" class="fund-welcome" aria-label="基金研究工作台" hidden></section>
         <div id="messages" class="messages" aria-live="polite" aria-label="对话消息" data-next-exploration="off" hidden></div>
-        <div id="scroll-latest" class="scroll-latest" hidden>
-          <button class="scroll-latest-button" type="button" aria-label="滚动到最新消息">
-            <i class="scroll-latest-arrow" data-icon="arrow-down"></i>
-            <span class="scroll-latest-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          </button>
-        </div>
       </main>
+      <div id="scroll-latest" class="scroll-latest" hidden>
+        <button class="scroll-latest-button" type="button" aria-label="滚动到最新消息" aria-controls="conversation-view">
+          <i class="scroll-latest-arrow" data-icon="arrow-down"></i>
+          <span class="scroll-latest-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
+      </div>
       <div id="turn-directory" class="turn-directory" hidden></div>
       <nav id="turn-navigator" class="turn-navigator" aria-label="对话轮次定位" hidden></nav>
       <aside id="turn-preview" class="turn-preview" role="dialog" aria-label="轮次预览" hidden></aside>

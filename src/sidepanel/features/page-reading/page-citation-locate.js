@@ -158,6 +158,8 @@ export function createPageCitationNavigator({
   sendMessage,
   updateTab,
   reloadTab = null,
+  openOrFocusTab = null,
+  getAccentRgb = null,
   onNotice = () => {},
   timeoutMs = 5000,
 } = {}) {
@@ -183,14 +185,30 @@ export function createPageCitationNavigator({
 
     inFlight = true;
     try {
-      const tab = await queryActiveTab();
-      if (!tab?.id || normalizePageUrl(tab.url) !== normalizePageUrl(expectedUrl)) {
-        onNotice('当前标签页已切换，请先返回原页面后再点击定位。');
-        return;
-      }
-      if (Number.isInteger(source?.tabId) && tab.id !== source.tabId) {
-        onNotice('原来源标签页已关闭或切换，请返回原标签页后再点击定位。');
-        return;
+      let tab = await queryActiveTab();
+      const matchesUrl = Boolean(tab?.id && normalizePageUrl(tab.url) === normalizePageUrl(expectedUrl));
+      const matchesTabId = !Number.isInteger(source?.tabId) || tab?.id === source.tabId;
+      let sameOriginalTab = matchesUrl && matchesTabId;
+      let opened = false;
+      if (!sameOriginalTab) {
+        if (typeof openOrFocusTab === 'function') {
+          const switched = await openOrFocusTab({ url: expectedUrl, tabId: source?.tabId });
+          const nextTab = switched?.tab || null;
+          if (!nextTab?.id || normalizePageUrl(nextTab.url) !== normalizePageUrl(expectedUrl)) {
+            onNotice('无法切换到原来源标签页，请手动打开原页面后再试。');
+            return;
+          }
+          tab = nextTab;
+          opened = Boolean(switched.opened);
+          sameOriginalTab = Boolean(switched.sameOriginalTab);
+        } else {
+          if (!matchesUrl) {
+            onNotice('当前标签页已切换，请先返回原页面后再点击定位。');
+          } else {
+            onNotice('原来源标签页已关闭或切换，请返回原标签页后再点击定位。');
+          }
+          return;
+        }
       }
       if (kind === 'pdf') {
         const pageNum = Number(button.dataset.pdfPage);
@@ -204,12 +222,14 @@ export function createPageCitationNavigator({
         return;
       }
       if (kind === 'anchor') {
+        const accentRgb = typeof getAccentRgb === 'function' ? getAccentRgb() : '';
         const result = await awaitWithTimeout(
           sendMessage({
             type: 'LOCATE_PAGE_ANCHOR',
             tabId: tab.id,
             expectedUrl: tab.url,
-            ...(source?.documentId ? { documentId: source.documentId } : {}),
+            ...(sameOriginalTab && source?.documentId ? { documentId: source.documentId } : {}),
+            ...(typeof accentRgb === 'string' && accentRgb ? { accentRgb } : {}),
             anchorId: button.dataset.anchorId || '',
             snippet: button.dataset.anchorSnippet || '',
             tag: button.dataset.anchorTag || '',
@@ -217,6 +237,10 @@ export function createPageCitationNavigator({
           { timeoutMs, message: '定位网页原文超时，请重试。' },
         );
         if (result?.ok !== true) {
+          if (opened && result?.reason === 'NOT_FOUND') {
+            onNotice('已打开原页面，动态内容加载后可再次点击定位。');
+            return;
+          }
           onNotice(
             result?.message || '未能在当前页面找到对应原文段落。',
             result?.reason === 'PAGE_CHANGED' ? 'info' : 'error',

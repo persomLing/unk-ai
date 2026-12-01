@@ -10,7 +10,7 @@
 import { awaitWithTimeout } from '../../../utils/abortable.js';
 import { icon } from '../../icons.js';
 import { showCopied } from '../messages/copy-feedback.js';
-import { chartKindLabel, gaugeGridColumns, parseChartSpec, recommendedChartHeight } from './chart-spec.js';
+import { chartKindLabel, gaugeGridColumns, parseAsciiBarChartSpec, parseChartSpec, recommendedChartHeight } from './chart-spec.js';
 import { resolveChartPalette } from './chart-option.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -294,9 +294,48 @@ export function buildChartCardElement(doc, spec, {
   return figure;
 }
 
+function elementSiblings(node) {
+  if (node?.parentNode?.children) return [...node.parentNode.children];
+  if (node?.parentNode?.childNodes) return [...node.parentNode.childNodes].filter(n => n?.nodeType === 1);
+  return [];
+}
+
+function prevElement(node) {
+  if (node?.previousElementSibling !== undefined) return node.previousElementSibling;
+  const siblings = elementSiblings(node);
+  const idx = siblings.indexOf(node);
+  return idx > 0 ? siblings[idx - 1] : null;
+}
+
+function nextElement(node) {
+  if (node?.nextElementSibling !== undefined) return node.nextElementSibling;
+  const siblings = elementSiblings(node);
+  const idx = siblings.indexOf(node);
+  return idx >= 0 && idx < siblings.length - 1 ? siblings[idx + 1] : null;
+}
+
+function asciiFallbackTitle(pre) {
+  const prev = prevElement(pre);
+  if (!prev) return '';
+  const text = String(prev.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 80) return '';
+  if (/^H[1-6]$/.test(prev.tagName || '')) return text;
+  if (prev.tagName === 'P' && !/[。；]$/.test(text)) return text;
+  return '';
+}
+
+function isAsciiBarStreaming(pre, raw) {
+  const next = nextElement(pre);
+  const atTail = !next || next.classList?.contains('streaming-cursor');
+  if (!atTail) return false;
+  const lines = String(raw || '').split(/\r?\n/).filter(line => /[█▓▒▉▊▋▌▍▎▏]/.test(line));
+  return lines.length >= 2;
+}
+
 /**
  * Transform `<pre><code class="language-chart">` and `<pre><code class="language-fund-chart">`
- * fences inside a rendered Markdown fragment into ECharts cards (or streaming placeholders).
+ * fences (as well as Unicode block-bar plaintext blocks) inside a rendered Markdown fragment
+ * into ECharts cards (or streaming placeholders).
  */
 export function decorateChartBlocks(fragment, {
   streaming = false,
@@ -307,11 +346,32 @@ export function decorateChartBlocks(fragment, {
   const doc = fragment.ownerDocument || globalThis.document;
   for (const code of [...fragment.querySelectorAll('pre > code')]) {
     const cls = code.className || '';
-    if (!/\blanguage-(?:chart|fund-chart)\b/i.test(cls)) continue;
+    const isExplicitChart = /\blanguage-(?:chart|fund-chart)\b/i.test(cls);
+    const isPlaintextBlock = !cls.trim() || /\blanguage-(?:text|plaintext|txt|ascii)\b/i.test(cls);
+    if (!isExplicitChart && !isPlaintextBlock) continue;
     const pre = code.parentElement;
     if (!pre || pre.parentNode === null || pre.closest?.('.unk-chart-source')) continue;
     const raw = code.textContent || '';
     if (!raw.trim()) continue;
+
+    if (!isExplicitChart) {
+      if (streaming && isAsciiBarStreaming(pre, raw)) {
+        pre.replaceWith(buildStreamingChartSkeleton(doc));
+        continue;
+      }
+      const spec = parseAsciiBarChartSpec(raw, { fallbackTitle: asciiFallbackTitle(pre) });
+      if (!spec) continue;
+      const placeholder = doc.createElement('div');
+      pre.replaceWith(placeholder);
+      const card = buildChartCardElement(doc, spec, {
+        rawSource: raw,
+        sourceNode: exportMode ? null : pre,
+        exportMode,
+        renderStaticSvg,
+      });
+      placeholder.replaceWith(card);
+      continue;
+    }
 
     const spec = parseChartSpec(raw);
     if (!spec) {

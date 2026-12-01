@@ -2,6 +2,7 @@ import { assertImageAttachmentsAvailable, safeAttachmentDataUrl } from '../../..
 import { presentVideoNotesMessage, videoAttachmentName } from '../video-notes/video-notes-presentation.js';
 import { copyIllustrationPlacement } from '../illustration/illustration-placement.js';
 import { copyIllustrationLayout, illustrationDimensions } from '../illustration/illustration-layout.js';
+import { visibleUserAttachments } from '../messages/message-decorations.js';
 
 const MAX_TURNS = 50;
 const MAX_TEXT = 120_000;
@@ -61,7 +62,7 @@ export function createExportSnapshot(conversation) {
       const index = turns.length + 1;
       turn = { id: `turn-${index}`, index,
         user: { id: text(message.id), content: text(message.displayContent ?? message.content),
-          attachments: (Array.isArray(message.attachments) ? message.attachments : []).map(attachmentFor) },
+          attachments: visibleUserAttachments(message.attachments).map(attachmentFor) },
         assistant: null };
       turns.push(turn);
     } else if (message?.role === 'assistant' && turn && !turn.assistant) {

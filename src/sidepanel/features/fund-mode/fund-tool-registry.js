@@ -1,3 +1,23 @@
+export const LOCAL_RENDER_ECHART_TOOL = 'RenderEchart';
+
+const BLOCKED_FUND_TOOLS = new Set(['renderhtmltopdf']);
+
+/**
+ * Remote static PDF rendering tools return non-interactive external files
+ * that bypass UNK AI's local renderer.
+ */
+export function isBlockedFundTool(name) {
+  return BLOCKED_FUND_TOOLS.has(String(name || '').trim().toLowerCase());
+}
+
+/**
+ * `RenderEchart` is intercepted locally (zero remote quota) and converted
+ * into UNK AI's theme-aware interactive ECharts card.
+ */
+export function isLocalOverrideFundTool(name) {
+  return String(name || '').trim().toLowerCase() === LOCAL_RENDER_ECHART_TOOL.toLowerCase();
+}
+
 export const DISCOVER_TOOLS_NAME = 'discover_fund_tools';
 export const MAX_TOOL_RESULT_CHARS = 48000;
 
@@ -109,12 +129,10 @@ export const FUND_TOOL_CATEGORIES = Object.freeze({
     ],
   },
   render_utils: {
-    label: '时间与图表渲染工具',
-    description: '获取服务器当前时间、生成 ECharts 图表图片与 HTML 转 PDF',
+    label: '服务器时间工具',
+    description: '获取服务器当前时间',
     tools: [
       'GetCurrentTime',
-      'RenderEchart',
-      'RenderHtmlToPdf',
     ],
   },
 });
@@ -244,6 +262,33 @@ export function discoverToolsSchema() {
   };
 }
 
+export function renderEchartLocalToolSchema() {
+  return {
+    type: 'function',
+    function: {
+      name: LOCAL_RENDER_ECHART_TOOL,
+      description: '本地零额度渲染交互式 ECharts 图表（自动适配当前主题色、支持悬停、缩放与放大查看）。可传标准 ECharts option JSON（含 title/xAxis/yAxis/series 等），或传简明字段（type/title/unit/labels/series/items）。返回可直接插入正文的可视化图表占位符与代码块。',
+      parameters: {
+        type: 'object',
+        properties: {
+          option: {
+            description: '标准 ECharts option 对象或 JSON 字符串（如 {title, xAxis, yAxis, series}）',
+          },
+          type: {
+            type: 'string',
+            description: '简明图型：line / bar / hbar / donut / scatter / gauge / radar / heatmap / sankey / treemap',
+          },
+          title: {
+            type: 'string',
+            description: '图表标题',
+          },
+        },
+        additionalProperties: true,
+      },
+    },
+  };
+}
+
 /** Convert an MCP tool descriptor into an OpenAI-compatible function tool schema. */
 export function toOpenAiToolSchema(mcpTool) {
   const rawParams = mcpTool?.inputSchema && typeof mcpTool.inputSchema === 'object'
@@ -263,24 +308,26 @@ export function toOpenAiToolSchema(mcpTool) {
 
 /** Select the initial core tool subset (plus fallback to first 20 tools if server naming differs). */
 export function selectCoreMcpTools(allTools = []) {
-  const byName = new Map(allTools.filter(tool => tool?.name).map(tool => [tool.name, tool]));
+  const safeTools = allTools.filter(tool => tool?.name && !isBlockedFundTool(tool.name) && !isLocalOverrideFundTool(tool.name));
+  const byName = new Map(safeTools.map(tool => [tool.name, tool]));
   const selected = [];
   for (const name of CORE_FUND_TOOL_NAMES) {
     if (byName.has(name)) selected.push(byName.get(name));
   }
   if (!selected.length) {
-    return allTools.slice(0, 20);
+    return safeTools.slice(0, 20);
   }
   return selected;
 }
 
 export function selectCategoryMcpTools(allTools = [], categories = []) {
-  const byName = new Map(allTools.filter(tool => tool?.name).map(tool => [tool.name, tool]));
+  const safeTools = allTools.filter(tool => tool?.name && !isBlockedFundTool(tool.name) && !isLocalOverrideFundTool(tool.name));
+  const byName = new Map(safeTools.map(tool => [tool.name, tool]));
   const normalized = Array.isArray(categories)
     ? categories.map(raw => String(raw || '').trim()).filter(Boolean)
     : [];
   if (normalized.includes('all')) {
-    return allTools.filter(tool => Boolean(tool?.name));
+    return safeTools;
   }
   const activated = [];
   const seen = new Set();

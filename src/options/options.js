@@ -162,11 +162,25 @@ let appearancePreferences = normalizeAppearance({
   bodyFontSize: Number(document.documentElement.dataset.bodyFontSize),
   density: document.documentElement.dataset.density,
   companion: document.documentElement.dataset.companion,
+  companionDoze: document.documentElement.dataset.companionDoze !== 'off',
+  companionScroll: document.documentElement.dataset.companionScroll !== 'off',
+  companionAccents: document.documentElement.dataset.companionAccents !== 'off',
   accent: document.documentElement.dataset.accent,
   texture: document.documentElement.dataset.texture || (document.documentElement.dataset.grain === 'on' ? 'grain' : 'none'),
+  leafSeed: Number.parseInt(document.documentElement.style.getPropertyValue('--leaf-seed'), 10),
 });
 let appearanceSaveQueue = Promise.resolve();
 let appearanceRevision = 0;
+const companionDetails = document.querySelector('#companion-details');
+const reducedCompanionMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function syncCompanionControls() {
+  companionDetails.disabled = appearancePreferences.companion !== 'dynamic' || reducedCompanionMotion.matches;
+  for (const control of companionDetails.elements) control.checked = appearancePreferences[control.dataset.companionSetting];
+}
+reducedCompanionMotion.addEventListener('change', syncCompanionControls);
+companionDetails.addEventListener('change', ({ target }) => {
+  if (target.dataset.companionSetting) void updateAppearance({ [target.dataset.companionSetting]: target.checked });
+});
 
 function applySettingsAppearance(value) {
   appearancePreferences = applyAppearance(document, value);
@@ -175,6 +189,12 @@ function applySettingsAppearance(value) {
   document.querySelector('#appearance-density').value = appearancePreferences.density;
   document.querySelector('#appearance-texture').value = appearancePreferences.texture;
   document.querySelector('#appearance-companion').value = appearancePreferences.companion;
+  syncCompanionControls();
+  document.querySelectorAll('[data-appearance-texture]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.appearanceTexture === appearancePreferences.texture));
+  });
+  const reshuffle = document.querySelector('#appearance-leaf-reshuffle');
+  if (reshuffle) reshuffle.hidden = appearancePreferences.texture !== 'leaves';
   document.querySelectorAll('[data-appearance-accent]').forEach(button => {
     button.setAttribute('aria-pressed', String(button.dataset.appearanceAccent === appearancePreferences.accent));
   });
@@ -197,7 +217,21 @@ function updateAppearance(update) {
 document.querySelector('#appearance-font')?.addEventListener('change', event => { void updateAppearance({ font: event.target.value }); });
 document.querySelector('#appearance-body-font-size')?.addEventListener('change', event => { void updateAppearance({ bodyFontSize: Number(event.target.value) }); });
 document.querySelector('#appearance-density')?.addEventListener('change', event => { void updateAppearance({ density: event.target.value }); });
-document.querySelector('#appearance-texture')?.addEventListener('change', event => { void updateAppearance({ texture: event.target.value }); });
+function nextLeafSeed() {
+  return ((appearancePreferences.leafSeed ?? 0) + 1 + Math.floor(Math.random() * 65535)) % 65536;
+}
+function selectTexture(texture) {
+  if (texture === 'leaves') void updateAppearance({ texture, leafSeed: nextLeafSeed() });
+  else void updateAppearance({ texture });
+}
+document.querySelector('#appearance-texture')?.addEventListener('change', event => { selectTexture(event.target.value); });
+document.querySelector('.texture-options')?.addEventListener('click', event => {
+  const button = event.target.closest('[data-appearance-texture]');
+  if (button) selectTexture(button.dataset.appearanceTexture);
+});
+document.querySelector('#appearance-leaf-reshuffle')?.addEventListener('click', () => {
+  if (appearancePreferences.texture === 'leaves') void updateAppearance({ texture: 'leaves', leafSeed: nextLeafSeed() });
+});
 document.querySelector('#appearance-companion').addEventListener('change', event => { void updateAppearance({ companion: event.target.value }); });
 document.querySelector('.accent-options')?.addEventListener('click', event => {
   const button = event.target.closest('[data-appearance-accent]');
@@ -960,6 +994,7 @@ form.addEventListener('input', (event) => {
   }
 });
 window.addEventListener('pagehide', () => {
+  reducedCompanionMotion.removeEventListener('change', syncCompanionControls);
   disposed = true;
   diagnosticExporter.dispose();
   removeRuntimeDiagnostics();

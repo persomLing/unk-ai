@@ -74,11 +74,11 @@
 .article-quote-draft[data-expanded="false"] .article-quote-actions { display: none; }
 .article-quote-toggle {
   --chip-tone: var(--teal);
-  display: inline-flex; align-items: center; gap: 6px; height: 100%; min-height: 36px; padding: 5px 10px;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 10px;
   border: 1px solid color-mix(in srgb, var(--chip-tone) 22%, var(--line));
-  border-radius: 10px; background: color-mix(in srgb, var(--chip-tone) 6%, var(--surface)); color: var(--teal-dark, var(--teal));
+  border-radius: 9px; background: color-mix(in srgb, var(--chip-tone) 6%, var(--surface)); color: var(--teal-dark, var(--teal));
   box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
-  font: inherit; font-size: 11.5px; font-weight: 600; line-height: 1.3; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 600; line-height: 1.3; cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 .article-quote-toggle:hover { background: color-mix(in srgb, var(--chip-tone) 9%, var(--surface)); border-color: color-mix(in srgb, var(--chip-tone) 42%, var(--line)); }

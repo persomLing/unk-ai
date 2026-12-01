@@ -22,25 +22,23 @@
   --surface-glass: rgba(250, 249, 246, 0.86);
   --rail: #f3f1ec;
 
-  --line: rgba(29, 35, 40, 0.085);
-  --line-strong: rgba(29, 35, 40, 0.145);
+  --line: color-mix(in srgb, var(--ink) 9%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 15.5%, transparent);
 
   /* Accent swatches (used by settings preview & subtle derived tints) */
-  --forest-swatch: #4c8c78;
-  --ocean-swatch: #4f86ae;
-  --amber-swatch: #be8349;
-  --tiffany-swatch: #3ca6ac;
-  --tiffany-surface: #eef7f7;
+  --forest-swatch: #7fb49b;
+  --forest-surface: #eef4ef;
+  --matcha-swatch: #dcebd7;
+  --matcha-surface: #f5fbf3;
+  --parchment-swatch: #ffd28a;
+  --parchment-surface: #fff1d6;
+  --ocean-swatch: #93c5fd;
+  --ocean-surface: #eef6ff;
+  --dusk-swatch: #d8c8ff;
+  --dusk-surface: #f6f3ff;
+  --annotation-ink: #71588f;
   --wine-swatch: #b14d55;
   --wine-surface: #f7efef;
-  --matcha-swatch: #5b926e;
-  --matcha-surface: #edf4ec;
-  --parchment-swatch: #a4794a;
-  --parchment-surface: #f4ecdc;
-  --sage-swatch: #67887f;
-  --sage-surface: #edf2f0;
-  --dusk-swatch: #7c6c99;
-  --dusk-surface: #f1eef6;
   --accent-swatch: var(--forest-swatch);
 
   /* Primary accent (forest default) */
@@ -102,6 +100,7 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --annotation-ink: var(--dusk-swatch);
   --ink: #eceff2;
   --ink-secondary: #bec5cc;
   --muted: #8f98a2;
@@ -113,8 +112,8 @@
   --surface-glass: rgba(20, 22, 25, 0.84);
   --rail: #181a1e;
 
-  --line: rgba(255, 255, 255, 0.08);
-  --line-strong: rgba(255, 255, 255, 0.145);
+  --line: color-mix(in srgb, var(--ink) 10%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 17%, transparent);
 
   --teal: #6ec2a8;
   --teal-dark: #88d2bb;
@@ -138,8 +137,8 @@
   --information: #8ab8d4;
   --scrim: rgba(6, 8, 12, 0.56);
 
-  --code-surface: #111317;
-  --code-line: #2a2f38;
+  --code-surface: color-mix(in srgb, var(--surface-alt) 68%, #090b0f);
+  --code-line: color-mix(in srgb, var(--ink) 14%, var(--surface-alt));
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.22);
   --shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.34);
@@ -168,27 +167,184 @@
 [data-body-font-size="18"] { --chat-font-size: 18px; }
 [data-body-font-size="20"] { --chat-font-size: 20px; }
 
-/* Accent variants: keep light/dark ink & surface strictly scoped and high-contrast */
+/* The reference swatch colors paper and artwork; deeper steps carry small text and controls. */
+
+:root:not([data-theme="dark"])[data-accent="forest"] {
+  --accent-swatch: var(--forest-swatch);
+  --ink: #1e2d28;
+  --ink-secondary: #41554e;
+  --muted: #566b64;
+  --subtle: #71857e;
+  --surface: #fcfcf9;
+  --surface-alt: #f4f6f1;
+  --surface-card: #e9eee5;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #eef2ea;
+  --teal: #2d6654;
+  --teal-dark: #1f4c3e;
+  --teal-light: #3d7d69;
+  --on-teal: #ffffff;
+}
+:root[data-theme="dark"][data-accent="forest"] {
+  --accent-swatch: var(--forest-swatch);
+  --ink: #edf6e9;
+  --ink-secondary: #c8d9c4;
+  --muted: #a2b69d;
+  --subtle: #839c84;
+  --surface: #1d291e;
+  --surface-alt: #151e16;
+  --surface-card: #253526;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #1a251c;
+  --teal: #a8cba0;
+  --teal-dark: #d2eac9;
+  --teal-light: #86b97d;
+  --on-teal: #172c1a;
+}
+
+:root:not([data-theme="dark"])[data-accent="matcha"] {
+  --accent-swatch: var(--matcha-swatch);
+  --ink: #2b3d2a;
+  --ink-secondary: #455a43;
+  --muted: #546950;
+  --subtle: #687d62;
+  --surface: #f5fbf3;
+  --surface-alt: #ebf5e8;
+  --surface-card: #e3eedd;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #e4efde;
+  --teal: #496c4a;
+  --teal-dark: #3c5f3e;
+  --teal-light: #527d54;
+  --on-teal: #ffffff;
+}
+:root[data-theme="dark"][data-accent="matcha"] {
+  --accent-swatch: var(--matcha-swatch);
+  --ink: #eef4e9;
+  --ink-secondary: #cdd8c6;
+  --muted: #a7b5a1;
+  --subtle: #86957e;
+  --surface: #222920;
+  --surface-alt: #191f17;
+  --surface-card: #2c3529;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #1e251c;
+  --teal: #c8e0c2;
+  --teal-dark: #dcebd7;
+  --teal-light: #afcfa8;
+  --on-teal: #243021;
+}
+
+:root:not([data-theme="dark"])[data-accent="parchment"] {
+  --accent-swatch: var(--parchment-swatch);
+  --ink: #432c19;
+  --ink-secondary: #63472d;
+  --muted: #775b40;
+  --subtle: #876d51;
+  --surface: #fff9eb;
+  --surface-alt: #fff1d6;
+  --surface-card: #ffe7bb;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #f8e7c7;
+  --teal: #8a4c10;
+  --teal-dark: #693609;
+  --teal-light: #975713;
+  --on-teal: #ffffff;
+}
+:root[data-theme="dark"][data-accent="parchment"] {
+  --accent-swatch: var(--parchment-swatch);
+  --ink: #fff1dd;
+  --ink-secondary: #e1cbb1;
+  --muted: #bfa78b;
+  --subtle: #9c8469;
+  --surface: #2d241a;
+  --surface-alt: #211a13;
+  --surface-card: #382d21;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #282016;
+  --teal: #ffd28a;
+  --teal-dark: #ffe7b8;
+  --teal-light: #eeb66b;
+  --on-teal: #35200b;
+}
+
 :root:not([data-theme="dark"])[data-accent="ocean"] {
   --accent-swatch: var(--ocean-swatch);
-  --teal: #2c628a;
-  --teal-dark: #224e6f;
-  --teal-light: #3f7aa5;
+  --ink: #192e51;
+  --ink-secondary: #344f73;
+  --muted: #4f6582;
+  --subtle: #647993;
+  --surface: #f4f9ff;
+  --surface-alt: #e7f2ff;
+  --surface-card: #dbeafe;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #ddeafa;
+  --teal: #275898;
+  --teal-dark: #1a4079;
+  --teal-light: #3469ab;
+  --on-teal: #ffffff;
 }
 :root[data-theme="dark"][data-accent="ocean"] {
   --accent-swatch: var(--ocean-swatch);
-  --teal: #76b4e0;
-  --teal-dark: #93c7eb;
-  --teal-light: #5ea0cf;
-  --on-teal: #0e1e2b;
+  --ink: #e8f2ff;
+  --ink-secondary: #c3d4ec;
+  --muted: #a2b6d2;
+  --subtle: #8195b2;
+  --surface: #1b2737;
+  --surface-alt: #131c29;
+  --surface-card: #233246;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #172232;
+  --teal: #93c5fd;
+  --teal-dark: #bfdbfe;
+  --teal-light: #79b0ef;
+  --on-teal: #112844;
+}
+
+:root:not([data-theme="dark"])[data-accent="dusk"] {
+  --accent-swatch: var(--dusk-swatch);
+  --ink: #302340;
+  --ink-secondary: #504060;
+  --muted: #665574;
+  --subtle: #7c6989;
+  --surface: #faf7ff;
+  --surface-alt: #f0eafd;
+  --surface-card: #e7defa;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #eae2f6;
+  --teal: #67479c;
+  --teal-dark: #503377;
+  --teal-light: #7555aa;
+  --on-teal: #ffffff;
+}
+:root[data-theme="dark"][data-accent="dusk"] {
+  --accent-swatch: var(--dusk-swatch);
+  --ink: #f5edff;
+  --ink-secondary: #dbcee8;
+  --muted: #b5a7c7;
+  --subtle: #9584a8;
+  --surface: #282130;
+  --surface-alt: #1c1723;
+  --surface-card: #32293e;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #221c2a;
+  --teal: #d8c8ff;
+  --teal-dark: #e9dfff;
+  --teal-light: #bea6ee;
+  --on-teal: #2b1f3c;
 }
 
 :root:not([data-theme="dark"])[data-accent="wine"] {
   --accent-swatch: var(--wine-swatch);
-  --surface-alt: #fbf8f7;
-  --surface-card: #f4eeec;
-  --surface-glass: rgba(251, 248, 247, 0.86);
-  --rail: #f3ecea;
+  --ink: #2c1d20;
+  --ink-secondary: #533f43;
+  --muted: #705a5e;
+  --subtle: #8e777b;
+  --surface: #fffcfb;
+  --surface-alt: #faf3f2;
+  --surface-card: #f2e6e4;
+  --surface-glass: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+  --rail: #f3e8e6;
   --teal: #96323a;
   --teal-dark: #78242b;
   --teal-light: #b0464e;
@@ -211,172 +367,105 @@
   --on-teal: #281012;
 }
 
-/* Eye-care & low-fatigue themes */
-:root:not([data-theme="dark"])[data-accent="matcha"] {
-  --accent-swatch: var(--matcha-swatch);
-  --ink: #213025;
-  --ink-secondary: #435648;
-  --muted: #5d7062;
-  --subtle: #839487;
-  --surface: #f7faf6;
-  --surface-alt: #eff5ee;
-  --surface-card: #e5eee3;
-  --surface-glass: rgba(239, 245, 238, 0.88);
-  --rail: #e7f0e5;
-  --teal: #34694a;
-  --teal-dark: #275238;
-  --teal-light: #47835f;
-  --on-teal: #ffffff;
-}
-:root[data-theme="dark"][data-accent="matcha"] {
-  --accent-swatch: var(--matcha-swatch);
-  --ink: #e8f0ea;
-  --ink-secondary: #bccac0;
-  --muted: #8f9f94;
-  --subtle: #6b7c70;
-  --surface: #1b221d;
-  --surface-alt: #131814;
-  --surface-card: #222b24;
-  --surface-glass: rgba(19, 24, 20, 0.86);
-  --rail: #171d18;
-  --teal: #7dc497;
-  --teal-dark: #9ad6b0;
-  --teal-light: #64b080;
-  --on-teal: #0f2116;
-}
-
-:root:not([data-theme="dark"])[data-accent="parchment"] {
-  --accent-swatch: var(--parchment-swatch);
-  --ink: #30271d;
-  --ink-secondary: #56493b;
-  --muted: #706252;
-  --subtle: #948676;
-  --surface: #fbf7ee;
-  --surface-alt: #f4eee0;
-  --surface-card: #eae1ce;
-  --surface-glass: rgba(244, 238, 224, 0.88);
-  --rail: #ede5d4;
-  --teal: #7c5630;
-  --teal-dark: #614122;
-  --teal-light: #966c41;
-  --on-teal: #fffbf4;
-}
-:root[data-theme="dark"][data-accent="parchment"] {
-  --accent-swatch: var(--parchment-swatch);
-  --ink: #f1ebe0;
-  --ink-secondary: #cbc1b2;
-  --muted: #9f9484;
-  --subtle: #7a7062;
-  --surface: #231f1a;
-  --surface-alt: #191612;
-  --surface-card: #2b2620;
-  --surface-glass: rgba(25, 22, 18, 0.86);
-  --rail: #1e1a16;
-  --teal: #d7ad7a;
-  --teal-dark: #e6c499;
-  --teal-light: #c49862;
-  --on-teal: #24190c;
-}
-
-:root:not([data-theme="dark"])[data-accent="dusk"] {
-  --accent-swatch: var(--dusk-swatch);
-  --ink: #282432;
-  --ink-secondary: #4e485c;
-  --muted: #686278;
-  --subtle: #8d879c;
-  --surface: #fcfbfd;
-  --surface-alt: #f5f3f8;
-  --surface-card: #ebe7f1;
-  --surface-glass: rgba(245, 243, 248, 0.88);
-  --rail: #eeeaf4;
-  --teal: #5d4f7a;
-  --teal-dark: #483c61;
-  --teal-light: #746494;
-  --on-teal: #ffffff;
-}
-:root[data-theme="dark"][data-accent="dusk"] {
-  --accent-swatch: var(--dusk-swatch);
-  --ink: #edeaf4;
-  --ink-secondary: #c5bfd4;
-  --muted: #9a93ab;
-  --subtle: #766f87;
-  --surface: #1f1d26;
-  --surface-alt: #16151c;
-  --surface-card: #272430;
-  --surface-glass: rgba(22, 21, 28, 0.86);
-  --rail: #1a1821;
-  --teal: #b2a3d4;
-  --teal-dark: #cabde6;
-  --teal-light: #9b8ac2;
-  --on-teal: #191426;
-}
-
-.atlas-cover::after {
-  content: "";
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.72' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)' opacity='.34'/%3E%3C/svg%3E");
-  background-size: 180px 180px;
-  mix-blend-mode: soft-light;
-  transition: opacity var(--motion-panel) var(--ease-out);
-}
-:root[data-texture="grain"] .atlas-cover::after { opacity: .24; }
-:root[data-texture="dots"] .atlas-cover::after {
-  opacity: .55;
-  mix-blend-mode: normal;
-  background-image: radial-gradient(color-mix(in srgb, var(--teal) 26%, transparent) 1px, transparent 1px);
-  background-size: 14px 14px;
-}
-:root[data-texture="grid"] .atlas-cover::after {
-  opacity: .42;
-  mix-blend-mode: normal;
-  background-image:
-    linear-gradient(to right, color-mix(in srgb, var(--teal) 14%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--teal) 14%, transparent) 1px, transparent 1px);
-  background-size: 18px 18px;
-}
-:root[data-texture="linen"] .atlas-cover::after {
-  opacity: .38;
-  mix-blend-mode: normal;
-  background-image:
-    repeating-linear-gradient(45deg, color-mix(in srgb, var(--teal) 11%, transparent) 0 1px, transparent 1px 7px),
-    repeating-linear-gradient(-45deg, color-mix(in srgb, var(--teal) 9%, transparent) 0 1px, transparent 1px 7px);
-  background-size: 14px 14px;
-}
-:root[data-texture="lines"] .atlas-cover::after {
-  opacity: .45;
-  mix-blend-mode: normal;
-  background-image: repeating-linear-gradient(to bottom, transparent 0 21px, color-mix(in srgb, var(--teal) 15%, transparent) 21px 22px);
-  background-size: 100% 22px;
-}
-
-/* Extend subtle texture across workspace canvas, drawer rail, and settings background */
-:root[data-texture="grain"] :is(.conversation-view, .history-drawer, .settings-sidebar, .settings-shell) {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.72' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='.07'/%3E%3C/svg%3E");
-  background-size: 180px 180px;
-}
-:root[data-texture="dots"] :is(.conversation-view, .history-drawer, .settings-sidebar, .settings-shell) {
-  background-image: radial-gradient(color-mix(in srgb, var(--teal) 14%, transparent) 1px, transparent 1px);
-  background-size: 16px 16px;
-}
-:root[data-texture="grid"] :is(.conversation-view, .history-drawer, .settings-sidebar, .settings-shell) {
-  background-image:
-    linear-gradient(to right, color-mix(in srgb, var(--teal) 7%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--teal) 7%, transparent) 1px, transparent 1px);
-  background-size: 20px 20px;
-}
-:root[data-texture="linen"] :is(.conversation-view, .history-drawer, .settings-sidebar, .settings-shell) {
-  background-image:
-    repeating-linear-gradient(45deg, color-mix(in srgb, var(--teal) 5.5%, transparent) 0 1px, transparent 1px 8px),
-    repeating-linear-gradient(-45deg, color-mix(in srgb, var(--teal) 4.5%, transparent) 0 1px, transparent 1px 8px);
-  background-size: 16px 16px;
-}
-:root[data-texture="lines"] :is(.conversation-view, .history-drawer, .settings-sidebar, .settings-shell) {
-  background-image: repeating-linear-gradient(to bottom, transparent 0 25px, color-mix(in srgb, var(--teal) 8%, transparent) 25px 26px);
-  background-size: 100% 26px;
+/* The reading area, history and settings share one static, theme-tinted texture layer. */
+@media (forced-colors: none) {
+  :root[data-texture="grain"] {
+    --texture-mask: url("./paper-grain.svg") 0 0 / 144px 144px repeat;
+    --texture-ink: var(--ink-secondary);
+    --texture-opacity: .18;
+    --texture-cover-opacity: .24;
+  }
+  :root[data-texture="dots"] {
+    --texture-mask:
+      radial-gradient(circle, #000 0 .95px, transparent 1.55px) 0 0 / 18px 18px repeat,
+      radial-gradient(circle, #000 0 1.4px, transparent 1.95px) -27px -27px / 72px 72px repeat;
+    --texture-ink: color-mix(in srgb, var(--teal) 58%, var(--ink-secondary));
+    --texture-opacity: .19;
+    --texture-cover-opacity: .28;
+  }
+  :root[data-texture="grid"] {
+    --texture-mask:
+      linear-gradient(to right, #0008 1px, transparent 1px) 0 0 / 90px 90px repeat,
+      linear-gradient(to bottom, #0008 1px, transparent 1px) 0 0 / 90px 90px repeat,
+      linear-gradient(to right, #0005 1px, transparent 1px) 0 0 / 18px 18px repeat,
+      linear-gradient(to bottom, #0005 1px, transparent 1px) 0 0 / 18px 18px repeat;
+    --texture-ink: color-mix(in srgb, var(--teal) 54%, var(--ink-secondary));
+    --texture-opacity: .18;
+    --texture-cover-opacity: .27;
+  }
+  :root[data-texture="wood"] {
+    --texture-mask: url("./wood-grain.svg") center / 560px 300px repeat;
+    --texture-ink: color-mix(in srgb, var(--warm) 68%, var(--teal));
+    --texture-opacity: .22;
+    --texture-cover-opacity: .36;
+  }
+  :root[data-texture="leaves"] {
+    /* A saved seed scatters individual leaves around page margins so central text stays quiet. */
+    --leaf-drift: sin(calc(var(--leaf-seed, 0) * 1rad + .7rad));
+    --leaf-fall: cos(calc(var(--leaf-seed, 0) * 1.37rad));
+    --leaf-turn: sin(calc(var(--leaf-seed, 0) * 2.19rad - .4rad));
+    --texture-mask:
+      url("./pressed-leaves.svg?no-inline#broad") calc(9% + 8% * var(--leaf-fall)) calc(10% + 7% * var(--leaf-turn)) / calc(50px + 10px * var(--leaf-drift)) auto no-repeat,
+      url("./pressed-leaves.svg?no-inline#edge") calc(84% + 10% * var(--leaf-turn)) calc(7% + 5% * var(--leaf-drift)) / calc(36px + 7px * var(--leaf-fall)) auto no-repeat,
+      url("./pressed-leaves.svg?no-inline#slender") calc(92% + 6% * var(--leaf-drift)) calc(38% + 9% * var(--leaf-fall)) / calc(54px - 9px * var(--leaf-turn)) auto no-repeat,
+      url("./pressed-leaves.svg?no-inline#folded") calc(7% + 6% * var(--leaf-turn)) calc(52% - 10% * var(--leaf-drift)) / calc(40px - 8px * var(--leaf-fall)) auto no-repeat,
+      url("./pressed-leaves.svg?no-inline#lateral") calc(18% + 12% * var(--leaf-fall)) calc(84% + 7% * var(--leaf-turn)) / calc(44px + 9px * var(--leaf-drift)) auto no-repeat,
+      url("./pressed-leaves.svg?no-inline#turned") calc(86% - 9% * var(--leaf-drift)) calc(74% - 6% * var(--leaf-fall)) / calc(50px + 8px * var(--leaf-turn)) auto no-repeat,
+      url("./pressed-leaves.svg?no-inline#broad") calc(62% - 10% * var(--leaf-turn)) calc(94% - 4% * var(--leaf-drift)) / calc(36px - 5px * var(--leaf-fall)) auto no-repeat;
+    --texture-ink: color-mix(in srgb, var(--teal) 72%, var(--accent-swatch));
+    --texture-opacity: .25;
+    --texture-cover-opacity: .34;
+  }
+  :root[data-texture="leaves"] :is(.conversation-stage, .history-drawer, .settings-shell, .settings-sidebar)::before,
+  :root[data-texture="leaves"] .atlas-cover::after {
+    transform: scaleX(cos(calc(var(--leaf-seed, 0) * 180deg)));
+  }
+  :root[data-texture="ripple"] {
+    --texture-mask: url("./water-ripple.svg") center / cover no-repeat;
+    --texture-ink: color-mix(in srgb, var(--accent-swatch) 92%, var(--teal));
+    --texture-opacity: .29;
+    --texture-cover-opacity: .78;
+    --ripple-paper: color-mix(in srgb, var(--accent-swatch) 26%, var(--surface));
+  }
+  :root[data-theme="dark"] {
+    --texture-tone: .75;
+  }
+  :root[data-theme="dark"][data-texture="ripple"] {
+    --texture-tone: 1;
+    --texture-opacity: .11;
+    --texture-cover-opacity: .22;
+    --ripple-paper: color-mix(in srgb, var(--accent-swatch) 7%, var(--surface));
+  }
+  :where(:root[data-texture]:not([data-texture="none"])) :is(.settings-shell, .settings-sidebar, .history-drawer) {
+    isolation: isolate;
+    overflow: hidden;
+  }
+  :where(:root[data-texture]:not([data-texture="none"])) :is(.settings-shell, .settings-sidebar) {
+    position: relative;
+  }
+  :where(:root[data-texture]:not([data-texture="none"])) :is(.conversation-stage, .history-drawer, .settings-shell, .settings-sidebar)::before,
+  :where(:root[data-texture]:not([data-texture="none"])) .atlas-cover::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--texture-ink, var(--teal));
+    mask: var(--texture-mask);
+    opacity: calc(var(--texture-opacity, 0) * var(--texture-tone, 1));
+  }
+  :where(:root[data-texture]:not([data-texture="none"])) .atlas-cover::after {
+    z-index: 0;
+    opacity: calc(var(--texture-cover-opacity, var(--texture-opacity)) * var(--texture-tone, 1));
+  }
+  :root[data-texture="ripple"] .atlas-cover::after {
+    mask-size: 100% 240%;
+    mask-position: center 60%;
+  }
+  :root[data-texture="ripple"] .atlas-cover {
+    background-image: linear-gradient(120deg, var(--surface) 10%, var(--ripple-paper));
+  }
 }
 .atlas-cover > * { position: relative; z-index: 1; }
 

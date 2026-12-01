@@ -57,7 +57,7 @@ function enhanceTableCells(doc, table) {
  * - Wrap `.md-table-scroll` in `.message-table-block` with a subtle expand button
  * - Tag tall tables (`> 8` body rows) and wide tables (`>= 4` columns)
  */
-export function decorateTableBlocks(fragment) {
+export function decorateTableBlocks(fragment, { streaming = false } = {}) {
   if (!fragment?.querySelectorAll) return;
   for (const scroller of [...fragment.querySelectorAll('.md-table-scroll')]) {
     if (scroller.parentElement?.classList?.contains('message-table-block')) continue;
@@ -81,6 +81,7 @@ export function decorateTableBlocks(fragment) {
     const toolbar = doc.createElement('div');
     toolbar.className = 'message-table-toolbar';
     toolbar.dataset.tableDecoration = 'true';
+    if (streaming) toolbar.hidden = true;
 
     const expandBtn = doc.createElement('button');
     expandBtn.type = 'button';

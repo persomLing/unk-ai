@@ -1,4 +1,5 @@
 import { awaitWithAbort } from '../../../utils/abortable.js';
+import { READING_STYLE_PROMPT } from '../../../utils/context.js';
 import { estimateRequestTokens, inputTokenBudget } from '../../../utils/token-usage.js';
 import {
   createYingmiMcpClient,
@@ -13,11 +14,20 @@ import {
   saveRemoteFundQuota,
 } from './fund-tool-cache.js';
 import {
+  parseChartSpec,
+  parseEChartsOptionToSpec,
+  serializeChartSpecForFence,
+} from '../charts/chart-spec.js';
+import {
   DISCOVER_TOOLS_NAME,
   discoverToolsSchema,
   extractSafeChartUrls,
   fundToolCacheTtl,
   fundToolLabel,
+  isBlockedFundTool,
+  isLocalOverrideFundTool,
+  LOCAL_RENDER_ECHART_TOOL,
+  renderEchartLocalToolSchema,
   selectCategoryMcpTools,
   selectCoreMcpTools,
   toOpenAiToolSchema,
@@ -74,23 +84,30 @@ function joined(prefix, value) {
   return prefix && value ? `${prefix}\n\n${value}` : prefix || value || '';
 }
 
+function expandLocalChartTokens(text, charts = []) {
+  if (!text || !Array.isArray(charts) || !charts.length) return text;
+  const byId = new Map(charts.map(entry => [entry.id, entry.fence]));
+  return text.replace(/\[\[chart:([a-z0-9-]+)\]\]/gi, (full, id) => byId.get(id) || full);
+}
+
 function requestCost(messages, tools) {
   return estimateRequestTokens({ messages, tools }).used;
 }
 
 function budgetInstructions(remoteCallsUsed = 0, round = 0, exhausted = false, { maxToolRounds = DEFAULT_MAX_TOOL_ROUNDS, maxRemoteCalls = DEFAULT_MAX_REMOTE_CALLS } = {}) {
   const unbounded = !Number.isFinite(maxToolRounds) && !Number.isFinite(maxRemoteCalls);
+  const chartReminder = '工具已返回真实业绩/回撤/净值/相关性/持仓/估值等量化数据时，写最终研报应配合表格主动输出 `fund-kpi` 与 1~2 张合法 JSON 的 ` ```fund-chart ` ECharts 图表（如 `{"type":"hbar","title":"近1年收益对比","unit":"%","items":[{"label":"002910","value":113.13}]}` 或 `scatter`/`bar`/`line`），严禁用 `████`/进度条/ASCII 字符画冒充图表，也绝不编造数字。';
   if (exhausted) {
     return `本轮已调用远程盈米 MCP ${remoteCallsUsed} 次（共 ${round} 轮工具）。`
-      + '请立即基于已返回的数据完成结构化研报回答，明确标注数据口径、截止日期与未核实部分，绝不编造数字。';
+      + `请立即基于已返回的数据完成结构化研报回答，明确标注数据口径、截止日期与未核实部分。${chartReminder}`;
   }
   if (unbounded) {
     return `本轮已调用远程盈米 MCP ${remoteCallsUsed} 次，当前第 ${round + 1} 轮；不限工具轮次与调用次数，请充分交叉核验后再作答。`
-      + '本地 discover_fund_tools（支持传 "all" 一次解锁全部工具）、calculate_portfolio_math 与 analyze_fund_metrics 均不消耗远程配额。';
+      + `本地 discover_fund_tools（支持传 "all" 一次解锁全部工具）、calculate_portfolio_math 与 analyze_fund_metrics 均不消耗远程配额。${chartReminder}`;
   }
   const remCalls = Math.max(0, maxRemoteCalls - remoteCallsUsed);
   const remRounds = Math.max(0, maxToolRounds - round);
-  return `本轮盈米 MCP 工具剩余预算：远程调用 ${remCalls} 次，工具轮 ${remRounds} 轮。本地工具与命中缓存不扣远程额度；数据足够时直接完成研报回答。`;
+  return `本轮盈米 MCP 工具剩余预算：远程调用 ${remCalls} 次，工具轮 ${remRounds} 轮。本地工具与命中缓存不扣远程额度；数据足够时直接完成研报回答。${chartReminder}`;
 }
 
 export function fundContextReserve({ now = Date.now() } = {}) {
@@ -194,13 +211,18 @@ export async function createFundToolSession({
     transport,
   });
 
-  let allTools = await loadCachedMcpTools(mcpClient.endpoint, { storage, now });
-  if (!allTools || !allTools.length) {
-    allTools = await mcpClient.listTools({ signal, timeoutMs: 20000 });
-    await saveCachedMcpTools(mcpClient.endpoint, allTools, { storage, now });
+  let loadedTools = await loadCachedMcpTools(mcpClient.endpoint, { storage, now });
+  if (!loadedTools || !loadedTools.length) {
+    loadedTools = await mcpClient.listTools({ signal, timeoutMs: 20000 });
+    await saveCachedMcpTools(mcpClient.endpoint, loadedTools, { storage, now });
   }
+  const allTools = loadedTools.filter(tool =>
+    tool?.name && !isBlockedFundTool(tool.name) && !isLocalOverrideFundTool(tool.name)
+  );
 
   const allByName = new Map(allTools.filter(tool => tool?.name).map(tool => [tool.name, tool]));
+  const localCharts = new Map();
+  let localChartSeq = 0;
   const activeSchemas = new Map();
   for (const coreTool of selectCoreMcpTools(allTools)) {
     activeSchemas.set(coreTool.name, toOpenAiToolSchema(coreTool));
@@ -215,7 +237,12 @@ export async function createFundToolSession({
   const hasMoreTools = allTools.length > activeSchemas.size;
 
   function getTools() {
-    const list = [...activeSchemas.values(), portfolioMathToolSchema(), fundMetricsMathToolSchema()];
+    const list = [
+      ...activeSchemas.values(),
+      portfolioMathToolSchema(),
+      fundMetricsMathToolSchema(),
+      renderEchartLocalToolSchema(),
+    ];
     if (hasMoreTools) list.push(discoverToolsSchema());
     return list;
   }
@@ -224,25 +251,80 @@ export async function createFundToolSession({
     return name === DISCOVER_TOOLS_NAME
       || name === PORTFOLIO_MATH_TOOL_NAME
       || name === FUND_METRICS_MATH_TOOL_NAME
+      || isLocalOverrideFundTool(name)
       || activeSchemas.has(name);
   }
 
   function fingerprint(name, args) {
     const isLocal = name === DISCOVER_TOOLS_NAME
       || name === PORTFOLIO_MATH_TOOL_NAME
-      || name === FUND_METRICS_MATH_TOOL_NAME;
+      || name === FUND_METRICS_MATH_TOOL_NAME
+      || isLocalOverrideFundTool(name);
     const cleanArgs = isLocal ? args : sanitizeFundToolArgs(name, args);
     return canonicalToolKey(mcpClient.endpoint, name, cleanArgs);
   }
 
   function isCached(name, args) {
-    if (name === DISCOVER_TOOLS_NAME || name === PORTFOLIO_MATH_TOOL_NAME || name === FUND_METRICS_MATH_TOOL_NAME) return true;
+    if (name === DISCOVER_TOOLS_NAME || name === PORTFOLIO_MATH_TOOL_NAME || name === FUND_METRICS_MATH_TOOL_NAME || isLocalOverrideFundTool(name)) return true;
     const ttl = fundToolCacheTtl(name);
     if (ttl <= 0) return false;
     return cache.get(fingerprint(name, args)) !== null;
   }
 
   async function execute(name, args, { signal: callSignal } = {}) {
+    if (isLocalOverrideFundTool(name)) {
+      const rawInput = args?.option ?? args?.echartsOption ?? args?.echarts_option
+        ?? args?.chartOption ?? args?.chart_option ?? args?.config ?? args?.spec ?? args;
+      const spec = parseChartSpec(rawInput) || parseEChartsOptionToSpec(rawInput, { fallbackTitle: args?.title || '' });
+      if (!spec) {
+        return {
+          ok: false,
+          local: true,
+          cached: true,
+          toolName: LOCAL_RENDER_ECHART_TOOL,
+          label: fundToolLabel(LOCAL_RENDER_ECHART_TOOL),
+          durationMs: 0,
+          charts: [],
+          payload: {
+            ok: false,
+            error: '未能解析有效的图表数据或 ECharts option。请改用简明参数（type/title/unit/labels/series/items）或直接输出合法 JSON 的 ```fund-chart 代码块。',
+          },
+        };
+      }
+      const json = serializeChartSpecForFence(spec);
+      const existing = [...localCharts.values()].find(entry => entry.json === json);
+      const entry = existing || (() => {
+        const id = `local-chart-${++localChartSeq}`;
+        const created = {
+          id,
+          spec,
+          json,
+          fence: `\`\`\`fund-chart\n${json}\n\`\`\``,
+        };
+        localCharts.set(id, created);
+        return created;
+      })();
+      return {
+        ok: true,
+        local: true,
+        cached: true,
+        toolName: LOCAL_RENDER_ECHART_TOOL,
+        label: fundToolLabel(LOCAL_RENDER_ECHART_TOOL),
+        durationMs: 0,
+        charts: [],
+        payload: {
+          ok: true,
+          renderedLocally: true,
+          chartId: entry.id,
+          title: spec.title || '数据图表',
+          type: spec.type,
+          placeholder: `[[chart:${entry.id}]]`,
+          markdownBlock: entry.fence,
+          instruction: `图表已由本地交互式 ECharts 校验并适配当前主题（不消耗远端额度）。请在最终研报对应位置插入占位符 [[chart:${entry.id}]]（或原样粘贴 markdownBlock），不要使用外部静态图片链接。`,
+        },
+      };
+    }
+
     if (name === PORTFOLIO_MATH_TOOL_NAME) {
       const outcome = computePortfolioMath(args || {});
       return {
@@ -299,6 +381,9 @@ export async function createFundToolSession({
       };
     }
 
+    if (isBlockedFundTool(name)) {
+      throw new Error('远端静态渲染工具已禁用，请直接输出 ```fund-chart JSON 代码块由本地渲染交互式 ECharts 图表。');
+    }
     if (!allByName.has(name)) {
       throw new Error(`未找到盈米 MCP 工具：${name}`);
     }
@@ -406,6 +491,7 @@ export async function createFundToolSession({
     fingerprint,
     isCached,
     execute,
+    getLocalCharts: () => [...localCharts.values()],
     dispose() {},
   });
 }
@@ -453,12 +539,28 @@ export async function runFundResearchAnswer({
     throw error;
   }
 
-  const history = structuredClone(messages);
+  const clonedMessages = structuredClone(messages);
+  const baseSystemParts = [];
+  const nonSystemMessages = [];
+  for (const message of clonedMessages) {
+    if (message?.role === 'system') {
+      const stripped = String(message.content || '').replace(READING_STYLE_PROMPT, '').trim();
+      if (stripped) baseSystemParts.push(stripped);
+    } else {
+      nonSystemMessages.push(message);
+    }
+  }
+  const baseSystemContent = baseSystemParts.join('\n\n');
   const systemPrompt = buildFundModeSystemPrompt({ now: now(), hasPageContext, skillId: resolvedSkillId });
-  const budgetStatus = { role: 'system', content: '' };
-  history.splice(history.findLastIndex(message => message.role === 'system') + 1, 0,
-    { role: 'system', content: systemPrompt },
-    budgetStatus);
+  const systemMessage = { role: 'system', content: '' };
+  const history = [systemMessage, ...nonSystemMessages];
+  const syncSystemPrompt = (roundNum, isExhausted) => {
+    systemMessage.content = [
+      baseSystemContent,
+      systemPrompt,
+      budgetInstructions(remoteCallsUsed, roundNum, isExhausted, { maxToolRounds, maxRemoteCalls }),
+    ].filter(Boolean).join('\n\n');
+  };
 
   const budget = inputTokenBudget(contextWindow, maxTokens);
   let content = '';
@@ -486,7 +588,7 @@ export async function runFundResearchAnswer({
         || timeExhausted
         || !available.length;
       const tools = exhausted ? [] : available;
-      budgetStatus.content = budgetInstructions(remoteCallsUsed, round, exhausted, { maxToolRounds, maxRemoteCalls });
+      syncSystemPrompt(round, exhausted);
       fitFundToolContext(history, tools, budget);
 
       run.phase('waiting-model');
@@ -500,7 +602,7 @@ export async function runFundResearchAnswer({
         const retryForceFinal = retryDueToProtocol && (exhausted || fundSources.length > 0);
         const attemptTools = retryForceFinal ? [] : tools;
         if (retryForceFinal) {
-          budgetStatus.content = budgetInstructions(remoteCallsUsed, round, true, { maxToolRounds, maxRemoteCalls });
+          syncSystemPrompt(round, true);
           fitFundToolContext(history, attemptTools, budget);
         }
         let attemptContent = '';
@@ -513,7 +615,12 @@ export async function runFundResearchAnswer({
             tools: attemptTools,
             toolChoice: (exhausted || retryForceFinal) ? 'none' : 'auto',
             timeoutMs: MODEL_REQUEST_TIMEOUT_MS,
-            onDelta: (delta, full) => { run.assertCurrent(); attemptContent = full; onDelta?.(delta, joined(prefix, full)); },
+            onDelta: (delta, full) => {
+              run.assertCurrent();
+              attemptContent = full;
+              const liveCharts = session.getLocalCharts?.() || [];
+              onDelta?.(delta, expandLocalChartTokens(joined(prefix, full), liveCharts));
+            },
             onReasoning: (delta, full) => { run.assertCurrent(); attemptReasoning = full; onReasoning?.(delta, joined(reasoningPrefix, full)); },
           }), run.signal);
         } catch (error) {
@@ -566,6 +673,22 @@ export async function runFundResearchAnswer({
       const calls = result.toolCalls;
       if (!calls.length) {
         if (!result.content.trim()) throw new Error('模型返回了空回答，请重试。');
+        const renderedLocalCharts = session.getLocalCharts?.() || [];
+        const usedIds = new Set();
+        for (const match of content.matchAll(/\[\[chart:([a-z0-9-]+)\]\]/gi)) {
+          usedIds.add(match[1]);
+        }
+        let expanded = expandLocalChartTokens(content, renderedLocalCharts);
+        const unreferenced = renderedLocalCharts.filter(entry =>
+          !usedIds.has(entry.id) && !expanded.includes(entry.json)
+        );
+        if (unreferenced.length) {
+          expanded = `${expanded.trimEnd()}\n\n${unreferenced.map(entry => entry.fence).join('\n\n')}`;
+        }
+        if (expanded !== content) {
+          content = expanded;
+          onDelta?.('', content);
+        }
         return { content, reasoning, sources: [], fundSources, fundCharts, fundSkillId: resolvedSkillId };
       }
 
@@ -592,6 +715,7 @@ export async function runFundResearchAnswer({
         const isFree = entry.name === DISCOVER_TOOLS_NAME
           || entry.name === PORTFOLIO_MATH_TOOL_NAME
           || entry.name === FUND_METRICS_MATH_TOOL_NAME
+          || isLocalOverrideFundTool(entry.name)
           || plannedFingerprints.has(entry.fingerprint)
           || session.isCached(entry.name, entry.args);
         if (isFree) continue;

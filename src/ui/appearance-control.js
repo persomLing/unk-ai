@@ -8,6 +8,9 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   accent: 'forest',
   texture: 'none',
   companion: 'dynamic',
+  companionDoze: true,
+  companionScroll: true,
+  companionAccents: true,
 });
 
 const FONTS = new Set(['system', 'humanist', 'serif', 'rounded']);
@@ -15,7 +18,7 @@ const BODY_FONT_SIZES = new Set([12, 13, 14, 16, 18, 20]);
 const DENSITIES = new Set(['compact', 'comfortable', 'spacious']);
 const ACCENTS = new Set(['forest', 'matcha', 'parchment', 'ocean', 'dusk', 'wine']);
 const LEGACY_ACCENT_MAP = Object.freeze({ amber: 'parchment', tiffany: 'ocean', sage: 'matcha' });
-const TEXTURES = new Set(['none', 'grain', 'dots', 'grid', 'linen', 'lines']);
+const TEXTURES = new Set(['none', 'grain', 'dots', 'grid', 'wood', 'leaves', 'ripple']);
 
 function normalizeAccent(value) {
   if (ACCENTS.has(value)) return value;
@@ -31,8 +34,12 @@ export function normalizeAppearance(value) {
     bodyFontSize: BODY_FONT_SIZES.has(value.bodyFontSize) ? value.bodyFontSize : DEFAULT_APPEARANCE.bodyFontSize,
     density: DENSITIES.has(value.density) ? value.density : DEFAULT_APPEARANCE.density,
     accent: normalizeAccent(value.accent),
-    texture: TEXTURES.has(value.texture) ? value.texture : value.grain === true ? 'grain' : DEFAULT_APPEARANCE.texture,
+    texture: TEXTURES.has(value.texture) ? value.texture : value.texture == null && value.grain === true ? 'grain' : DEFAULT_APPEARANCE.texture,
+    ...(Number.isInteger(value.leafSeed) && value.leafSeed >= 0 && value.leafSeed < 65536 ? { leafSeed: value.leafSeed } : {}),
     companion: ['dynamic', 'static', 'off'].includes(value.companion) ? value.companion : DEFAULT_APPEARANCE.companion,
+    companionDoze: value.companionDoze !== false,
+    companionScroll: value.companionScroll !== false,
+    companionAccents: value.companionAccents !== false,
   };
 }
 
@@ -44,7 +51,12 @@ export function applyAppearance(document, value) {
   root.dataset.density = appearance.density;
   root.dataset.accent = appearance.accent;
   root.dataset.texture = appearance.texture;
+  if (appearance.leafSeed != null) root.style?.setProperty('--leaf-seed', String(appearance.leafSeed));
+  else root.style?.removeProperty('--leaf-seed');
   root.dataset.companion = appearance.companion;
+  for (const key of ['companionDoze', 'companionScroll', 'companionAccents']) {
+    root.dataset[key] = appearance[key] ? 'on' : 'off';
+  }
   root.dataset.grain = appearance.texture === 'grain' ? 'on' : 'off';
   try { document.defaultView.localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance)); } catch {}
   return appearance;

@@ -1,9 +1,24 @@
 const VISUAL_CUES = /(?:图|图表|图片|照片|截图|画面|视觉|布局|颜色|配色|连线|流程|箭头|坐标|曲线|趋势|界面|排版|设计稿|canvas|svg|chart|graph|image|layout|screenshot)/i;
+const PAGE_VISUAL_MENTION_CUES = /(?:截图|看图|看下图|图表|图片|界面|样式|长相|长什么样|视觉|颜色|排版)/i;
 const TEXT_ONLY_CUES = /(?:总结|概括|提炼|归纳|主要内容|核心观点|关键结论|讲了什么|翻译|润色|改写|引用|文字|正文|段落|代码|表格中的数据)/i;
 const PURE_TEXT_TRANSFORM_CUES = /^(?:请)?(?:帮我)?(?:把.*)?(?:翻译|润色|改写|纠错)/i;
+const OUTPUT_CHART_REQUEST_RE = /(?:用|以|配|附|画|绘|生成|输出|制作)[^，。！？；\n]{0,12}(?:核心)?(?:图表|折线图|柱状图|条形图|环形图|饼图|散点图|气泡图|雷达图|热力图|桑基图|树图|仪表盘|流程图|时序图|架构图|思维导图|图谱|echarts|mermaid|chart|graph)|(?:图表|折线图|柱状图|条形图|散点图|环形图|饼图|雷达图|热力图|桑基图|树图|流程图|时序图)[^，。！？；\n]{0,6}(?:呈现|展示|对比|可视化)/gi;
 
 function text(value, limit = 500) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+}
+
+/**
+ * Remove phrases asking the assistant to render charts/diagrams in its reply
+ * so they are not misread as requests to screenshot the webpage.
+ */
+export function stripOutputChartRequests(question) {
+  return text(question, 4000).replace(OUTPUT_CHART_REQUEST_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function mentionsPageVisual(question) {
+  const cleaned = stripOutputChartRequests(question);
+  return Boolean(cleaned && PAGE_VISUAL_MENTION_CUES.test(cleaned));
 }
 
 export function hasAutoViewportVisualSignal(page) {
@@ -20,7 +35,7 @@ export function shouldAutoCaptureViewport(question, page) {
  * extra request on pages/questions that clearly have no visual dimension.
  */
 export function needsVisualPreflight(question, page) {
-  const prompt = text(question, 4000);
+  const prompt = stripOutputChartRequests(question);
   if (!prompt) return false;
   if (VISUAL_CUES.test(prompt)) return true;
   if (hasAutoViewportVisualSignal(page) && !PURE_TEXT_TRANSFORM_CUES.test(prompt)) return true;
@@ -41,7 +56,7 @@ export function buildVisualDecisionPrompt(question, page) {
     '你要判断回答下一页网页问题时，是否需要查看网页截图。',
     '只能返回一个 JSON 对象，不要解释，不要 Markdown。',
     '格式：{"screenshot":true|false,"scope":"page"|"viewport","reason":"不超过20字"}',
-    '若问题涉及图表、图片、布局、颜色、流程、界面或视觉细节，通常需要截图；纯文字归纳、翻译、改写或代码问题通常不需要。',
+    '若问题涉及网页本身的图片、图表、布局、颜色、流程、界面或视觉细节，通常需要截图；纯文字归纳、翻译、改写、代码问题，以及仅要求你在回答中用图表/表格呈现结果的情况，不需要网页截图。',
     `网页标题：${text(page?.title, 300)}`,
     `图片/图表索引：${figures.length ? `\n${figures.join('\n')}` : '无'}`,
     `用户问题：${text(question, 4000)}`,
@@ -68,7 +83,7 @@ export function parseVisualDecision(value, fallback = null) {
 }
 
 export function localVisualDecision(question, page) {
-  const prompt = text(question, 4000);
+  const prompt = stripOutputChartRequests(question);
   if (VISUAL_CUES.test(prompt)) {
     if (/(?:当前|可见|这个画面|这一屏|屏幕|视口)/.test(prompt)) {
       return { screenshot: true, scope: 'viewport', reason: '问题涉及当前画面' };

@@ -1037,34 +1037,10 @@ function alignCaptureSize(width, height, maxEdge, maxHeight) {
   };
 }
 
-function normalizedScreenshotClip(content, {
-  maxEdge = 1600,
-  maxHeight = 12000,
-} = {}) {
-  const width = Math.max(1, Math.ceil(Number(content?.width) || 1280));
-  const height = Math.max(1, Math.ceil(Number(content?.height) || 800));
-  const boundedWidth = Math.min(width, Math.max(320, Number(maxEdge) || 1600));
-  const boundedHeight = Math.min(height, Math.max(480, Number(maxHeight) || 12000));
-  return {
-    x: 0,
-    y: 0,
-    width: boundedWidth,
-    height: boundedHeight,
-    scale: 1,
-  };
-}
-
-function screenshotCaptureOptions(scope, content, {
-  maxEdge = 1600,
-  maxHeight = 12000,
-  quality = 78,
-} = {}) {
-  const options = { format: 'jpeg', fromSurface: true, quality };
-  if (scope === 'page') {
-    options.captureBeyondViewport = true;
-    options.clip = normalizedScreenshotClip(content, { maxEdge, maxHeight });
-  }
-  return options;
+function screenshotCaptureOptions({ quality = 78 } = {}) {
+  // Always capture the current visible viewport rather than captureBeyondViewport
+  // with a tall clip, which can produce tiled/repeated strips on long pages.
+  return { format: 'jpeg', fromSurface: true, quality, captureBeyondViewport: false };
 }
 
 /**
@@ -1103,22 +1079,7 @@ async function captureVisualContext(message = {}) {
   return withPageDebugger(target, async (_target, sendCommand) => {
     await checkIdentity(sendCommand);
     const scope = message.scope === 'page' ? 'page' : 'viewport';
-    let truncated = false;
-    let options = screenshotCaptureOptions(scope, null, {});
-    if (scope === 'page') {
-      const metrics = await withTimeout(
-        sendCommand('Page.getLayoutMetrics'),
-        8000,
-        '读取页面尺寸超时。',
-      );
-      const content = metrics?.cssContentSize || metrics?.contentSize || {};
-      options = screenshotCaptureOptions(scope, content, {
-        maxEdge: message.maxEdge,
-        maxHeight: message.maxHeight,
-      });
-      truncated = Number(content.width) > options.clip.width || Number(content.height) > options.clip.height;
-    }
-    await checkIdentity(sendCommand);
+    const options = screenshotCaptureOptions();
     const result = await withTimeout(
       sendCommand('Page.captureScreenshot', options),
       12000,
@@ -1129,6 +1090,7 @@ async function captureVisualContext(message = {}) {
     if (!/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(dataUrl)) {
       throw new Error('没有获取到页面截图。');
     }
+    const truncated = scope === 'page';
     return {
       images: [{
         ...identity,
@@ -1136,7 +1098,7 @@ async function captureVisualContext(message = {}) {
         pageTitle: String(tab.title || ''),
         pageUrl: String(tab.url || ''),
         scope,
-        fullPage: scope === 'page' && !truncated,
+        fullPage: false,
         truncated,
       }],
       title: String(tab.title || ''),
@@ -1374,10 +1336,11 @@ async function sendToBoundVisibleTab(message, sender, buildPayload, { timeoutMes
 }
 
 async function locateBoundPageSelection(message, sender) {
+  const accentRgb = typeof message.accentRgb === 'string' ? message.accentRgb : '';
   const outcome = await sendToBoundVisibleTab(
     message,
     sender,
-    () => ({ type: 'LOCATE_PAGE_SELECTION', expected: message.selection || null }),
+    () => ({ type: 'LOCATE_PAGE_SELECTION', expected: message.selection || null, ...(accentRgb ? { accentRgb } : {}) }),
     { timeoutMessage: '定位网页选区超时，请重试。', unavailableMessage: '无法定位当前网页选区，请重试。' },
   );
   if (!outcome.response) return outcome;
@@ -1391,6 +1354,7 @@ async function locateBoundPageSelection(message, sender) {
 }
 
 async function locateBoundPageAnchor(message, sender) {
+  const accentRgb = typeof message.accentRgb === 'string' ? message.accentRgb : '';
   const outcome = await sendToBoundVisibleTab(
     message,
     sender,
@@ -1399,6 +1363,7 @@ async function locateBoundPageAnchor(message, sender) {
       anchorId: String(message.anchorId || ''),
       snippet: String(message.snippet || ''),
       tag: String(message.tag || ''),
+      ...(accentRgb ? { accentRgb } : {}),
     }),
     { timeoutMessage: '定位网页原文超时，请重试。', unavailableMessage: '未在当前页面找到对应原文段落。' },
   );

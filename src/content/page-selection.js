@@ -12,6 +12,16 @@
   const LOCATE_OVERLAY_DURATION_MS = 1550;
   const LOCATE_MAX_BOXES = 24;
   const LOCATE_OVERLAY_ATTR = "data-unk-ai-selection-locate";
+  const DEFAULT_LOCATE_ACCENT_RGB = "15,118,110";
+
+  function parseAccentRgb(value) {
+    if (typeof value !== "string") return DEFAULT_LOCATE_ACCENT_RGB;
+    const match = /^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/.exec(value);
+    if (!match) return DEFAULT_LOCATE_ACCENT_RGB;
+    return [match[1], match[2], match[3]]
+      .map(n => Math.max(0, Math.min(255, Number(n))))
+      .join(",");
+  }
   let timer = null;
   let pendingAllowClear = false;
   let lastText = "";
@@ -316,12 +326,13 @@
     }];
   }
 
-  function showLocateOverlay(measureRects, { reducedMotion = false } = {}) {
+  function showLocateOverlay(measureRects, { reducedMotion = false, accentRgb = "" } = {}) {
     clearLocateOverlay();
     const initialRects = capLocateRects(measureRects());
     if (!initialRects.length) return;
     const host = document.documentElement || document.body;
     if (!host || typeof document.createElement !== "function") return;
+    const rgb = parseAccentRgb(accentRgb);
     const container = document.createElement("div");
     container.setAttribute?.(LOCATE_OVERLAY_ATTR, "1");
     if (container.style) {
@@ -331,7 +342,7 @@
     styleEl.textContent = [
       `@keyframes unkAiLocatePulse{0%{opacity:0;transform:scale(0.985)}14%{opacity:1;transform:scale(1.008)}34%{opacity:.92;transform:scale(1)}72%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(1)}}`,
       `@keyframes unkAiLocateFade{0%{opacity:0}15%{opacity:1}72%{opacity:.92}100%{opacity:0}}`,
-      `.unk-ai-locate-box{position:fixed;box-sizing:border-box;border-radius:5px;pointer-events:none;background:rgba(15,118,110,.22);border:1.5px solid rgba(15,118,110,.72);box-shadow:0 0 0 3px rgba(15,118,110,.14),0 4px 14px rgba(15,118,110,.16);animation:${reducedMotion ? "unkAiLocateFade" : "unkAiLocatePulse"} ${LOCATE_OVERLAY_DURATION_MS}ms cubic-bezier(.22,1,.36,1) forwards;}`,
+      `.unk-ai-locate-box{position:fixed;box-sizing:border-box;border-radius:5px;pointer-events:none;background:rgba(${rgb},.22);border:1.5px solid rgba(${rgb},.72);box-shadow:0 0 0 3px rgba(${rgb},.14),0 4px 14px rgba(${rgb},.16);animation:${reducedMotion ? "unkAiLocateFade" : "unkAiLocatePulse"} ${LOCATE_OVERLAY_DURATION_MS}ms cubic-bezier(.22,1,.36,1) forwards;}`,
       `@media (prefers-reduced-motion:reduce){.unk-ai-locate-box{animation-name:unkAiLocateFade;}}`,
     ].join("");
     container.appendChild?.(styleEl);
@@ -417,7 +428,7 @@
     return { reducedMotion };
   }
 
-  function locateSelection(expected = null) {
+  function locateSelection(expected = null, { accentRgb = "" } = {}) {
     const current = readSelection();
     if (!current) return { ok: false, reason: "EMPTY", selection: null };
     if (expected && selectionKey(current) !== selectionKey(expected)) {
@@ -430,7 +441,7 @@
     }
     const primaryRect = rects[0] || targetElement?.getBoundingClientRect?.() || null;
     const { reducedMotion } = scrollToTarget(targetElement, primaryRect);
-    showLocateOverlay(collectSelectionRects, { reducedMotion });
+    showLocateOverlay(collectSelectionRects, { reducedMotion, accentRgb });
     return { ok: true, selection: current };
   }
 
@@ -448,7 +459,7 @@
     return hits / bigrams.size;
   }
 
-  function locatePageAnchor({ anchorId = "", snippet = "", tag = "" } = {}) {
+  function locatePageAnchor({ anchorId = "", snippet = "", tag = "", accentRgb = "" } = {}) {
     const needle = String(snippet || "").replace(/\s+/g, " ").trim();
     if (!needle) {
       return { ok: false, reason: "NOT_FOUND", message: "未在当前页面找到对应原文段落，页面内容可能已变化。" };
@@ -503,7 +514,7 @@
         height: rect.height,
       }];
     };
-    showLocateOverlay(measureElementRect, { reducedMotion });
+    showLocateOverlay(measureElementRect, { reducedMotion, accentRgb });
     return { ok: true, anchorId: String(anchorId || "") };
   }
 
@@ -615,7 +626,7 @@
       return false;
     }
     if (message?.type === "LOCATE_PAGE_SELECTION") {
-      sendResponse(locateSelection(message.expected || null));
+      sendResponse(locateSelection(message.expected || null, { accentRgb: message.accentRgb || "" }));
       return false;
     }
     if (message?.type === "LOCATE_PAGE_ANCHOR") {

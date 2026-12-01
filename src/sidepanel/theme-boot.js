@@ -28,9 +28,16 @@
     root.dataset.bodyFontSize = [12, 13, 14, 16, 18, 20].includes(preferences?.bodyFontSize) ? String(preferences.bodyFontSize) : '13';
     root.dataset.density = ['compact', 'comfortable', 'spacious'].includes(preferences?.density) ? preferences.density : 'comfortable';
     root.dataset.accent = accent;
-    const texture = ['none', 'grain', 'dots', 'grid', 'linen', 'lines'].includes(preferences?.texture) ? preferences.texture : preferences?.grain === true ? 'grain' : 'none';
+    const rawTexture = preferences?.texture;
+    const texture = ['none', 'grain', 'dots', 'grid', 'wood', 'leaves', 'ripple'].includes(rawTexture)
+      ? rawTexture : rawTexture == null && preferences?.grain === true ? 'grain' : 'none';
     root.dataset.texture = texture;
+    const seed = preferences?.leafSeed;
+    if (Number.isInteger(seed) && seed >= 0 && seed < 65536) root.style?.setProperty('--leaf-seed', String(seed));
     root.dataset.companion = ['off', 'static'].includes(preferences?.companion) ? preferences.companion : 'dynamic';
+    for (const key of ['companionDoze', 'companionScroll', 'companionAccents']) {
+      root.dataset[key] = preferences?.[key] === false ? 'off' : 'on';
+    }
     root.dataset.grain = texture === 'grain' ? 'on' : 'off';
   } catch {
     document.documentElement.dataset.font = 'system';
@@ -39,6 +46,7 @@
     document.documentElement.dataset.accent = 'forest';
     document.documentElement.dataset.texture = 'none';
     document.documentElement.dataset.companion = 'dynamic';
+    for (const key of ['companionDoze', 'companionScroll', 'companionAccents']) document.documentElement.dataset[key] = 'on';
     document.documentElement.dataset.grain = 'off';
   }
 })();

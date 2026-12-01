@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>.pose { display: none } .pose:target { display: inline }</style>
+  <defs>
+    <!-- Each blade starts at the base of its midrib. -->
+    <g id="oval" fill="white" stroke="white" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M0 0 C-5 -7 -6 -14 -2 -21 Q0 -25 1 -29 L3 -28
+        Q9 -36 18 -42 Q21 -33 22 -24 L20 -23 Q21 -13 15 -7 Q10 0 0 0Z"
+        fill-opacity=".3" stroke-opacity=".82" stroke-width="1.1"/>
+      <path d="M0 0 Q11 -15 18 -41 M4 -7 Q1 -13 1 -19 M8 -15 Q5 -21 6 -26
+        M9 -16 Q15 -18 19 -25 M5 -9 Q12 -11 16 -15" fill="none" stroke-opacity=".73" stroke-width="1"/>
+    </g>
+    <g id="lance" fill="white" stroke="white" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M0 0 C1 -11 10 -19 23 -20 Q35 -21 43 -28 C38 -16 33 -6 21 -2 Q9 3 0 0Z"
+        fill-opacity=".21" stroke-opacity=".74" stroke-width="1.1"/>
+      <path d="M1 0 Q23 -8 42 -27 M10 -4 Q12 -10 17 -15 M20 -10 Q26 -10 31 -13 M25 -13 L30 -19"
+        fill="none" stroke-opacity=".73" stroke-width="1"/>
+    </g>
+    <g id="curl" stroke="white" stroke-linejoin="round">
+      <path d="M0 0 C9 -2 16 -15 27 -18 Q34 -20 41 -18 C33 -14 33 -5 24 -2 Q15 1 0 0Z"
+        fill="white" fill-opacity=".4" stroke-opacity=".79" stroke-width="1.1"/>
+      <path d="M1 0 Q16 -1 25 -10 Q34 -19 41 -18 Q31 -19 23 -13 Q13 -3 1 0Z"
+        fill="white" fill-opacity=".44" stroke="none"/>
+    </g>
+  </defs>
+  <g class="pose" id="broad"><use href="#oval" transform="translate(18 56) rotate(8)"/></g>
+  <g class="pose" id="turned"><use href="#oval" transform="translate(43 10) rotate(172) scale(.94 1.03)"/></g>
+  <g class="pose" id="lateral"><use href="#lance" transform="translate(6 36) rotate(17)"/></g>
+  <g class="pose" id="slender"><use href="#lance" transform="translate(47 52) rotate(-87) scale(.94 1)"/></g>
+  <g class="pose" id="folded"><use href="#curl" transform="translate(48 43) rotate(-132)"/></g>
+  <g class="pose" id="edge"><use href="#curl" transform="translate(7 36) rotate(22) scale(1.12 .64)"/></g>
+</svg>

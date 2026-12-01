@@ -87,17 +87,6 @@
                 </select>
               </div>
               <div class="field">
-                <label for="appearance-texture">局部纹理</label>
-                <select id="appearance-texture" name="appearanceTexture">
-                  <option value="none">无</option>
-                  <option value="grain">细颗粒</option>
-                  <option value="dots">点阵手账</option>
-                  <option value="grid">方格图纸</option>
-                  <option value="linen">亚麻织纹</option>
-                  <option value="lines">横线信笺</option>
-                </select>
-              </div>
-              <div class="field">
                 <label for="appearance-companion">输入框搭子 · 小笺</label>
                 <select id="appearance-companion" name="appearanceCompanion">
                   <option value="dynamic">动态陪读</option>
@@ -106,14 +95,46 @@
                 </select>
               </div>
             </div>
+            <fieldset id="companion-details" class="companion-details appearance-accent">
+              <legend>小笺的陪读细节</legend>
+              <div>
+                <label><input type="checkbox" data-companion-setting="companionDoze" checked />空闲打盹</label>
+                <label><input type="checkbox" data-companion-setting="companionScroll" checked />长文随读</label>
+                <label><input type="checkbox" data-companion-setting="companionAccents" checked />基金研究与视频笔记微光</label>
+              </div>
+            </fieldset>
+            <fieldset class="appearance-accent appearance-texture-fieldset">
+              <legend class="texture-legend">
+                <span>局部纹理</span>
+                <button id="appearance-leaf-reshuffle" class="inline-action texture-reshuffle" type="button" hidden><i data-icon="regenerate"></i>换一组排布</button>
+              </legend>
+              <select id="appearance-texture" class="sr-only" name="appearanceTexture" aria-label="局部纹理">
+                <option value="none">无</option>
+                <option value="grain">细颗粒</option>
+                <option value="dots">点阵手账</option>
+                <option value="grid">方格图纸</option>
+                <option value="wood">原木纹理</option>
+                <option value="leaves">散落树叶</option>
+                <option value="ripple">柔光水波</option>
+              </select>
+              <div class="texture-options" role="group" aria-label="选择局部纹理">
+                <button class="texture-choice" type="button" data-appearance-texture="none" aria-pressed="true"><i aria-hidden="true"></i><span>无</span></button>
+                <button class="texture-choice" type="button" data-appearance-texture="grain" aria-pressed="false"><i aria-hidden="true"></i><span>细颗粒</span></button>
+                <button class="texture-choice" type="button" data-appearance-texture="dots" aria-pressed="false"><i aria-hidden="true"></i><span>点阵手账</span></button>
+                <button class="texture-choice" type="button" data-appearance-texture="grid" aria-pressed="false"><i aria-hidden="true"></i><span>方格图纸</span></button>
+                <button class="texture-choice" type="button" data-appearance-texture="wood" aria-pressed="false"><i aria-hidden="true"></i><span>原木纹理</span></button>
+                <button class="texture-choice" type="button" data-appearance-texture="leaves" aria-pressed="false"><i aria-hidden="true"></i><span>散落树叶</span></button>
+                <button class="texture-choice" type="button" data-appearance-texture="ripple" aria-pressed="false"><i aria-hidden="true"></i><span>柔光水波</span></button>
+              </div>
+            </fieldset>
             <fieldset class="appearance-accent">
               <legend>主题色</legend>
               <div class="accent-options" role="group" aria-label="选择主题色">
-                <button class="accent-choice" type="button" data-appearance-accent="forest" aria-pressed="true"><i aria-hidden="true"></i><span>苔绿</span></button>
-                <button class="accent-choice" type="button" data-appearance-accent="matcha" aria-pressed="false"><i aria-hidden="true"></i><span>豆绿护眼</span></button>
-                <button class="accent-choice" type="button" data-appearance-accent="parchment" aria-pressed="false"><i aria-hidden="true"></i><span>暖纸护眼</span></button>
-                <button class="accent-choice" type="button" data-appearance-accent="ocean" aria-pressed="false"><i aria-hidden="true"></i><span>雾蓝</span></button>
-                <button class="accent-choice" type="button" data-appearance-accent="dusk" aria-pressed="false"><i aria-hidden="true"></i><span>暮霭丁香</span></button>
+                <button class="accent-choice" type="button" data-appearance-accent="forest" aria-pressed="true"><i aria-hidden="true"></i><span>鼠尾草绿</span></button>
+                <button class="accent-choice" type="button" data-appearance-accent="matcha" aria-pressed="false"><i aria-hidden="true"></i><span>草甸浅绿</span></button>
+                <button class="accent-choice" type="button" data-appearance-accent="parchment" aria-pressed="false"><i aria-hidden="true"></i><span>琥珀暖光</span></button>
+                <button class="accent-choice" type="button" data-appearance-accent="ocean" aria-pressed="false"><i aria-hidden="true"></i><span>晴空蓝</span></button>
+                <button class="accent-choice" type="button" data-appearance-accent="dusk" aria-pressed="false"><i aria-hidden="true"></i><span>薰衣草雾</span></button>
                 <button class="accent-choice" type="button" data-appearance-accent="wine" aria-pressed="false"><i aria-hidden="true"></i><span>酒红桃杏</span></button>
               </div>
             </fieldset>

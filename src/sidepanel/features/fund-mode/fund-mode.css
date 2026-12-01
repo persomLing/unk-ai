@@ -30,7 +30,7 @@
   --fund-chart-grid: rgba(29, 35, 40, 0.09);
   --fund-chart-axis: var(--muted);
 
-  --fund-chart-1: #2d6a58;
+  --fund-chart-1: var(--teal);
   --fund-chart-2: #c46d2d;
   --fund-chart-3: #3b6f9c;
   --fund-chart-4: #8b5a96;
@@ -63,7 +63,6 @@
   --fund-chart-grid: rgba(255, 255, 255, 0.09);
   --fund-chart-axis: var(--muted);
 
-  --fund-chart-1: #6ec2a8;
   --fund-chart-2: #e6a96a;
   --fund-chart-3: #7cb4e2;
   --fund-chart-4: #bd96d4;
@@ -85,7 +84,6 @@
   --fund-warm: #b35d27;
   --fund-hot: #bf3f33;
   --fund-chart-grid: rgba(33, 48, 37, 0.095);
-  --fund-chart-1: #34694a;
   --fund-chart-2: #b87633;
   --fund-chart-3: #3c738f;
   --fund-chart-4: #825e91;
@@ -105,7 +103,6 @@
   --fund-warm: #e69765;
   --fund-hot: #ef8074;
   --fund-chart-grid: rgba(232, 240, 234, 0.09);
-  --fund-chart-1: #7dc497;
   --fund-chart-2: #e2ad6f;
   --fund-chart-3: #7ab7d4;
   --fund-chart-4: #b798cf;
@@ -127,7 +124,6 @@
   --fund-warm: #b05622;
   --fund-hot: #b83a2d;
   --fund-chart-grid: rgba(48, 39, 29, 0.10);
-  --fund-chart-1: #7c5630;
   --fund-chart-2: #2e735c;
   --fund-chart-3: #3d688a;
   --fund-chart-4: #b84a39;
@@ -147,7 +143,6 @@
   --fund-warm: #e49764;
   --fund-hot: #eb8273;
   --fund-chart-grid: rgba(241, 235, 224, 0.095);
-  --fund-chart-1: #d7ad7a;
   --fund-chart-2: #72c4a5;
   --fund-chart-3: #80b2d6;
   --fund-chart-4: #e88777;
@@ -168,7 +163,6 @@
   --fund-mid: #9c6622;
   --fund-warm: #bd5e24;
   --fund-hot: #c73d3b;
-  --fund-chart-1: #2c628a;
   --fund-chart-2: #268268;
   --fund-chart-3: #c96f32;
   --fund-chart-4: #7c5a99;
@@ -187,7 +181,6 @@
   --fund-mid: #e5b772;
   --fund-warm: #ea9866;
   --fund-hot: #f17e7b;
-  --fund-chart-1: #76b4e0;
   --fund-chart-2: #60c9a8;
   --fund-chart-3: #e8aa72;
   --fund-chart-4: #b697d6;
@@ -209,7 +202,6 @@
   --fund-warm: #ba5d2e;
   --fund-hot: #c43a4d;
   --fund-chart-grid: rgba(40, 36, 50, 0.095);
-  --fund-chart-1: #5d4f7a;
   --fund-chart-2: #2f7d69;
   --fund-chart-3: #c26e3d;
   --fund-chart-4: #3e6d99;
@@ -229,7 +221,6 @@
   --fund-warm: #e8966b;
   --fund-hot: #f07b8b;
   --fund-chart-grid: rgba(237, 234, 244, 0.09);
-  --fund-chart-1: #b2a3d4;
   --fund-chart-2: #68c9ab;
   --fund-chart-3: #e5a778;
   --fund-chart-4: #7fb2e0;

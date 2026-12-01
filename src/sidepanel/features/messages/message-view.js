@@ -18,7 +18,7 @@ import { replyElapsedLabel } from './reply-progress.js';
 import { replyActivityMarkup, updateReplyActivity } from './reply-activity-view.js';
 import { finishReplyMotion, revealGeneratedImage, revealSuggestions } from './reply-motion.js';
 import { allowsMotion, reveal } from '../../core/motion.js';
-import { assistantRetryActionsMarkup, messageErrorMarkup, messageModeBadgeMarkup, syncMessageDecorations } from './message-decorations.js';
+import { assistantRetryActionsMarkup, messageErrorMarkup, messageModeBadgeMarkup, syncMessageDecorations, userSelectionCardsMarkup, visibleUserAttachments } from './message-decorations.js';
 import { syncChildren } from './dom-reconcile.js';
 import { parseSuggestionResponse, suggestedReadingQuestions, suggestedVideoQuestions } from './model-suggestions.js';
 import { articleQuotes } from './article-quote-draft.js';
@@ -114,9 +114,9 @@ export function renderMessageContent(container, content, streaming = false, { te
   if (citationContext || exportMode) {
     decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
   }
-  if (!streaming && container.hasAttribute('data-message-content')) {
-    decorateCodeBlocks(fragment);
-    decorateTableBlocks(fragment);
+  if (container.hasAttribute('data-message-content')) {
+    decorateTableBlocks(fragment, { streaming });
+    if (!streaming) decorateCodeBlocks(fragment);
   }
   detachMessageIllustrations(container);
   if (!exportMode) preserveMountedCharts(container, fragment);
@@ -157,16 +157,17 @@ function messageOperation(message) {
 
 function userMessageMarkup(message) {
   const files = Array.isArray(message.attachments) ? message.attachments : [];
-  const images = map(filter(files, (item) =>
+  const visibleFiles = visibleUserAttachments(files);
+  const images = map(filter(visibleFiles, (item) =>
     item.type === 'image' && safeAttachmentDataUrl(item.dataUrl)), (item) =>
     `<img class="message-image" data-image-preview tabindex="0" role="button" aria-haspopup="dialog" aria-label="查看图片 ${escapeHtml(item.name)}" title="点击放大" src="${safeAttachmentDataUrl(item.dataUrl)}" alt="${escapeHtml(item.name)}" />`)
     .join('');
-  const names = map(files.filter(item => item.type !== 'skill'), (item) =>
+  const names = map(visibleFiles.filter(item => item.type !== 'skill'), (item) =>
     `<span class="message-file">${icon(item.type === 'image' ? 'image' : 'file')}<span>${escapeHtml(videoAttachmentName(item))}</span></span>`)
     .join('');
-  const skills = files.filter(item => item.type === 'skill').map(item =>
+  const skills = visibleFiles.filter(item => item.type === 'skill').map(item =>
     `<details class="message-skill"><summary>Skill · ${escapeHtml(item.name || '本轮指南')}</summary><pre>${escapeHtml(item.skill?.raw || '本轮 Skill 记录不可用，请回退重新选择。')}</pre></details>`).join('');
-  const imageErrors = files.map(imageAttachmentLoadError).filter(Boolean)
+  const imageErrors = visibleFiles.map(imageAttachmentLoadError).filter(Boolean)
     .map(error => `<small class="message-file-error">${escapeHtml(error)}</small>`).join('');
   const operation = messageOperation(message);
   const operationHeader = operation ? `<header class="user-operation-header"><span class="user-operation-icon">${icon(operation.iconName)}</span><span><small>快捷操作 · ${operation.type}</small><strong>${operation.title}</strong></span></header>` : '';
@@ -175,17 +176,7 @@ function userMessageMarkup(message) {
     ? `<div class="user-text-preview" data-text-preview-candidate><div class="message-content user-text-preview-content" data-text-preview-content>${escape(bodyText).replace(/\r/g, '&#13;')}</div><span class="user-text-preview-more" aria-hidden="true" hidden>查看全文 ${icon('external')}</span></div>`
     : `<div class="message-content">${escapeHtml(bodyText)}</div>`;
   const quoteBundle = message.selection?.sourceVersion === 2 ? articleQuotes(message.selection) : [];
-  const quoteMarkup = quoteBundle.length
-    ? `<details class="message-quote-bundle"><summary>${icon('quote')}<span>${quoteBundle.length} 条引用注释</span></summary><ol>${quoteBundle.map((quote, index) => `<li><span class="article-quote-number">${index + 1}</span><div><blockquote>${escapeHtml(quote.text)}</blockquote>${quote.comment ? `<p>${escapeHtml(quote.comment)}</p>` : '<small>仅引用原文</small>'}<small>${escapeHtml(quote.heading || quote.title || '对话回答')}</small></div></li>`).join('')}</ol></details>`
-    : message.selection?.source === 'conversation'
-    ? `<div class="message-selection"><span class="message-selection-icon">${icon('quote')}</span><div><strong>已引用回答</strong><small>${escapeHtml(String(message.selection.text || '').replace(/\s+/g, ' ').slice(0, 180))}${String(message.selection.text || '').length > 180 ? '…' : ''}</small></div></div>`
-    : '';
-  const webSelection = message.selection?.source === 'conversation' ? message.selection.webpageSelection : message.selection;
-  const preview = String(webSelection?.text || '').replace(/\s+/g, ' ').slice(0, 180);
-  const webSelectionMarkup = webSelection?.text
-    ? `<div class="message-selection is-web-selection"><span class="message-selection-icon">${icon('globe')}</span><div><strong>${escapeHtml(webSelection.title ? `网页选区 · ${webSelection.title}` : '网页选区')}</strong><small>${escapeHtml(preview)}${webSelection.text.length > 180 ? '…' : ''}</small></div></div>`
-    : '';
-  const selection = `${quoteMarkup}${webSelectionMarkup}`;
+  const selection = userSelectionCardsMarkup(message, { quoteBundle });
   const actions = `<div class="user-message-actions" role="group" aria-label="提问操作">
     <button class="user-action-btn" data-action="rewind" data-message-id="${message.id}" type="button" aria-label="回退并重新编辑" title="回退到此提问并编辑">
       ${icon('rewind')}

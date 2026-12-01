@@ -1450,7 +1450,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 
 .pasted-text-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; }
 .pasted-text-card {
-  --chip-tone: var(--dusk-swatch, #7c6c99);
+  --chip-tone: var(--annotation-ink);
   position: relative;
   display: flex;
   align-items: center;
@@ -1521,23 +1521,49 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .message-selection {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
+  gap: 6px;
+  width: 100%;
   margin-bottom: 8px;
-  padding: 7px 8px;
+  padding: 6px 8px;
   border-radius: 6px;
   background: var(--surface-card);
   border: 1px solid var(--line);
   color: var(--muted);
+  text-align: left;
+  font: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.message-selection.is-locatable {
+  cursor: pointer;
+}
+
+.message-selection.is-locatable:hover,
+.message-selection.is-locatable:focus-visible {
+  border-color: color-mix(in srgb, var(--teal) 42%, var(--line));
+  background: color-mix(in srgb, var(--teal) 6%, var(--surface-card));
+}
+
+.message-selection.is-locatable:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, transparent);
+  outline-offset: 1px;
 }
 
 .message-selection.is-web-selection {
-  border-color: color-mix(in srgb, var(--information) 26%, var(--line));
-  border-left: 3px solid var(--information);
-  background: color-mix(in srgb, var(--information) 6%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--teal) 26%, var(--line));
+  border-left: 3px solid var(--teal);
+  background: color-mix(in srgb, var(--teal) 6%, var(--surface-card));
+}
+
+.message-selection.is-web-selection.is-locatable:hover,
+.message-selection.is-web-selection.is-locatable:focus-visible {
+  border-color: color-mix(in srgb, var(--teal) 46%, var(--line));
+  border-left-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 10%, var(--surface-card));
 }
 
 .message-selection.is-web-selection .message-selection-icon {
-  color: var(--information);
+  color: var(--teal);
 }
 
 .message-selection-icon {
@@ -1553,6 +1579,12 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   height: 12px;
 }
 
+.message-selection-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: block;
+}
+
 .message-selection strong,
 .message-selection small {
   display: block;
@@ -1561,13 +1593,73 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .message-selection strong {
   font-size: 9px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .message-selection small {
   margin-top: 2px;
   font-size: 9.5px;
-  line-height: 1.55;
+  line-height: 1.45;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.message-selection-locate {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--teal) 12%, var(--surface));
+  color: var(--teal);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.4;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.message-selection.is-web-selection .message-selection-locate {
+  background: color-mix(in srgb, var(--teal) 13%, var(--surface));
+  color: var(--teal);
+}
+
+.message-selection.is-locatable:hover .message-selection-locate,
+.message-selection.is-locatable:focus-visible .message-selection-locate {
+  background: var(--teal);
+  color: var(--on-teal, #fff);
+}
+
+.message-selection.is-web-selection.is-locatable:hover .message-selection-locate,
+.message-selection.is-web-selection.is-locatable:focus-visible .message-selection-locate {
+  background: var(--teal);
+  color: var(--on-teal, #fff);
+}
+
+.message.is-locate-flash {
+  animation: message-locate-flash 1.4s cubic-bezier(.22, 1, .36, 1);
+}
+
+@keyframes message-locate-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--teal) 55%, transparent);
+    background-color: color-mix(in srgb, var(--teal) 10%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message.is-locate-flash {
+    animation: none;
+    outline: 2px solid color-mix(in srgb, var(--teal) 45%, transparent);
+    outline-offset: 2px;
+  }
 }
 
 .message-image {
@@ -2413,6 +2505,27 @@ img[data-image-preview]:focus-visible {
 }
 
 /* Sticky first column on wide tables so row labels stay readable during horizontal scroll */
+.md-table-scroll[data-table-wide="true"] table {
+  width: max-content;
+  min-width: 100%;
+}
+
+.md-table-scroll[data-table-wide="true"] td {
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.md-table-scroll[data-table-wide="true"] td:has(.md-cell-clip) {
+  white-space: normal;
+  min-width: 140px;
+  max-width: 240px;
+}
+
+.md-table-scroll.is-expanded td {
+  white-space: normal;
+  max-width: none;
+}
+
 .md-table-scroll[data-table-wide="true"] th:first-child,
 .md-table-scroll[data-table-wide="true"] td:first-child {
   position: sticky;
@@ -3038,18 +3151,18 @@ img[data-image-preview]:focus-visible {
 }
 
 .selection-chip {
-  --chip-tone: var(--information);
-  flex: 1 1 190px;
+  --chip-tone: var(--teal);
+  flex: 1 1 280px;
   max-width: 100%;
   min-width: 0;
-  min-height: 36px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   gap: 4px;
   margin: 0;
-  padding: 3px 5px 3px 3px;
+  padding: 4px 6px 4px 5px;
   border: 1px solid color-mix(in srgb, var(--chip-tone) 22%, var(--line));
-  border-radius: 10px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--chip-tone) 6%, var(--surface));
   box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
@@ -3086,12 +3199,12 @@ img[data-image-preview]:focus-visible {
 }
 
 .selection-chip-icon {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  border-radius: 8px;
+  border-radius: 7px;
   background: color-mix(in srgb, var(--chip-tone) 15%, var(--surface));
   color: var(--chip-tone);
 }
@@ -3143,7 +3256,7 @@ img[data-image-preview]:focus-visible {
 .selection-chip-body:hover .selection-chip-locate-hint,
 .selection-chip-body:focus-visible .selection-chip-locate-hint {
   background: var(--chip-tone);
-  color: #fff;
+  color: var(--on-teal, #fff);
 }
 
 .selection-chip-close {
@@ -3171,18 +3284,15 @@ img[data-image-preview]:focus-visible {
 }
 
 .scroll-latest {
-  position: sticky;
+  position: absolute;
+  inset-inline: 0;
   bottom: 14px;
-  flex: 0 0 0;
   height: 0;
-  min-height: 0;
-  align-self: stretch;
   z-index: 10;
   pointer-events: none;
 }
 
 .scroll-latest-button {
-  /* An inline child of the zero-height sticky row adds phantom scroll height. */
   position: absolute;
   bottom: 0;
   left: 50%;
@@ -3297,7 +3407,7 @@ img[data-image-preview]:focus-visible {
 .composer-tray {
   display: flex;
   flex-wrap: wrap;
-  align-items: stretch;
+  align-items: center;
   gap: 6px;
   margin: 0 0 8px;
 }
@@ -3394,7 +3504,7 @@ img[data-image-preview]:focus-visible {
 .composer-mode-hint[hidden] { display: none; }
 
 .composer-image-mode {
-  --chip-tone: var(--dusk-swatch);
+  --chip-tone: var(--annotation-ink);
   display: inline-flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -5475,9 +5585,9 @@ img[data-image-preview]:focus-visible {
 }
 
 [data-theme="dark"] .selection-chip {
-  border-color: color-mix(in srgb, var(--information) 36%, var(--line));
-  border-left-color: var(--information);
-  background: color-mix(in srgb, var(--information) 14%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--teal) 36%, var(--line));
+  border-left-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 14%, var(--surface-card));
 }
 
 [data-theme="dark"] .pasted-text-card {
@@ -5493,9 +5603,24 @@ img[data-image-preview]:focus-visible {
 }
 
 [data-theme="dark"] .message-selection.is-web-selection {
-  border-color: color-mix(in srgb, var(--information) 34%, var(--line));
-  border-left-color: var(--information);
-  background: color-mix(in srgb, var(--information) 12%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--teal) 34%, var(--line));
+  border-left-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 12%, var(--surface-card));
+}
+
+[data-theme="dark"] .message-selection.is-web-selection.is-locatable:hover,
+[data-theme="dark"] .message-selection.is-web-selection.is-locatable:focus-visible {
+  border-color: color-mix(in srgb, var(--teal) 52%, var(--line));
+  border-left-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 18%, var(--surface-card));
+}
+
+[data-theme="dark"] .message-selection-locate {
+  background: color-mix(in srgb, var(--teal) 20%, var(--surface));
+}
+
+[data-theme="dark"] .message-selection.is-web-selection .message-selection-locate {
+  background: color-mix(in srgb, var(--teal) 20%, var(--surface));
 }
 
 [data-theme="dark"] .page-visual-button {
@@ -5792,7 +5917,7 @@ img[data-image-preview]:focus-visible {
 .page-citation-chip:focus-visible {
   background: var(--teal);
   border-color: var(--teal);
-  color: #fff;
+  color: var(--on-teal, #fff);
 }
 
 .page-citation-chip:active {
