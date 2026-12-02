@@ -48,6 +48,9 @@ function parsePlan(raw) {
   return { prompt, size, caption, anchor: value.anchor, layout: createIllustrationLayout(value, { size }) };
 }
 
+const HAS_STRUCTURED_VISUAL_RE = /(?:^|\r?\n)\s*`{3,}\s*(?:chart|mermaid|fund-chart)\b/i;
+const RASTER_IMAGE_REQUEST_RE = /(?:图片|图像|配图|插图|插画|照片|海报|封面|画(?:一[只个张幅])?|\b(?:image|picture|photo|illustration)\b)/i;
+
 function explicitlyRequestsIllustration(value) {
   const question = String(value || '').trim();
   const direct = parseDirectImageCommand(question);
@@ -103,6 +106,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
     const content = initial.assistant.content;
     const question = initial.user.displayContent || initial.user.content || '';
     if (!explicitlyRequestsIllustration(question) || parseDirectImageCommand(question)) return;
+    if (HAS_STRUCTURED_VISUAL_RE.test(content) && !RASTER_IMAGE_REQUEST_RE.test(question)) return;
     const job = scope.open(ref, content);
     let effect, profile, phase = 'plan';
     try {

@@ -4,6 +4,10 @@ import { citedVideoCues } from './video-timestamps.js';
 const markdown = new MarkdownIt({ html: false });
 const originalLabel = /^[ \t>*_-]*(?:(?:代码)?来源[ \t*_]*[:：][ \t*_]*)?((?:视频字幕|字幕|视频)原文)(?=\s|[*_[(（。！：:、]|$)/;
 const unverifiedLabel = '补充示例（字幕未核实）';
+const cueConnector = String.raw`(?:[ \t]*(?:[-–—]+|[~～、,，/]|至|到|和|与|to|and)[ \t]*|[ \t]+)`;
+const cueSequence = new RegExp(String.raw`[ \t]*\[\[c\d+\]\](?:${cueConnector}\[\[c\d+\]\])*`, 'gi');
+const firstCueSequence = new RegExp(String.raw`\[\[c\d+\]\](?:${cueConnector}\[\[c\d+\]\])*`, 'i');
+const unverifiedTrailingConnector = /^([ \t>*_-]*(?:(?:代码)?来源[ \t*_]*[:：][ \t*_]*)?补充示例（字幕未核实）[*_]*)[ \t]*[-–—~～、,，/]+[ \t]*$/;
 
 function normalizeLineWrap(text) {
   // Keep the contents of quoted strings intact while smoothing line wrapping
@@ -53,7 +57,7 @@ function verifiedFence(fence, label, lines, transcript) {
 }
 
 export function verifyVideoCodeSources(content, transcript) {
-  if (!/原文/.test(content)) return content;
+  if (!/原文|字幕未核实/.test(content)) return content;
   const lines = content.split('\n');
   const tokens = markdown.parse(content, {});
   const fences = new Map(tokens.filter(token => token.type === 'fence').map(token => [token.map[0], token]));
@@ -62,17 +66,22 @@ export function verifyVideoCodeSources(content, transcript) {
     for (let index = token.map[0]; index < token.map[1]; index++) {
       const label = lines[index];
       const match = originalLabel.exec(label);
-      if (!match) continue;
+      if (!match) {
+        if (label.includes(unverifiedLabel) && unverifiedTrailingConnector.test(label)) {
+          lines[index] = label.replace(unverifiedTrailingConnector, '$1');
+        }
+        continue;
+      }
       let next = index + 1;
       while (next < lines.length && /^(?:[ \t>]|\r)*$/.test(lines[next])) next++;
       const fence = fences.get(next);
       if (!fence && !label.includes('代码来源')) continue;
       const cue = verifiedFence(fence, label, lines, transcript);
-      if (!cue) lines[index] = label.replace(match[1], unverifiedLabel).replace(/\s*\[\[c\d+\]\]/g, '');
+      if (!cue) lines[index] = label.replace(match[1], unverifiedLabel).replace(cueSequence, '');
       else if (/\[\[c\d+\]\]/.test(label)) {
         // The note keeps one time link on this line. It must be the cue that
         // actually matched the block when the model supplied several IDs.
-        lines[index] = label.replace(/\[\[c\d+\]\]/, `[[${cue.id}]]`);
+        lines[index] = label.replace(firstCueSequence, `[[${cue.id}]]`);
       }
     }
   }

@@ -24,7 +24,11 @@ export function createExportController({ document = globalThis.document, downloa
     <div><span class="export-eyebrow">留存 · 分享</span><h2 id="export-dialog-title">导出对话</h2></div>
     <button class="icon-button" type="button" data-export-close aria-label="关闭导出">${icon('close')}</button>
   </header>
-  <p class="export-conversation-title"></p>
+  <div class="export-title-field">
+    <label class="sr-only" for="export-title-input">导出标题（可留空）</label>
+    <input id="export-title-input" class="export-conversation-title" type="text" data-export-title maxlength="200" placeholder="导出标题（留空则不显示标题）" autocomplete="off" spellcheck="false">
+    <button type="button" class="export-title-clear" data-export-title-clear aria-label="清空标题" title="清空标题" hidden>${icon('close')}</button>
+  </div>
   <div class="export-tabs" role="tablist" aria-label="导出步骤">
     <button type="button" id="export-select-tab" role="tab" aria-controls="export-select-panel" aria-selected="true" data-export-view="selection">1 选择内容</button>
     <button type="button" id="export-preview-tab" role="tab" aria-controls="export-preview-panel" aria-selected="false" tabindex="-1" data-export-view="preview">2 预览效果</button>
@@ -66,6 +70,8 @@ export function createExportController({ document = globalThis.document, downloa
   const recTag = find('[data-export-rec-tag]');
   const recReason = find('[data-export-rec-reason]');
   const recApply = find('[data-export-apply-rec]');
+  const titleInput = find('[data-export-title]');
+  const titleClear = find('[data-export-title-clear]');
   let current = null;
   let disposed = false;
   let previewVersion = 0;
@@ -122,6 +128,10 @@ export function createExportController({ document = globalThis.document, downloa
     }
     for (const control of dialog.querySelectorAll('input, [data-export-view]')) control.disabled = session.busy;
     if (recApply) recApply.disabled = session.busy;
+    if (titleClear) {
+      titleClear.hidden = !session.title.length;
+      titleClear.disabled = session.busy;
+    }
     save.disabled = session.busy || Boolean(issue);
     save.classList?.toggle('is-exporting', Boolean(session.busy));
     save.textContent = session.busy ? '正在生成…' : `导出 ${session.format.toUpperCase()}`;
@@ -150,10 +160,11 @@ export function createExportController({ document = globalThis.document, downloa
     const selected = new Set(snapshot.turns.map(turn => turn.id));
     const rec = recommendExportFormat(snapshot, selected, { includeQuestions: true });
     const initialFormat = rec?.format || 'png';
-    current = { snapshot, selected, trigger,
+    current = { snapshot, selected, trigger, title: snapshot.title,
       controller: new AbortController(), includeQuestions: true, format: initialFormat,
       formatManual: false, recommendedFormat: initialFormat, busy: false, view: 'selection' };
-    find('.export-conversation-title').textContent = snapshot.title;
+    if (titleInput) titleInput.value = snapshot.title;
+    if (titleClear) titleClear.hidden = !snapshot.title.length;
     find('[data-export-questions]').checked = true;
     for (const turn of snapshot.turns) {
       const label = document.createElement('label');
@@ -188,7 +199,7 @@ export function createExportController({ document = globalThis.document, downloa
     try {
       const renderer = await awaitWithTimeout(loadRenderer(), { signal: session.controller.signal, timeoutMs: 15000, message: '预览加载超时，请重试。' });
       if (!active(session) || version !== previewVersion) return;
-      const paper = renderer.buildExportDocument(selectExportSnapshot(session.snapshot, session.selected), { document, includeQuestions: session.includeQuestions });
+      const paper = renderer.buildExportDocument(selectExportSnapshot(session.snapshot, session.selected, { title: session.title }), { document, includeQuestions: session.includeQuestions });
       canvas.replaceChildren(paper);
       renderer.fitExportDocument?.(paper, { format: session.format });
       layoutPreview();
@@ -218,7 +229,7 @@ export function createExportController({ document = globalThis.document, downloa
   async function saveExport() {
     const session = current;
     if (!session || session.busy || exportSelectionIssue(session.snapshot, session.selected, session)) return;
-    const snapshot = selectExportSnapshot(session.snapshot, session.selected);
+    const snapshot = selectExportSnapshot(session.snapshot, session.selected, { title: session.title });
     const format = session.format;
     const operation = new AbortController();
     session.operation = operation;
@@ -258,10 +269,20 @@ export function createExportController({ document = globalThis.document, downloa
       session.controller.signal.removeEventListener('abort', cancelOperation);
     }
   }
+  function syncTitleInput(value) {
+    if (!current || current.busy) return;
+    current.title = String(value ?? '');
+    if (titleClear) titleClear.hidden = !current.title.length;
+    if (current.view === 'preview') void preview();
+  }
   function onClick(event) {
     if (event.target.closest('[data-export-close]')) close();
     else if (event.target.closest('[data-export-save]')) void saveExport();
-    else if (event.target.closest('[data-export-apply-rec]')) {
+    else if (event.target.closest('[data-export-title-clear]')) {
+      if (!current || current.busy) return;
+      if (titleInput) { titleInput.value = ''; titleInput.focus(); }
+      syncTitleInput('');
+    } else if (event.target.closest('[data-export-apply-rec]')) {
       if (current && !current.busy && current.recommendedFormat) {
         current.format = current.recommendedFormat;
         current.formatManual = false;
@@ -273,9 +294,17 @@ export function createExportController({ document = globalThis.document, downloa
       if (tab && !current?.busy) showView(tab.dataset.exportView);
     }
   }
+  function onInput(event) {
+    if (!current || current.busy) return;
+    if (event.target.matches('[data-export-title]')) syncTitleInput(event.target.value);
+  }
   function onChange(event) {
     if (!current || current.busy) return;
     const input = event.target;
+    if (input.matches('[data-export-title]')) {
+      syncTitleInput(input.value);
+      return;
+    }
     if (input === all) current.selected = input.checked ? new Set(current.snapshot.turns.map(turn => turn.id)) : new Set();
     else if (input.matches('.export-turn-list input')) {
       if (input.checked) current.selected.add(input.value); else current.selected.delete(input.value);
@@ -297,6 +326,7 @@ export function createExportController({ document = globalThis.document, downloa
   }
   const onCancel = event => { event.preventDefault(); close(); };
   dialog.addEventListener('click', onClick);
+  dialog.addEventListener('input', onInput);
   dialog.addEventListener('change', onChange);
   dialog.addEventListener('keydown', onKey);
   dialog.addEventListener('cancel', onCancel);

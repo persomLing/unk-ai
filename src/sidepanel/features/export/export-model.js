@@ -79,13 +79,16 @@ export function createExportSnapshot(conversation) {
     createdAt: text(conversation.createdAt), turns });
 }
 
-export function selectExportSnapshot(snapshot, selectedIds) {
+export function selectExportSnapshot(snapshot, selectedIds, { title } = {}) {
   const ids = new Set(selectedIds || []);
   if (!ids.size) throw new Error('请至少选择一轮对话。');
   if (!snapshot?.turns?.length) throw new Error('当前没有可导出的对话。');
   const turns = snapshot.turns.filter(turn => ids.has(turn.id));
   if (turns.length !== ids.size) throw new Error('所选回合已失效，请重新打开导出。');
-  return freeze({ ...snapshot, turns });
+  const resolvedTitle = typeof title === 'string'
+    ? title.replace(/\r?\n/g, ' ').trim().slice(0, 200)
+    : snapshot.title;
+  return freeze({ ...snapshot, title: resolvedTitle, turns });
 }
 
 export function exportSelectionIssue(snapshot, selectedIds, { includeQuestions = true } = {}) {

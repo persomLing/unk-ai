@@ -414,10 +414,23 @@ function buildLineOption(spec, palette, { exportMode, width = 560 }) {
   };
 }
 
+function estimateAxisLabelWidth(label, fontSize = 10.5) {
+  let width = 0;
+  for (const ch of String(label || '')) {
+    width += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? fontSize * 1.05 : fontSize * 0.62;
+  }
+  return width;
+}
+
 function buildBarOption(spec, palette, { exportMode = false, width = 560 } = {}) {
   const hasLegend = spec.series.length > 1;
   const useZoom = !exportMode && shouldEnableDataZoom(spec, width);
-  const rotateX = spec.labels.some(l => l.length > 6) && spec.labels.length > 5 ? 24 : 0;
+  const plotWidth = Math.max(180, (Number(width) || 560) - 72);
+  const slotWidth = plotWidth / Math.max(1, spec.labels.length);
+  const maxLabelWidth = Math.max(0, ...spec.labels.map(label => estimateAxisLabelWidth(label, 10.5)));
+  const crowded = maxLabelWidth > slotWidth * 0.9;
+  const wrapX = crowded && spec.labels.length <= 6 && slotWidth >= 52;
+  const rotateX = crowded && !wrapX ? 28 : 0;
   const showDirectLabels = !spec.stack && spec.series.length === 1 && spec.labels.length <= 8;
 
   return {
@@ -462,7 +475,8 @@ function buildBarOption(spec, palette, { exportMode = false, width = 560 } = {})
         fontSize: 10.5,
         interval: 0,
         rotate: rotateX,
-        hideOverlap: true,
+        ...(wrapX ? { width: Math.max(46, Math.floor(slotWidth - 6)), overflow: 'break', lineHeight: 14 } : {}),
+        hideOverlap: spec.labels.length > 10,
       },
     },
     yAxis: {

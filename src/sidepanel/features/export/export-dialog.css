@@ -18,7 +18,15 @@
 .export-eyebrow { font-size: 10px; color: var(--teal); letter-spacing: 2px; }
 .export-dialog-header h2 { margin: 5px 0 0; font-size: 21px; font-weight: 650; }
 .export-dialog-header .icon-button { align-self: flex-start; }
-.export-conversation-title { margin: 0; padding: 0 22px 18px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; }
+.export-title-field { position: relative; display: flex; align-items: center; margin: 0 22px 14px; flex: 0 0 auto; }
+.export-conversation-title { width: 100%; min-width: 0; margin: 0; padding: 7px 30px 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-alt); color: var(--ink); font-size: 12px; line-height: 1.4; transition: border-color .15s, background .15s; }
+.export-conversation-title::placeholder { color: var(--muted); }
+.export-conversation-title:hover:not(:disabled) { border-color: color-mix(in srgb, var(--teal) 35%, var(--line)); }
+.export-conversation-title:focus { outline: none; border-color: var(--teal); background: var(--surface); }
+.export-title-clear { position: absolute; right: 4px; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.export-title-clear:hover:not(:disabled) { color: var(--ink); background: var(--line); }
+.export-title-clear[hidden] { display: none; }
+.export-title-clear .icon { width: 13px; height: 13px; }
 .export-tabs { display: flex; gap: 4px; padding: 4px; margin: 0 22px 14px; border-radius: 9px; background: var(--surface-alt); flex: 0 0 auto; }
 .export-tabs button { flex: 1; border: 0; border-radius: 6px; background: transparent; color: var(--muted); padding: 9px 6px; font-size: 12px; }
 .export-tabs button[aria-selected="true"] { background: var(--surface); color: var(--teal); box-shadow: var(--shadow-xs); font-weight: 600; }
@@ -79,7 +87,7 @@
 @media (max-width: 380px) {
   .export-dialog { width: calc(100vw - 12px); height: calc(100dvh - 16px); border-radius: 13px; }
   .export-dialog-header { padding: 16px 14px 8px; }
-  .export-conversation-title { padding: 0 14px 12px; }
+  .export-title-field { margin: 0 14px 12px; }
   .export-tabs { margin: 0 14px 12px; }
   .export-dialog-body { padding: 0 14px; }
   .export-settings { padding: 12px 14px 0; }

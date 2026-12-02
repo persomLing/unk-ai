@@ -11,6 +11,8 @@ export function videoCueTimes(transcript) {
 }
 
 const markdown = new MarkdownIt({ html: false });
+const CITATION_CONNECTOR_RE = /^(?:[ \t]*(?:[-–—]+|[~～、,，/]|至|到|和|与|to|and)[ \t]*|[ \t]*)$/i;
+const ORPHAN_TRAILING_RANGE_RE = /^[ \t]*[-–—~～]+(?=[ \t]*(?:\r?\n|$|[)）\]】」』。！？；，,.;!?]))/;
 // Record only our canonical, verified time links. Markdown still owns parsing
 // them; code, images and surrounding ordinary links keep their original syntax.
 markdown.inline.ruler.before('link', 'video_time_link', (state, silent) => {
@@ -20,7 +22,7 @@ markdown.inline.ruler.before('link', 'video_time_link', (state, silent) => {
   if (!match) return false;
   const time = rewrite.times.get(match[1]);
   if (time !== undefined && match[2] === videoTimestampUrl(rewrite.video, time)) {
-    rewrite.edits.push({ start: state.pos, end: state.pos + match[0].length, replacement: match[0], time });
+    rewrite.edits.push({ start: state.pos, end: state.pos + match[0].length, replacement: match[0], time, existing: true });
   }
   return false;
 });
@@ -79,16 +81,33 @@ export function linkVideoReferences(content, transcript, { legacy = false, compa
     }
     start = next;
   }
-  let result = '', cursor = 0;
-  for (const edit of edits) {
+  let result = '', cursor = 0, prevScopeId = null;
+  for (let index = 0; index < edits.length; index++) {
+    const edit = edits[index];
     // A continued list item keeps one anchor; nested items have their own scope.
     // Invalid IDs and unrelated links never consume the valid citation slot.
     const scope = compact && edit.time !== undefined
       ? scopes.find(item => edit.start >= item.start && edit.start < item.end) : null;
-    const replacement = scope && cited.has(scope.id) ? '' : edit.replacement;
+    const dropped = Boolean(scope && cited.has(scope.id));
+    const replacement = dropped ? '' : edit.replacement;
+    const gap = source.slice(cursor, edit.start);
+    const dropConnector = dropped && prevScopeId === scope.id && CITATION_CONNECTOR_RE.test(gap);
     if (scope) cited.add(scope.id);
-    result += source.slice(cursor, edit.start) + replacement;
+    result += (dropConnector ? '' : gap) + replacement;
     cursor = edit.end;
+    prevScopeId = scope ? scope.id : null;
+    if (compact && !dropped && edit.existing) {
+      const nextEdit = edits[index + 1];
+      const nextEnd = nextEdit ? nextEdit.start : source.length;
+      const trailing = source.slice(cursor, nextEnd);
+      const nextScope = nextEdit && nextEdit.time !== undefined
+        ? scopes.find(item => nextEdit.start >= item.start && nextEdit.start < item.end) : null;
+      const nextConsumesConnector = Boolean(nextScope && scope && nextScope.id === scope.id && CITATION_CONNECTOR_RE.test(trailing));
+      if (!nextConsumesConnector) {
+        const orphan = trailing.match(ORPHAN_TRAILING_RANGE_RE);
+        if (orphan) cursor += orphan[0].length;
+      }
+    }
   }
   return result + source.slice(cursor);
 }

@@ -366,14 +366,55 @@ function parseScatterSpec(parsed, { title, subtitle, source }) {
     if (!entry || typeof entry !== 'object') continue;
     const rawPoints = Array.isArray(entry.points) ? entry.points : Array.isArray(entry.data) ? entry.data : null;
     if (!rawPoints || !rawPoints.length) continue;
+    const tupleExtras = (tuple) => {
+      if (!Array.isArray(tuple)) return { sizeInput: undefined, labelInput: '' };
+      if (typeof tuple[2] === 'number') {
+        return { sizeInput: tuple[2], labelInput: typeof tuple[3] === 'string' ? tuple[3] : '' };
+      }
+      if (typeof tuple[2] === 'string') {
+        if (tuple[3] !== undefined && parseNumericValue(tuple[2]) !== null) {
+          return { sizeInput: tuple[2], labelInput: typeof tuple[3] === 'string' ? tuple[3] : '' };
+        }
+        return { sizeInput: undefined, labelInput: tuple[2] };
+      }
+      return { sizeInput: undefined, labelInput: typeof tuple[3] === 'string' ? tuple[3] : '' };
+    };
     const points = [];
     for (const pt of rawPoints) {
       if (totalPoints >= MAX_SCATTER_POINTS) break;
       if (!pt || typeof pt !== 'object') continue;
-      const x = parseNumericValue(pt.x);
-      const y = parseNumericValue(pt.y);
+      let rawX;
+      let rawY;
+      let rawSizeInput;
+      let rawLabel = '';
+      let rawNote = '';
+      let annotate = false;
+      if (Array.isArray(pt)) {
+        rawX = pt[0];
+        rawY = pt[1];
+        const extras = tupleExtras(pt);
+        rawSizeInput = extras.sizeInput;
+        rawLabel = extras.labelInput;
+      } else if (Array.isArray(pt.value)) {
+        rawX = pt.value[0];
+        rawY = pt.value[1];
+        const extras = tupleExtras(pt.value);
+        rawSizeInput = pt.size ?? pt.r ?? pt.weight ?? extras.sizeInput;
+        rawLabel = pt.label ?? pt.name ?? pt.code ?? extras.labelInput;
+        rawNote = pt.note ?? pt.sub ?? pt.desc;
+        annotate = pt.annotate === true;
+      } else {
+        rawX = pt.x;
+        rawY = pt.y;
+        rawSizeInput = pt.size ?? pt.r ?? pt.weight;
+        rawLabel = pt.label ?? pt.name ?? pt.code;
+        rawNote = pt.note ?? pt.sub ?? pt.desc;
+        annotate = pt.annotate === true;
+      }
+      const x = parseNumericValue(rawX);
+      const y = parseNumericValue(rawY);
       if (x === null || y === null) continue;
-      const rawSize = parseNumericValue(pt.size ?? pt.r ?? pt.weight);
+      const rawSize = parseNumericValue(rawSizeInput);
       const size = rawSize !== null && rawSize > 0 ? rawSize : null;
       if (size !== null) {
         hasSize = true;
@@ -383,9 +424,9 @@ function parseScatterSpec(parsed, { title, subtitle, source }) {
         x,
         y,
         ...(size !== null ? { size } : {}),
-        label: clampString(pt.label ?? pt.name ?? pt.code, 24),
-        note: clampString(pt.note ?? pt.sub ?? pt.desc, 48),
-        annotate: pt.annotate === true,
+        label: clampString(rawLabel, 24),
+        note: clampString(rawNote, 48),
+        annotate,
       });
       totalPoints++;
     }

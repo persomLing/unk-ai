@@ -66,8 +66,9 @@ export function buildExportDocument(snapshot, { document: targetDocument = globa
   paper.className = 'export-paper';
   paper.setAttribute('aria-label', '对话导出预览');
   const heading = textElement(doc, 'header', 'export-heading', '');
-  heading.append(textElement(doc, 'p', 'export-brand', 'UNK AI · 对话记录'),
-    textElement(doc, 'h1', 'export-title', snapshot.title || '对话记录'));
+  heading.append(textElement(doc, 'p', 'export-brand', 'UNK AI · 对话记录'));
+  const titleText = String(snapshot.title ?? '').trim();
+  if (titleText) heading.append(textElement(doc, 'h1', 'export-title', titleText));
   const date = new Date(snapshot.createdAt);
   const dateText = Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -339,7 +340,7 @@ export function buildStandaloneHtml(snapshot, {
   assertExportActive(signal);
   const hasCharts = Boolean(paper.querySelector?.('[data-chart-stage="true"]'));
   return assembleStandaloneHtml({
-    title: snapshot.title || '对话记录',
+    title: String(snapshot.title || '').trim() || '对话记录',
     bodyHtml: paper.outerHTML,
     styles: `${katexCss}\n${paperCss}\n${STANDALONE_HTML_CSS}`,
     chartRuntimeScript: hasCharts ? chartRuntimeScript : '',
@@ -434,7 +435,7 @@ export async function renderConversationExport(snapshot, { format = 'png', inclu
     const slices = format === 'pdf' ? paginateHeight(height, { ...measurePagination(paper, controller.signal), signal: controller.signal })
       : [{ top: 0, height: exportCanvasSize(height, { signal: controller.signal }).height }];
     const pdf = pdfModule ? new pdfModule.jsPDF({ unit: 'mm', format: 'a4', compress: true }) : null;
-    pdf?.setProperties({ title: String(snapshot.title || '对话记录'), author: 'UNK AI', creator: 'UNK AI' });
+    pdf?.setProperties({ title: String(snapshot.title || '').trim() || '对话记录', author: 'UNK AI', creator: 'UNK AI' });
     for (let index = 0; index < slices.length; index++) {
       active();
       const slice = slices[index];

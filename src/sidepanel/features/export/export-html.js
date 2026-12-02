@@ -249,7 +249,6 @@ html, body {
 :root[data-theme="dark"] .export-paper .reading-step-arrow,
 :root[data-theme="dark"] .export-paper .reading-quiz-hint,
 :root[data-theme="dark"] .export-paper .reading-example-sub { color: #9aa3ad; }
-:root[data-theme="dark"] .export-paper .unk-chart-stage,
 :root[data-theme="dark"] .export-paper .mermaid-vis-stage,
 :root[data-theme="dark"] .export-paper .reading-example-body { background: #1e2024; }
 :root[data-theme="dark"] .export-paper .unk-chart-footer,

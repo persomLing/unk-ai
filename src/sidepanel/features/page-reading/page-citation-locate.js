@@ -1,7 +1,7 @@
 import { normalizePageUrl } from './page-source.js';
 import { awaitWithTimeout } from '../../../utils/abortable.js';
 
-const CITATION_TOKEN_RE = /\[\[(?:p(\d+)|pdf:p(\d+))\]\]/g;
+const CITATION_TOKEN_RE = /\[\[(?:p(\d+)|pdf:p(\d+)|(?:user-)?source-\d+)\]\]/g;
 const SKIP_ANCESTOR_SELECTOR = 'code, pre, a, button, .math-block, .katex, script, style';
 
 /**
@@ -10,6 +10,7 @@ const SKIP_ANCESTOR_SELECTOR = 'code, pre, a, button, .math-block, .katex, scrip
 export function stripPageCitationTokens(text, { keepPdfLabel = false } = {}) {
   return String(text || '')
     .replace(/ ?\[\[p\d+\]\]/g, '')
+    .replace(/ ?\[\[(?:user-)?source-\d+\]\]/g, '')
     .replace(/ ?\[\[pdf:p(\d+)\]\]/g, (_, page) => (keepPdfLabel ? ` (第 ${page} 页)` : ''));
 }
 
@@ -90,13 +91,19 @@ export function decoratePageCitations(container, {
     let lastIndex = 0;
     let match;
     const fragment = doc.createDocumentFragment();
-    while ((match = CITATION_TOKEN_RE.exec(raw))) {
-      if (match.index > lastIndex) {
-        fragment.appendChild(doc.createTextNode(raw.slice(lastIndex, match.index)));
+    let pendingText = '';
+    const flushText = () => {
+      if (pendingText) {
+        fragment.appendChild(doc.createTextNode(pendingText));
+        pendingText = '';
       }
+    };
+    while ((match = CITATION_TOKEN_RE.exec(raw))) {
+      pendingText += raw.slice(lastIndex, match.index);
       const anchorNum = match[1];
       const pdfNum = match[2];
       if (anchorNum) {
+        flushText();
         const anchor = anchorMap.get(`p${anchorNum}`);
         if (anchor) {
           fragment.appendChild(createCitationNode(doc, {
@@ -114,6 +121,7 @@ export function decoratePageCitations(container, {
           }));
         }
       } else if (pdfNum) {
+        flushText();
         const pageNum = Number(pdfNum);
         if (Number.isInteger(pageNum) && pageNum >= 1 && maxPdfPages > 0 && pageNum <= maxPdfPages) {
           fragment.appendChild(createCitationNode(doc, {
@@ -122,12 +130,16 @@ export function decoratePageCitations(container, {
             exportMode,
           }));
         }
+      } else {
+        const nextChar = raw.slice(match.index + match[0].length);
+        if (pendingText.endsWith(' ') && (!nextChar || /^(?:[。，、；：！？.,;:!?\s]|$)/.test(nextChar))) {
+          pendingText = pendingText.slice(0, -1);
+        }
       }
       lastIndex = match.index + match[0].length;
     }
-    if (lastIndex < raw.length) {
-      fragment.appendChild(doc.createTextNode(raw.slice(lastIndex)));
-    }
+    pendingText += raw.slice(lastIndex);
+    flushText();
     textNode.replaceWith(fragment);
   }
 }
