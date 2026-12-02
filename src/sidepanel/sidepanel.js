@@ -50,6 +50,7 @@ import {
   createTemporaryConversation,
   initializeConversationSync,
   retryPendingConversationWrites,
+  pruneUnusedImages,
   trashSavedConversations,
   restoreTrashedConversations,
   getLatestConversationDeletion,
@@ -69,7 +70,7 @@ import {
   contextWindowFor,
   formatTokenCount,
 } from '../utils/context.js';
-import { estimateDraftContext, createContextUsageTracker } from './features/context/context-usage.js';
+import { estimateDraftContext, persistedProviderUsage, createContextUsageTracker } from './features/context/context-usage.js';
 import { renderContextUsageView } from './features/context/context-usage-view.js';
 import { normalizeProviderConfig, requestProfile } from '../utils/profiles.js';
 import { exportConversationMarkdown } from '../utils/exporter.js';
@@ -141,7 +142,7 @@ import { createAgentTurnCallbacks } from './features/agent/agent-turn-callbacks.
 import { createConversationSaver } from './features/storage/conversation-save.js';
 import { createConversationOrganizationStore } from '../utils/conversation-organization.js';
 import { createHistorySidebar } from './features/history/history-sidebar.js';
-import { createHistoryNavigation } from './features/history/history-navigation.js';
+import { createHistoryNavigation, LAST_ACTIVE_CONVERSATION_KEY, persistLastActiveConversationValue, preferredStartupConversationId, startupConversationTarget } from './features/history/history-navigation.js';
 import { createHistoryLayout } from './features/history/history-layout.js';
 import './features/history/history-sidebar.css';
 import { cropImageDataUrl, stitchCapturedPage } from '../utils/image-crop.js';
@@ -172,6 +173,7 @@ import {
   updateStreamingMessage as updateMessageView,
 } from './features/messages/message-view.js';
 import { showCopied } from './features/messages/copy-feedback.js';
+import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.js';
 import { createTurnNavigator } from './features/messages/turn-navigator.js';
 import { createImagePreview } from './features/messages/image-preview.js';
 import { createTextPreview } from './features/messages/text-preview.js';
@@ -221,7 +223,13 @@ import { attachmentInputError, createVisualPreparation } from './features/visual
 
 const input = $('#message-input');
 const messagesElement = $('#messages');
+const messagesWindowTop = $('#messages-window-top');
+const messagesWindowBottom = $('#messages-window-bottom');
 const conversationView = $('#conversation-view');
+const messageWindow = createMessageWindow();
+let windowLoadTimer = null;
+let windowLoadBusy = '';
+let windowLoadCooldownUntil = 0;
 const sendButton = $('#send-message');
 const stopButton = $('#stop-generation');
 const sendMotion = createSendMotion({ send: sendButton, stop: stopButton });
@@ -487,6 +495,7 @@ const turnNavigator = createTurnNavigator({
   getConversation: () => state.conversation,
   openSource: url => openSourcePage({ url }),
   onNavigate: () => { state.followToPage = false; },
+  ensureTurnVisible: turn => ensureMessageVisible(turn?.userId).jumped,
 });
 
 const messageCopy = createMessageCopy({ writeText: text => navigator.clipboard.writeText(text), notify: toast });
@@ -708,13 +717,8 @@ function renderPreviousChatButton() {
   previousChatTip.innerHTML = `<span class="previous-chat-kicker">返回上一次对话${escapeHtml(countText)}</span><strong>${escapeHtml(target.title)}</strong><p>${escapeHtml(target.preview)}</p>`;
 }
 
-const LAST_ACTIVE_CONVERSATION_KEY = 'lastActiveConversationId';
-
 function persistLastActiveConversation(conversationId) {
-  if (!chrome.storage?.local) return;
-  const id = typeof conversationId === 'string' ? conversationId.trim() : '';
-  if (!id) return;
-  chrome.storage.local.set({ [LAST_ACTIVE_CONVERSATION_KEY]: id }).catch(() => {});
+  persistLastActiveConversationValue(chrome.storage?.local, conversationId);
 }
 
 function showConversation(conversation) {
@@ -728,6 +732,7 @@ function showConversation(conversation) {
   draftModelSelection = null;
   toggleModelDropdown(false);
   state.conversation = conversation;
+  state.contextUsageScope = recentContextUsage()?.source === 'provider' ? 'request' : 'preview';
   if (state.ready) persistLastActiveConversation(conversation?.id || '');
   syncConversationModel();
   renderPreviousChatButton();
@@ -1258,8 +1263,13 @@ function activeContextWindow() {
   return contextWindowFor(activeChatProfile(), state.config);
 }
 
+function recentContextUsage() {
+  return contextUsageTracker.get(state.conversation)
+    || persistedProviderUsage(state.conversation, activeChatProfile() || {}, state.config);
+}
+
 function currentContextUsage({ beforeAssistantId } = {}) {
-  const recent = contextUsageTracker.get(state.conversation);
+  const recent = recentContextUsage();
   if (state.contextUsageScope === 'request' && recent) return recent;
   const webSel = activeWebSelection();
   const effectiveSelection = state.pageSelection?.source === 'conversation' && webSel?.text
@@ -1312,8 +1322,9 @@ function setContextPanel(open) {
 function renderContextUsage(options) {
   const usage = currentContextUsage(options);
   state.contextUsage = usage;
+  const recent = typeof recentContextUsage === 'function' ? recentContextUsage() : contextUsageTracker.get(state.conversation);
   renderContextUsageView({ find: $, usage, hasModel: Boolean(activeChatProfile()),
-    hasRequest: Boolean(contextUsageTracker.get(state.conversation)) });
+    hasRequest: Boolean(recent), hasRealRequest: recent?.source === 'provider' });
   const summary = state.conversation?.contextSummary;
   const summaryRow = $('#context-summary-row');
   if (summaryRow) {
@@ -1412,7 +1423,94 @@ function syncReadingCompanion(assistant = state.conversation?.messages.findLast(
     run, pageRead: pageReadState.current(), terminal });
 }
 
-function renderConversation({ scroll = false } = {}) {
+function cancelPendingWindowLoad() {
+  if (windowLoadTimer !== null) {
+    clearTimeout(windowLoadTimer);
+    windowLoadTimer = null;
+  }
+  windowLoadBusy = '';
+}
+
+function renderMessageWindowBars(snapshot, hasMessages) {
+  if (!messagesWindowTop || !messagesWindowBottom) return;
+  if (!hasMessages) {
+    messagesWindowTop.hidden = true;
+    messagesWindowTop.replaceChildren();
+    messagesWindowBottom.hidden = true;
+    messagesWindowBottom.replaceChildren();
+    return;
+  }
+  messagesWindowTop.hidden = !snapshot.hasOlder;
+  if (!snapshot.hasOlder) {
+    messagesWindowTop.replaceChildren();
+  } else if (windowLoadBusy === 'older') {
+    messagesWindowTop.innerHTML = '<button class="message-window-btn" type="button" disabled><span class="message-window-spinner" aria-hidden="true"></span><span>正在加载更早对话…</span></button>';
+  } else {
+    const batch = Math.min(TURN_LOAD_BATCH, snapshot.olderCount);
+    messagesWindowTop.innerHTML = `<button class="message-window-btn" type="button" data-window-action="load-older">前面还有 ${snapshot.olderCount} 轮对话 · 加载更早 ${batch} 轮</button>`;
+  }
+
+  messagesWindowBottom.hidden = !snapshot.hasNewer;
+  if (!snapshot.hasNewer) {
+    messagesWindowBottom.replaceChildren();
+  } else {
+    const batch = Math.min(TURN_LOAD_BATCH, snapshot.newerCount);
+    const newerLabel = windowLoadBusy === 'newer'
+      ? '<span class="message-window-spinner" aria-hidden="true"></span><span>正在加载后续对话…</span>'
+      : `后面还有 ${snapshot.newerCount} 轮对话 · 加载后续 ${batch} 轮`;
+    messagesWindowBottom.innerHTML = `<button class="message-window-btn" type="button" data-window-action="load-newer"${windowLoadBusy === 'newer' ? ' disabled' : ''}>${newerLabel}</button><button class="message-window-btn is-primary" type="button" data-window-action="jump-latest">回到最新对话</button>`;
+  }
+}
+
+function applyWindowLoad(direction) {
+  cancelPendingWindowLoad();
+  const conversation = state.conversation;
+  if (!conversation?.messages?.length) return false;
+  const result = direction === 'older'
+    ? messageWindow.loadOlder(conversation)
+    : messageWindow.loadNewer(conversation);
+  if (!result.changed) {
+    renderMessageWindowBars(result.snapshot, true);
+    return false;
+  }
+  state.followToPage = false;
+  windowLoadCooldownUntil = Date.now() + 260;
+  renderConversation();
+  return true;
+}
+
+function scheduleWindowLoad(direction, delayMs = 140) {
+  if (windowLoadBusy === direction || !state.conversation?.messages?.length) return;
+  cancelPendingWindowLoad();
+  const ownerId = state.conversation.id;
+  windowLoadBusy = direction;
+  renderMessageWindowBars(messageWindow.current(), true);
+  windowLoadTimer = setTimeout(() => {
+    windowLoadTimer = null;
+    if (state.conversation?.id !== ownerId) {
+      windowLoadBusy = '';
+      return;
+    }
+    applyWindowLoad(direction);
+  }, delayMs);
+}
+
+function ensureMessageVisible(messageId) {
+  if (!messageId || !state.conversation?.messages?.length) return { found: false, jumped: false };
+  const result = messageWindow.focusMessage(state.conversation, messageId);
+  if (!result.found) return { found: false, jumped: false };
+  if (!result.changed) return { found: true, jumped: false };
+  cancelPendingWindowLoad();
+  state.followToPage = false;
+  windowLoadCooldownUntil = Date.now() + 350;
+  renderConversation({ skipRestore: true });
+  conversationView.scrollTop = 0;
+  conversationView.dataset.scrollRestoringUntil = String(Date.now() + 180);
+  conversationView.dataset.scrollRestoringTarget = '0';
+  return { found: true, jumped: true };
+}
+
+function renderConversation({ scroll = false, skipRestore = false } = {}) {
   if (state.rewoundCommand?.conversationId !== state.conversation?.id) state.rewoundCommand = null;
   videoTimestampNavigation?.sync();
   if (typeof articleSelectionMenu !== 'undefined') articleSelectionMenu.hide();
@@ -1432,6 +1530,11 @@ function renderConversation({ scroll = false } = {}) {
   textPreview.sync(conversation?.id);
   const viewPosition = captureViewPosition(conversationView, messagesElement);
   const motion = conversationMotion.begin(conversation);
+  if (motion.scene === 'history') cancelPendingWindowLoad();
+  if (scroll) {
+    cancelPendingWindowLoad();
+    messageWindow.snapToLatest(conversation);
+  }
   const hasMessages = Boolean(conversation?.messages.length);
   const enteringWelcome = !hasMessages && !messagesElement.hidden;
   welcome.hidden = hasMessages;
@@ -1449,10 +1552,11 @@ function renderConversation({ scroll = false } = {}) {
     .find((message) => message.role === 'assistant');
   const latestMessageRole = conversation?.messages.at(-1)?.role || '';
   syncReadingCompanion(latestAssistant);
+  const { snapshot: windowSnapshot, items: visibleItems } = messageWindow.sliceMessages(conversation);
   if (motion.scene === 'history') messagesElement.replaceChildren();
   const existing = new Map([...messagesElement.children].map(article => [article.dataset.messageId, article]));
   let cursor = messagesElement.firstElementChild;
-  for (const [index, message] of (conversation?.messages || []).entries()) {
+  for (const { index, message } of visibleItems) {
     const article = existing.get(message.id) || document.createElement('article');
     if (article !== cursor) messagesElement.insertBefore(article, cursor);
     cursor = article.nextElementSibling;
@@ -1469,6 +1573,7 @@ function renderConversation({ scroll = false } = {}) {
     cursor = discarded.nextElementSibling;
     discarded.remove();
   }
+  renderMessageWindowBars(windowSnapshot, hasMessages);
   replyClock.sync();
   renderContextChip();
   textPreview.refresh(messagesElement);
@@ -1477,7 +1582,7 @@ function renderConversation({ scroll = false } = {}) {
   renderPageSelection();
   renderStorageBadge();
   renderLocalPrompt();
-  if (hasMessages) restoreViewPosition(conversationView, messagesElement, viewPosition, state.followToPage);
+  if (hasMessages && !skipRestore) restoreViewPosition(conversationView, messagesElement, viewPosition, state.followToPage);
   else if (scroll || enteringWelcome) conversationView.scrollTop = 0;
   turnNavigator.sync(conversation);
   getDirectoryInfo().then((info) => {
@@ -1834,6 +1939,13 @@ function updateComposer() {
 
 function scrollToLatest(force = false) {
   if (!force && !state.followToPage) return;
+  if (messageWindow.current().hasNewer) {
+    cancelPendingWindowLoad();
+    messageWindow.snapToLatest(state.conversation);
+    state.followToPage = true;
+    renderConversation({ scroll: true });
+    return;
+  }
 
   conversationView.scrollTo({ top: conversationView.scrollHeight, behavior: 'instant' });
   conversationView.dataset.scrollRestoringUntil = String(Date.now() + 100);
@@ -1845,7 +1957,8 @@ function scrollToLatest(force = false) {
 function updateLatestVisibility() {
   const overflow = conversationView.scrollHeight - conversationView.clientHeight;
   const distance = overflow - conversationView.scrollTop;
-  $('#scroll-latest').hidden = overflow <= 1 || distance < 65 || !state.conversation?.messages.length;
+  const hasNewer = messageWindow.current().hasNewer;
+  $('#scroll-latest').hidden = (!hasNewer && (overflow <= 1 || distance < 65)) || !state.conversation?.messages.length;
 }
 
 // Render the generic welcome immediately. The chrome API fills in the active
@@ -2425,7 +2538,11 @@ const articleQuoteView = createArticleQuoteView({ document, root: messagesElemen
     const blocked = articleQuoteMutationBlocked();
     if (blocked) { toast(blocked); return; }
     const ownerId = state.conversation?.id;
-    const sourceRect = articleQuoteView.anchorRect(quote.id) || articleQuoteView.locate(quote.id);
+    let sourceRect = articleQuoteView.anchorRect(quote.id) || articleQuoteView.locate(quote.id);
+    if (!sourceRect && quote.messageId) {
+      ensureMessageVisible(quote.messageId);
+      sourceRect = articleQuoteView.anchorRect(quote.id) || articleQuoteView.locate(quote.id);
+    }
     const bounds = conversationView.getBoundingClientRect();
     const rect = sourceRect || { left: bounds.left + 16, right: bounds.right - 16,
       top: bounds.top + 16, bottom: bounds.top + 16, width: Math.max(0, bounds.width - 32), height: 0 };
@@ -3372,10 +3489,25 @@ conversationView.addEventListener('scroll', () => {
     && Math.abs(conversationView.scrollTop - restoringTarget) <= 2) return;
   delete conversationView.dataset.scrollRestoringUntil;
   delete conversationView.dataset.scrollRestoringTarget;
-  const atBottom = conversationView.scrollHeight - conversationView.scrollTop - conversationView.clientHeight < 65;
+  const snap = messageWindow.current();
+  const distanceToBottom = conversationView.scrollHeight - conversationView.scrollTop - conversationView.clientHeight;
+  const atBottom = !snap.hasNewer && distanceToBottom < 65;
   state.followToPage = atBottom;
   updateLatestVisibility();
+  if (!windowLoadBusy && Date.now() >= windowLoadCooldownUntil && state.conversation?.messages?.length) {
+    if (snap.hasOlder && conversationView.scrollTop <= 120) scheduleWindowLoad('older');
+    else if (snap.hasNewer && distanceToBottom <= 120) scheduleWindowLoad('newer');
+  }
 });
+
+for (const bar of [messagesWindowTop, messagesWindowBottom]) {
+  bar?.addEventListener('click', (event) => {
+    const action = event.target.closest('[data-window-action]')?.dataset.windowAction;
+    if (action === 'load-older') applyWindowLoad('older');
+    else if (action === 'load-newer') applyWindowLoad('newer');
+    else if (action === 'jump-latest') scrollToLatest(true);
+  });
+}
 
 conversationView.addEventListener('wheel', (event) => {
   delete conversationView.dataset.scrollRestoringUntil;
@@ -3458,7 +3590,12 @@ messagesElement.addEventListener('click', async (event) => {
   }
   if (button.dataset.action === 'locate-message-quote') {
     const targetId = message.selection?.source === 'conversation' ? message.selection.messageId : '';
-    const targetElement = targetId ? messagesElement.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`) : null;
+    let jumped = false;
+    let targetElement = targetId ? messagesElement.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`) : null;
+    if (!targetElement && targetId) {
+      jumped = ensureMessageVisible(targetId).jumped;
+      targetElement = messagesElement.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
+    }
     if (!targetElement) {
       toast('原引用回答已不在当前对话中。');
       return;
@@ -3466,7 +3603,7 @@ messagesElement.addEventListener('click', async (event) => {
     state.followToPage = false;
     updateLatestVisibility();
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-    targetElement.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    targetElement.scrollIntoView({ behavior: jumped || reduced ? 'auto' : 'smooth', block: 'center' });
     targetElement.classList.remove('is-locate-flash');
     void targetElement.offsetWidth;
     targetElement.classList.add('is-locate-flash');
@@ -3696,6 +3833,7 @@ window.addEventListener('pagehide', () => {
   if (typeof messageCopy !== 'undefined') messageCopy.dispose();
   if (typeof conversationExport !== 'undefined') conversationExport.dispose();
   if (typeof visualPreparation !== 'undefined') visualPreparation.cancel();
+  if (typeof cancelPendingWindowLoad === 'function') cancelPendingWindowLoad();
   startupController.abort();
   application.dispose();
   void composition.dispose();
@@ -3720,8 +3858,16 @@ async function initialize() {
   const waitStartup = (pending, label) => awaitWithTimeout(pending, {
     signal: startupController.signal, timeoutMs: Math.max(1, deadline - Date.now()), message: `${label}超时，请重新打开侧栏。`,
   });
+  const clearBootRestoring = (markRestored = false) => {
+    const classes = typeof document !== 'undefined' ? document.documentElement?.classList : null;
+    if (classes?.contains?.('boot-restoring')) {
+      classes.remove('boot-restoring');
+      if (markRestored) classes.add('boot-restored');
+    }
+  };
   try {
     if (!globalThis.chrome?.storage?.session) {
+      clearBootRestoring(false);
       state.ready = true;
       renderWelcomePrompts();
       renderConversation();
@@ -3731,21 +3877,27 @@ async function initialize() {
     state.pageContextPreference = true;
     state.disablePageContext = true;
     if (composerPageToggle) composerPageToggle.checked = false;
-    await waitStartup(initializeConversationSync(), '初始化会话同步');
-    const session = await waitStartup(chrome.storage.session.get(['pageSelection', PAGE_SELECTION_ACTION_KEY]), '读取选区');
-    state.storageInfo = await waitStartup(getDirectoryInfo(), '读取文件夹状态');
-    if (state.storageInfo.granted) await waitStartup(migrateLegacyConversations(), '兼容旧会话');
+    await waitStartup(initializeConversationSync({ pruneImages: false }), '初始化会话同步');
     const revision = configRevision;
-    const config = await waitStartup(getProviderConfig(), '读取模型配置');
-    const conversations = await waitStartup(listSavedConversations(), '读取会话目录');
+    const [session, storageInfo, config, accountSession, temporary] = await Promise.all([
+      waitStartup(chrome.storage.session.get(['pageSelection', PAGE_SELECTION_ACTION_KEY]), '读取选区'),
+      waitStartup(getDirectoryInfo(), '读取文件夹状态'),
+      waitStartup(getProviderConfig(), '读取模型配置'),
+      typeof getAccountSession === 'function'
+        ? waitStartup(getAccountSession(), '读取账号状态')
+        : Promise.resolve(null),
+      waitStartup(loadTemporaryConversation(), '读取临时会话'),
+    ]);
+    state.storageInfo = storageInfo;
+    if (state.storageInfo.granted) await waitStartup(migrateLegacyConversations(), '兼容旧会话');
     if (revision === configRevision) state.config = config;
-    if (typeof getAccountSession === 'function') {
-      const accountSession = await waitStartup(getAccountSession(), '读取账号状态');
-      if (revision === configRevision) state.accountSession = accountSession;
+    if (typeof getAccountSession === 'function' && revision === configRevision) {
+      state.accountSession = accountSession;
     }
     if (typeof renderAccountStatus === 'function') renderAccountStatus();
-    state.conversations = conversations;
-    showConversation(await waitStartup(loadTemporaryConversation(), '读取临时会话'));
+    const themePromise = initTheme(startupController.signal);
+    themePromise.catch(() => {});
+    showConversation(temporary);
     if (state.conversation?.messages?.some((message) => message.status === 'streaming')) {
       state.conversation.messages.forEach((message) => {
         settleInterruptedReply(message, { aborted: true });
@@ -3753,21 +3905,34 @@ async function initialize() {
       await waitStartup(saveCurrent(), '保存恢复后的会话');
     }
     if (!state.conversation) {
-      let preferredId = '';
+      let savedPreference = null;
       if (chrome.storage?.local) {
         try {
-          const saved = await waitStartup(chrome.storage.local.get(LAST_ACTIVE_CONVERSATION_KEY), '读取上次对话记录');
-          preferredId = typeof saved?.[LAST_ACTIVE_CONVERSATION_KEY] === 'string' ? saved[LAST_ACTIVE_CONVERSATION_KEY].trim() : '';
-        } catch {}
+          savedPreference = await awaitWithTimeout(
+            chrome.storage.local.get(LAST_ACTIVE_CONVERSATION_KEY),
+            { signal: startupController.signal, timeoutMs: 2000 },
+          );
+        } catch (error) {
+          if (startupController.signal.aborted) throw error;
+        }
       }
+      const pref = preferredStartupConversationId(savedPreference);
       let restoredConversation = null;
-      if (preferredId) {
-        try {
-          restoredConversation = await waitStartup(loadConversation(preferredId), '恢复上次会话');
-        } catch {}
-      }
-      if (!restoredConversation && conversations.length) {
-        restoredConversation = await waitStartup(loadConversation(conversations[0].id), '恢复会话');
+      if (pref.hasPreference) {
+        if (pref.conversationId) {
+          try {
+            restoredConversation = await waitStartup(loadConversation(pref.conversationId), '恢复上次会话');
+          } catch (error) {
+            if (startupController.signal.aborted) throw error;
+          }
+        }
+      } else {
+        const conversations = await waitStartup(listSavedConversations(), '读取会话目录');
+        state.conversations = conversations;
+        const decision = startupConversationTarget(savedPreference, conversations);
+        if (decision.conversationId) {
+          restoredConversation = await waitStartup(loadConversation(decision.conversationId), '恢复会话');
+        }
       }
       if (restoredConversation) {
         showConversation(restoredConversation);
@@ -3780,7 +3945,8 @@ async function initialize() {
       }
     }
     application.reconcileIllustrations(state.conversation);
-    await initTheme(startupController.signal);
+    await themePromise;
+    clearBootRestoring(true);
     state.ready = true;
     selectionExplainActionReady = true;
     renderWelcomePrompts();
@@ -3795,6 +3961,9 @@ async function initialize() {
       if (normalized.length !== state.conversation.messages.length) { state.conversation.messages = normalized; scheduleSave(); }
     }
     await waitStartup(agentSlot.restore(), '恢复浏览器任务');
+    if (state.storageInfo?.granted && !startupController.signal.aborted && typeof pruneUnusedImages === 'function') {
+      void pruneUnusedImages().catch(() => {});
+    }
     const normalizedCfg = normalizeProviderConfig(state.config);
     const isAccountMode = state.accountSession?.mode === 'account';
     if (state.storageInfo.configured && !state.storageInfo.granted) {
@@ -3831,6 +4000,7 @@ async function initialize() {
     }
   } catch (error) {
     if (startupController.signal.aborted) return;
+    clearBootRestoring(false);
     toast(`初始化失败：${error.message}`, 'error');
     input.placeholder = '本地存储不可用，请检查扩展权限';
   }

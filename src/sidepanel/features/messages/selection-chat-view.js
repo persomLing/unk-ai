@@ -1,6 +1,6 @@
 import { escapeHtml } from '../../core/dom.js';
 import { icon, hydrateIcons } from '../../icons.js';
-import { createReplyClock, messageMarkup, renderMessageContent, setThinkingExpanded } from './message-view.js';
+import { createReplyClock, paintConversationMessage, setThinkingExpanded } from './message-view.js';
 import { createFloatingWindow } from './floating-window.js';
 import { createFloatingChatDock } from './floating-chat-dock.js';
 import { createFloatingChatActivity } from './floating-chat-activity.js';
@@ -140,21 +140,34 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   }
   function paint() {
     if (closed) return;
-    disposeChartsIn(messages);
     const atBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48;
     const previousTop = messages.scrollTop;
     const conversation = runtime.state.conversation;
-    messages.innerHTML = (conversation?.messages || []).map(message => messageMarkup(message, { textOnly: true })).join('');
-    messages.querySelectorAll('.user-message-actions, [data-action="copy"], .message-diagnostic-help').forEach(node => node.remove());
+    const existing = new Map([...messages.children].map(article => [article.dataset.messageId, article]));
+    const disableRetry = runtime.isBusy() || Boolean(replacing);
+    let cursor = messages.firstElementChild;
     for (const message of conversation?.messages || []) {
-      const article = [...messages.querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === message.id);
-      if (message.role === 'assistant') renderMessageContent(article?.querySelector('[data-message-content]'), message.content,
-        message.status === 'streaming', { textOnly: true });
+      const article = existing.get(message.id) || document.createElement('article');
+      if (article !== cursor) messages.insertBefore(article, cursor);
+      cursor = article.nextElementSibling;
+      paintConversationMessage(article, message, { textOnly: true });
+      article.querySelectorAll('.user-message-actions, [data-action="copy"], .message-diagnostic-help, .message-selection-locate').forEach(node => node.remove());
+      article.querySelectorAll('.message-selection.is-locatable').forEach(node => {
+        node.classList.remove('is-locatable');
+        node.removeAttribute('data-action');
+        node.removeAttribute('title');
+        node.disabled = true;
+      });
+      article.querySelectorAll('[data-action="regenerate"], [data-action="retry"]').forEach(button => { button.disabled = disableRetry; });
+    }
+    while (cursor) {
+      const discarded = cursor;
+      cursor = discarded.nextElementSibling;
+      disposeChartsIn(discarded);
+      discarded.remove();
     }
     replyClock.sync();
-    hydrateIcons(messages);
-    textPreview?.refresh(messages);
-    messages.querySelectorAll('[data-action="regenerate"], [data-action="retry"]').forEach(button => { button.disabled = runtime.isBusy() || Boolean(replacing); });
+    if (element.dataset.dragging !== 'true') textPreview?.refresh(messages);
     messages.scrollTop = atBottom ? messages.scrollHeight : previousTop;
     sync();
   }
@@ -173,6 +186,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   function submit(event) {
     event?.preventDefault();
     if (closed || replacing || runtime.isBusy() || !pastedText.getValue().trim()) return;
+    reference.open = false;
     runtime.state.draft = pastedText.getValue();
     feedback.hidden = true;
     void runtime.send(pastedText.getValue()).catch(error => notice(error.message));

@@ -57,6 +57,10 @@
           <i data-setup-symbol aria-hidden="true"></i><span data-setup-label></span><button type="button">去设置</button>
         </div>
         <div id="account-auth-banner" class="setup-required account-auth-banner" hidden><i data-icon="user" aria-hidden="true"></i><span data-account-banner-text>账号登录已失效，请重新登录。</span><button type="button" id="account-relogin-btn">重新登录</button></div>
+        <section id="startup-restore" class="startup-restore" aria-live="polite" aria-label="正在加载上次对话">
+          <span class="startup-restore-spinner" aria-hidden="true"></span>
+          <span class="startup-restore-label">Loading...</span>
+        </section>
         <section id="welcome" class="welcome" aria-labelledby="welcome-title">
           <header class="atlas-cover welcome-cover">
             <div class="welcome-cover-copy">
@@ -117,7 +121,9 @@
         </section>
 
         <section id="fund-welcome" class="fund-welcome" aria-label="基金研究工作台" hidden></section>
+        <div id="messages-window-top" class="message-window-bar" data-window-edge="top" hidden></div>
         <div id="messages" class="messages" aria-live="polite" aria-label="对话消息" data-next-exploration="off" hidden></div>
+        <div id="messages-window-bottom" class="message-window-bar" data-window-edge="bottom" hidden></div>
       </main>
       <div id="scroll-latest" class="scroll-latest" hidden>
         <button class="scroll-latest-button" type="button" aria-label="滚动到最新消息" aria-controls="conversation-view">

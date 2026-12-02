@@ -1166,6 +1166,88 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   align-items: stretch;
 }
 
+.message-window-bar {
+  width: 100%;
+  max-width: var(--workspace-measure, 704px);
+  margin-inline: auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.message-window-bar[hidden] {
+  display: none;
+}
+
+.message-window-bar[data-window-edge="top"] {
+  padding: 10px 0 2px;
+}
+
+.message-window-bar[data-window-edge="bottom"] {
+  padding: 0 0 18px;
+}
+
+.message-window-btn,
+.message-window-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.message-window-btn {
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.message-window-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--teal) 45%, var(--line));
+  background: var(--teal-soft);
+  color: var(--ink);
+}
+
+.message-window-btn.is-primary {
+  border-color: color-mix(in srgb, var(--teal) 36%, var(--line));
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-weight: 500;
+}
+
+.message-window-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.message-window-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--teal) 28%, transparent);
+  border-top-color: var(--teal);
+  animation: message-window-spin 700ms linear infinite;
+}
+
+@keyframes message-window-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-window-spinner {
+    animation: none;
+  }
+}
+
 .message {
   flex: 0 0 auto;
   min-width: 0;
@@ -4270,9 +4352,9 @@ img[data-image-preview]:focus-visible {
 }
 
 .attachment-item.image {
-  max-width: 170px;
-  height: 36px;
+  max-width: 220px;
   min-height: 36px;
+  padding: 4px 6px 4px 5px;
   align-items: center;
 }
 
@@ -4303,12 +4385,17 @@ img[data-image-preview]:focus-visible {
 
 .attachment-copy {
   min-width: 0;
-  display: block;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
 }
 
 .attachment-copy strong, .attachment-copy small {
   display: block;
-  max-width: 145px;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4322,14 +4409,12 @@ img[data-image-preview]:focus-visible {
 }
 
 .attachment-copy small {
-  margin-top: 1px;
   color: var(--muted);
   font-size: 10px;
   line-height: 1.2;
 }
 
 .attachment-copy .attachment-origin {
-  margin-top: 1px;
   color: var(--teal);
   font-size: 9px;
 }
@@ -5944,4 +6029,65 @@ img[data-image-preview]:focus-visible {
   color: var(--muted);
   font-size: 0.85em;
   font-weight: 600;
+}
+
+.startup-restore {
+  display: none;
+}
+
+html.boot-restoring .startup-restore {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 180px;
+}
+
+html.boot-restoring #welcome {
+  display: none;
+}
+
+html.boot-restoring .model-switcher {
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.startup-restore-spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid color-mix(in srgb, var(--teal) 22%, var(--line));
+  border-top-color: var(--teal);
+  border-radius: 50%;
+  animation: startup-spin 720ms linear infinite;
+}
+
+.startup-restore-label {
+  color: var(--muted);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+}
+
+html.boot-restored .messages:not([hidden]),
+html.boot-restored .welcome:not([hidden]) {
+  animation: startup-reveal 160ms ease-out both;
+}
+
+@keyframes startup-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes startup-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-restore-spinner,
+  html.boot-restored .messages:not([hidden]),
+  html.boot-restored .welcome:not([hidden]) {
+    animation: none;
+  }
 }

@@ -242,6 +242,12 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (kind === 'group') { state.view = 'groups'; if (!id) clearQuery(); }
     render(); const input = list.querySelector('[data-name-input]'); input?.focus(); input?.select();
   }
+  function cancelName() {
+    if (!state.form || state.working) return false;
+    state.form = null;
+    render();
+    return true;
+  }
   async function saveName() {
     if (!state.form || blocked()) return;
     const form = state.form, value = form.value.trim();
@@ -332,7 +338,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (!button || button.disabled || !drawer.contains(button)) return;
     if (button.hasAttribute('data-dismiss-feedback')) { dismissFeedback(); return; }
     if (button.hasAttribute('data-save-name')) { void saveName(); return; }
-    if (button.hasAttribute('data-cancel-name')) { if (!state.working) { state.form = null; render(); } return; }
+    if (button.hasAttribute('data-cancel-name')) { cancelName(); return; }
     if (button.id === 'close-history' || button.id === 'open-settings') return;
     if (button.hasAttribute('data-retry-history')) { void run(onRefresh, { allowUninitialized: true }); return; }
     if (blocked() || state.form) return;
@@ -393,7 +399,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (event.key === 'Escape' && (state.menu || state.form || state.multi || state.working)) {
       event.preventDefault(); event.stopPropagation();
       if (state.working) return;
-      if (state.menu) closeMenu(true); else if (state.form) { state.form = null; render(); } else exitSelection(); return;
+      if (state.menu) closeMenu(true); else if (state.form) { cancelName(); } else exitSelection(); return;
     }
     if (event.key === 'Enter' && event.target.matches('[data-name-input]')) { event.preventDefault(); void saveName(); return; }
     if (state.menu && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
@@ -413,7 +419,10 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   }, { signal });
   dialog.addEventListener('cancel', event => { if (state.working) event.preventDefault(); else pendingDelete = null; }, { signal });
   dialog.addEventListener('keydown', event => { if (event.key === 'Escape') event.stopPropagation(); }, { signal });
-  doc.addEventListener('pointerdown', event => { if (state.menu && !event.target.closest('.ho-menu,[data-menu-kind],#history-manage,#history-view')) closeMenu(); }, { signal, capture: true });
+  doc.addEventListener('pointerdown', event => {
+    if (state.menu && !event.target?.closest?.('.ho-menu,[data-menu-kind],#history-manage,#history-view')) closeMenu();
+    if (state.form && !state.working && !event.target?.closest?.('.ho-inline')) cancelName();
+  }, { signal, capture: true });
   list.addEventListener('scroll', () => { if (state.menu) closeMenu(); }, { signal });
 
   function groupDrop(point, target) {
@@ -503,7 +512,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     update({ entries, activeId, query, snapshot }) { if (disposed) return; state.entries = entries; state.activeId = activeId; state.query = query || ''; if (snapshot) { state.loadError = ''; applyOrganization(snapshot, true); } else render(); },
     setLoadError(error) { if (!disposed) { state.loadError = error.message || '读取历史失败，请重试。'; render(); } },
     setBusy(value) { if (!disposed && state.busy !== Boolean(value)) { state.busy = Boolean(value); if (value) pressDrag.cancel(); render(); } },
-    setOpen(open) { if (!open) { pressDrag.cancel(); closeMenu(); feedbackState.dismiss(); feedbackState.pause('hover', false); feedbackState.pause('focus', false); } },
+    setOpen(open) { if (!open) { pressDrag.cancel(); closeMenu(); cancelName(); feedbackState.dismiss(); feedbackState.pause('hover', false); feedbackState.pause('focus', false); } },
     restoreUndo(deletion) { if (!disposed && deletion?.token && !feedbackState.snapshot().undoToken) feedbackState.rememberUndo(deletion.token); },
     dispose() { if (disposed) return; disposed = true; controller.abort(); feedbackState.dispose(); pressDrag.dispose(); clearDrag(); unsubscribe(); overlay?.remove(); dialog.remove(); },
   });

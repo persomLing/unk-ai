@@ -37,6 +37,14 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   let launcherTop = null;
   let launcherPointer = null;
   let draggedPointerId = null;
+  let launcherMoveFrame = null;
+  let pendingLauncherTop = null;
+  const scheduleLauncherFrame = typeof view?.requestAnimationFrame === 'function'
+    ? callback => view.requestAnimationFrame(callback)
+    : null;
+  const cancelLauncherFrame = typeof view?.cancelAnimationFrame === 'function'
+    ? id => view.cancelAnimationFrame(id)
+    : () => {};
   const listeners = new AbortController();
   const { signal } = listeners;
   const animations = new Set();
@@ -213,9 +221,23 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
     return collapse();
   }
 
+  function flushLauncherDrag({ apply = true } = {}) {
+    if (launcherMoveFrame !== null) {
+      cancelLauncherFrame(launcherMoveFrame);
+      launcherMoveFrame = null;
+    }
+    if (pendingLauncherTop === null) return;
+    const targetTop = pendingLauncherTop;
+    pendingLauncherTop = null;
+    if (apply && !disposed && state === 'docked') {
+      launcherTop = positionLauncher(savedRect, targetTop).top;
+    }
+  }
+
   function endLauncherDrag(event) {
     if (!launcherPointer || event?.pointerId !== undefined && event.pointerId !== launcherPointer.pointerId) return;
     const { pointerId, dragging } = launcherPointer;
+    flushLauncherDrag({ apply: !disposed && dragging && event?.type !== 'pointercancel' });
     launcherPointer = null;
     if (!dragging) return;
     delete launcher.dataset.dragging;
@@ -244,7 +266,17 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
       launcher.dataset.dragging = 'true';
       try { launcher.setPointerCapture(event.pointerId); } catch {}
     }
-    launcherTop = positionLauncher(savedRect, current.startTop + deltaY).top;
+    pendingLauncherTop = current.startTop + deltaY;
+    if (scheduleLauncherFrame) {
+      if (launcherMoveFrame === null) {
+        launcherMoveFrame = scheduleLauncherFrame(() => {
+          launcherMoveFrame = null;
+          if (!disposed && launcherPointer === current) flushLauncherDrag({ apply: true });
+        });
+      }
+    } else {
+      flushLauncherDrag({ apply: true });
+    }
     if (event.cancelable) event.preventDefault();
   }
 
@@ -287,6 +319,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
     dispose() {
       if (disposed) return;
       cancelTransition();
+      flushLauncherDrag({ apply: false });
       endLauncherDrag();
       disposed = true;
       listeners.abort();

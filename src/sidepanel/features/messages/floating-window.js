@@ -15,6 +15,12 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
 
   const numeric = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high));
+  const scheduleFrame = typeof window.requestAnimationFrame === 'function'
+    ? callback => window.requestAnimationFrame(callback)
+    : null;
+  const cancelFrame = typeof window.cancelAnimationFrame === 'function'
+    ? id => window.cancelAnimationFrame(id)
+    : () => {};
   function viewport() {
     const viewWidth = Math.max(1, numeric(window.innerWidth, document.documentElement?.clientWidth || 1));
     const viewHeight = Math.max(1, numeric(window.innerHeight, document.documentElement?.clientHeight || 1));
@@ -24,6 +30,14 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
       availableWidth: viewWidth - 2 * insetX, availableHeight: viewHeight - 2 * insetY };
   }
   function currentRect() {
+    if (interaction?.mode === 'drag' && interaction.useTransform) {
+      return {
+        left: interaction.rect.left + interaction.offsetX,
+        top: interaction.rect.top + interaction.offsetY,
+        width: interaction.rect.width,
+        height: interaction.rect.height,
+      };
+    }
     const rect = element.getBoundingClientRect();
     return {
       left: numeric(rect.left, numeric(element.style.left?.replace('px', ''), 0)),
@@ -32,8 +46,7 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
       height: rect.height > 0 ? rect.height : numeric(element.style.height?.replace('px', ''), height),
     };
   }
-  function fit(rect) {
-    const view = viewport();
+  function fit(rect, view = viewport()) {
     const fittedWidth = clamp(rect.width, Math.min(minWidth, view.availableWidth), view.availableWidth);
     const fittedHeight = clamp(rect.height, Math.min(minHeight, view.availableHeight), view.availableHeight);
     return {
@@ -51,8 +64,35 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
     element.style.width = `${rect.width}px`;
     element.style.height = `${rect.height}px`;
   }
-  function resize(rect, deltaX, deltaY) {
-    const view = viewport();
+  function applyDragDelta(current, deltaX, deltaY) {
+    const next = fit({ ...current.rect, left: current.rect.left + deltaX, top: current.rect.top + deltaY }, current.view);
+    if (current.useTransform) {
+      current.offsetX = next.left - current.rect.left;
+      current.offsetY = next.top - current.rect.top;
+      element.style.transform = `translate3d(${current.offsetX}px, ${current.offsetY}px, 0)`;
+    } else {
+      write(next);
+    }
+  }
+  function applyResizeDelta(current, deltaX, deltaY) {
+    const { rect, view } = current;
+    const maxWidth = Math.max(1, view.viewWidth - view.insetX - rect.left);
+    const maxHeight = Math.max(1, view.viewHeight - view.insetY - rect.top);
+    element.style.width = `${clamp(rect.width + deltaX, Math.min(minWidth, maxWidth), maxWidth)}px`;
+    element.style.height = `${clamp(rect.height + deltaY, Math.min(minHeight, maxHeight), maxHeight)}px`;
+  }
+  function flushPending(current) {
+    if (current.frameId !== null) {
+      cancelFrame(current.frameId);
+      current.frameId = null;
+    }
+    if (!current.pendingDelta) return;
+    const { deltaX, deltaY } = current.pendingDelta;
+    current.pendingDelta = null;
+    if (current.mode === 'drag') applyDragDelta(current, deltaX, deltaY);
+    else applyResizeDelta(current, deltaX, deltaY);
+  }
+  function resize(rect, deltaX, deltaY, view = viewport()) {
     const maxWidth = Math.max(1, view.viewWidth - view.insetX - rect.left);
     const maxHeight = Math.max(1, view.viewHeight - view.insetY - rect.top);
     write({ ...rect,
@@ -62,7 +102,22 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
   function finish(event, completed = false) {
     if (!interaction || (event?.pointerId !== undefined && event.pointerId !== interaction.pointerId)) return;
     const current = interaction;
+    if (!disposed && current.pendingDelta) {
+      flushPending(current);
+    } else if (current.frameId !== null) {
+      cancelFrame(current.frameId);
+      current.frameId = null;
+    }
     interaction = null;
+    if (current.useTransform) {
+      if (!disposed) {
+        element.style.left = `${current.rect.left + current.offsetX}px`;
+        element.style.top = `${current.rect.top + current.offsetY}px`;
+      }
+      element.style.transform = '';
+      element.style.willChange = '';
+      if (element.dataset) delete element.dataset.dragging;
+    }
     try { current.handle.releasePointerCapture?.(current.pointerId); } catch {}
     if (!disposed && completed && current.mode === 'drag') {
       onDragEnd?.({ rect: currentRect(), deltaX: current.lastX - current.clientX,
@@ -73,10 +128,17 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
     if (disposed || interaction || event.isPrimary === false || (event.button !== undefined && event.button !== 0)) return;
     if (mode === 'drag' && event.target?.closest?.(INTERACTIVE)) return;
     if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
-    const rect = fit(currentRect());
+    const view = viewport();
+    const rect = fit(currentRect(), view);
     write(rect);
+    const useTransform = mode === 'drag' && Boolean(scheduleFrame);
     interaction = { mode, handle, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY,
-      lastX: event.clientX, lastY: event.clientY, rect };
+      lastX: event.clientX, lastY: event.clientY, rect, view, useTransform,
+      offsetX: 0, offsetY: 0, pendingDelta: null, frameId: null };
+    if (useTransform) {
+      element.style.willChange = 'transform';
+      if (element.dataset) element.dataset.dragging = 'true';
+    }
     try { handle.setPointerCapture?.(event.pointerId); } catch {}
     event.preventDefault();
   }
@@ -87,9 +149,19 @@ export function createFloatingWindow({ element, dragHandle, resizeHandle,
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return;
     interaction.lastX = event.clientX;
     interaction.lastY = event.clientY;
-    const rect = interaction.rect;
-    if (interaction.mode === 'drag') write(fit({ ...rect, left: rect.left + deltaX, top: rect.top + deltaY }));
-    else resize(rect, deltaX, deltaY);
+    interaction.pendingDelta = { deltaX, deltaY };
+    if (scheduleFrame) {
+      if (interaction.frameId === null) {
+        const active = interaction;
+        active.frameId = scheduleFrame(() => {
+          active.frameId = null;
+          if (disposed || interaction !== active) return;
+          flushPending(active);
+        });
+      }
+    } else {
+      flushPending(interaction);
+    }
     event.preventDefault();
   }
   function keyResize(event) {

@@ -1,5 +1,48 @@
 import { awaitWithAbort } from '../../../utils/abortable.js';
 
+export const LAST_ACTIVE_CONVERSATION_KEY = 'lastActiveConversationId';
+
+export function persistLastActiveConversationValue(storageLocal, conversationId) {
+  if (!storageLocal?.set) return;
+  const id = typeof conversationId === 'string' ? conversationId.trim() : '';
+  try {
+    globalThis.localStorage?.setItem(LAST_ACTIVE_CONVERSATION_KEY, id);
+  } catch {
+    // Synchronous boot hint is best-effort only; extension storage remains authoritative.
+  }
+  Promise.resolve(storageLocal.set({ [LAST_ACTIVE_CONVERSATION_KEY]: id })).catch(() => {});
+}
+
+export function preferredStartupConversationId(savedPreference) {
+  const hasPreference = Boolean(
+    savedPreference && typeof savedPreference === 'object' && Object.hasOwn(savedPreference, LAST_ACTIVE_CONVERSATION_KEY),
+  );
+  if (!hasPreference) return { hasPreference: false, conversationId: '' };
+  const conversationId = typeof savedPreference[LAST_ACTIVE_CONVERSATION_KEY] === 'string'
+    ? savedPreference[LAST_ACTIVE_CONVERSATION_KEY].trim()
+    : '';
+  return { hasPreference: true, conversationId };
+}
+
+export function startupConversationTarget(savedPreference, conversations = []) {
+  if (!Array.isArray(conversations) || !conversations.length) {
+    return { source: 'none', conversationId: '' };
+  }
+  const hasPreference = Boolean(
+    savedPreference && typeof savedPreference === 'object' && Object.hasOwn(savedPreference, LAST_ACTIVE_CONVERSATION_KEY),
+  );
+  if (!hasPreference) {
+    return { source: 'latest', conversationId: String(conversations[0]?.id || '').trim() };
+  }
+  const preferredId = typeof savedPreference[LAST_ACTIVE_CONVERSATION_KEY] === 'string'
+    ? savedPreference[LAST_ACTIVE_CONVERSATION_KEY].trim()
+    : '';
+  if (!preferredId) {
+    return { source: 'new', conversationId: '' };
+  }
+  return { source: 'preferred', conversationId: preferredId };
+}
+
 /** Own a history navigation until its real storage work has settled. */
 export function createHistoryNavigation({ getCurrent, onBusy = () => {}, onLateError = () => {},
   timeoutMs = 15000, setTimer = setTimeout, clearTimer = clearTimeout }) {

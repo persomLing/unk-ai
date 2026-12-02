@@ -133,6 +133,7 @@ export function createTurnNavigator({
   getConversation,
   openSource = () => {},
   onNavigate = () => {},
+  ensureTurnVisible = null,
   requestFrame = callback => requestAnimationFrame(callback),
   cancelFrame = frame => cancelAnimationFrame(frame),
   setTimer = (callback, delay) => setTimeout(callback, delay),
@@ -294,14 +295,16 @@ export function createTurnNavigator({
   function activeTurnUserId() {
     if (!turns.length || !view?.getBoundingClientRect) return turns[turns.length - 1]?.userId || null;
     const viewTop = view.getBoundingClientRect().top + 56;
-    let activeId = turns[0]?.userId || null;
+    let activeId = null;
+    let firstMountedId = null;
     for (const turn of turns) {
       const article = messages.querySelector(`[data-message-id="${CSS.escape(turn.userId)}"]`);
       if (!article) continue;
+      if (!firstMountedId) firstMountedId = turn.userId;
       if (article.getBoundingClientRect().top <= viewTop) activeId = turn.userId;
       else break;
     }
-    return activeId;
+    return activeId || firstMountedId || turns[0]?.userId || null;
   }
 
   function closeDirectory() {
@@ -417,9 +420,16 @@ export function createTurnNavigator({
   }
 
   function navigateToTurn(turn) {
-    const article = turn && messages.querySelector(`[data-message-id="${CSS.escape(turn.userId)}"]`);
+    if (!turn) return;
+    let jumped = false;
+    let article = messages.querySelector(`[data-message-id="${CSS.escape(turn.userId)}"]`);
+    if (!article && typeof ensureTurnVisible === 'function') {
+      jumped = Boolean(ensureTurnVisible(turn));
+      article = messages.querySelector(`[data-message-id="${CSS.escape(turn.userId)}"]`);
+    }
     if (!article) return;
-    const behavior = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    const reduced = Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const behavior = jumped || reduced ? 'auto' : 'smooth';
     const delta = article.getBoundingClientRect().top - view.getBoundingClientRect().top - 12;
     onNavigate(turn);
     view.scrollBy({ top: delta, behavior });

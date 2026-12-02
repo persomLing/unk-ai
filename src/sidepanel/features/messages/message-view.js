@@ -111,7 +111,7 @@ export function renderMessageContent(container, content, streaming = false, { te
   if (fundMode) enhanceFundMarkdown(fragment, { streaming, useECharts: true, exportMode, renderStaticChartSvg });
   decorateMermaidBlocks(fragment, { streaming, exportMode });
   enhanceReadingBlocks(fragment, { streaming, exportMode });
-  if (citationContext || exportMode) {
+  if (citationContext || exportMode || String(content || '').includes('[[')) {
     decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
   }
   if (container.hasAttribute('data-message-content')) {
@@ -410,6 +410,7 @@ export function paintConversationMessage(article, message, options = {}) {
       const next = nodeFromMarkup(article.ownerDocument, markup);
       article.className = next.className;
       article.replaceChildren(...next.childNodes);
+      hydrateIcons(article);
     }
     articlePaints.set(article, { markup });
     return;
@@ -445,6 +446,7 @@ export function paintConversationMessage(article, message, options = {}) {
   if (galleryChanged) replaceMessageIllustrations(content, gallery ? nodeFromMarkup(article.ownerDocument, gallery) : null);
   if (galleryChanged || previous?.content !== message.content || previous?.status !== status || previous?.citationKey !== citationKey) {
     renderMessageContent(content, message.content, status === 'streaming', {
+      textOnly: Boolean(options.textOnly),
       fundMode: Boolean(message.fundMode),
       citationContext,
     });

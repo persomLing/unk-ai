@@ -49,4 +49,10 @@
     for (const key of ['companionDoze', 'companionScroll', 'companionAccents']) document.documentElement.dataset[key] = 'on';
     document.documentElement.dataset.grain = 'off';
   }
+  try {
+    const lastConversationId = (localStorage.getItem('lastActiveConversationId') || '').trim();
+    if (lastConversationId && !lastConversationId.startsWith('{')) {
+      document.documentElement.classList?.add('boot-restoring');
+    }
+  } catch {}
 })();
