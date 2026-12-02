@@ -8,7 +8,7 @@ import {
   streamChatCompletion,
   streamChatToolCompletion,
 } from '../utils/llm-client.js';
-import { requestTokenUsage } from '../utils/token-usage.js';
+import { requestTokenUsage, reconcileActualTokenUsage } from '../utils/token-usage.js';
 import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.js';
 
 export const MODEL_PURPOSES = Object.freeze([
@@ -83,10 +83,16 @@ function canonical(value) {
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
 }
 
+function isContextLengthError(error) {
+  const message = String(error?.message || error || '');
+  return /context_length_exceeded|maximum context length|context window|prompt is too long|too many tokens|exceeds?\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:context|token|input)|input.*too long|tokens?\s+limit\s+exceeded|上下文.*(?:超|过长|上限)|超出.*上下文/i.test(message);
+}
+
 function safeFailure(error, key, purpose) {
   const name = error?.name === 'AbortError' ? 'AbortError' : error?.name === 'TimeoutError' ? 'TimeoutError' : 'Error';
   const code = name === 'AbortError' ? 'ERR_MODEL_CANCELLED'
-    : name === 'TimeoutError' ? 'ERR_MODEL_TIMEOUT' : 'ERR_MODEL_REQUEST_FAILED';
+    : name === 'TimeoutError' ? 'ERR_MODEL_TIMEOUT'
+      : isContextLengthError(error) ? 'ERR_MODEL_CONTEXT_LENGTH' : 'ERR_MODEL_REQUEST_FAILED';
   const failure = errorWith(code, redact(error?.message || error, key), name);
   // A read-only capability adapter may fall back only after a confirmed HTTP
   // absence. Preserve the bounded status, never raw endpoints or error objects.
@@ -108,11 +114,11 @@ function cancellation(reason) {
 
 /** Keep existing SSE and Agent compatibility fallbacks at the transport layer. */
 export function createModelTransport({ fetchImpl } = {}) {
-  return ({ purpose, profile, request, signal, onDelta, onReasoning, onDiagnostic }) => {
+  return ({ purpose, profile, request, signal, onDelta, onReasoning, onUsage, onDiagnostic }) => {
     const input = { ...profile, ...request, signal, onDiagnostic, ...(fetchImpl ? { fetchImpl } : {}) };
     if (purpose === 'answer') {
       const complete = Array.isArray(request.tools) ? streamChatToolCompletion : streamChatCompletion;
-      return complete({ ...input, onDelta, onReasoning });
+      return complete({ ...input, includeUsage: true, onDelta, onReasoning, ...(onUsage ? { onUsage } : {}) });
     }
     if (purpose === 'agent-decision') return requestAgentDecision(input);
     if (purpose === 'image-generation') return requestImageGeneration({ ...input, model: profile.imageProfile?.model });
@@ -154,6 +160,7 @@ export function createModelGateway({
     const cancelFromParent = () => controller.abort(parentSignal.reason || errorWith('ERR_MODEL_CANCELLED', '模型运行已取消。', 'AbortError'));
     parentSignal?.addEventListener('abort', cancelFromParent, { once: true });
     if (parentSignal?.aborted) cancelFromParent();
+    let latestAnswerUsage = null;
 
     function emit(type, entry, extra = {}) {
       // Fixed metadata only: never expose provider config, request/response
@@ -266,6 +273,7 @@ export function createModelGateway({
       const deadline = Math.min(startedAt + timeoutMs, runDeadline ?? Infinity, options.deadlineAt ?? Infinity);
       const requestController = new AbortController();
       const entry = { id: requestId, purpose, fingerprint, startedAt, settled: false, timer: null, promise: null,
+        inputUsage: null, providerUsage: null,
         diagnostics: purpose === 'video-summary' && options.retried === true ? { retried: true } : {}, firstSignals: new Set() };
       let resolveResult;
       let rejectResult;
@@ -285,7 +293,16 @@ export function createModelGateway({
             ...(safe.name === 'AbortError' ? { reason: 'aborted' } : safe.name === 'TimeoutError' ? { reason: 'timeout' } : {}) });
           rejectResult(safe);
         } else {
-          emit('model.request.completed', entry);
+          let completedExtra = {};
+          if (purpose === 'answer' && entry.inputUsage && Number.isInteger(entry.providerUsage?.inputTokens)) {
+            const actualUsage = freeze(reconcileActualTokenUsage(entry.inputUsage, entry.providerUsage));
+            latestAnswerUsage = actualUsage;
+            if (Number.isInteger(entry.providerUsage.inputTokens)) entry.diagnostics.inputTokens = entry.providerUsage.inputTokens;
+            if (Number.isInteger(entry.providerUsage.outputTokens)) entry.diagnostics.outputTokens = entry.providerUsage.outputTokens;
+            if (Number.isInteger(entry.providerUsage.totalTokens)) entry.diagnostics.totalTokens = entry.providerUsage.totalTokens;
+            completedExtra = { inputUsage: actualUsage, providerUsage: freeze({ ...entry.providerUsage }) };
+          }
+          emit('model.request.completed', entry, completedExtra);
           resolveResult(value);
         }
       }
@@ -324,6 +341,7 @@ export function createModelGateway({
       // tools and trimming. Auxiliary requests cannot replace answer usage.
       const inputUsage = purpose === 'answer' ? freeze(requestTokenUsage({ messages: input.messages,
         tools: input.tools, contextWindow: config.contextLength, maxTokens: input.maxTokens })) : null;
+      entry.inputUsage = inputUsage;
       emit('model.request.started', entry, inputUsage ? { inputUsage } : {});
       Promise.resolve().then(() => {
         if (!live()) return undefined;
@@ -332,6 +350,7 @@ export function createModelGateway({
           ...(purpose === 'answer' ? {
             onDelta: (...args) => { if (live()) { firstOutput('content', args); onDelta?.(...args); } },
             onReasoning: (...args) => { if (live()) { firstOutput('reasoning', args); onReasoning?.(...args); } },
+            onUsage: usage => { if (live() && usage && typeof usage === 'object') entry.providerUsage = { ...usage }; },
           } : {}),
         });
       }).then(value => { if (live()) settle(null, value); }, error => { if (live()) settle(error); });
@@ -343,7 +362,9 @@ export function createModelGateway({
       controller.abort(reason instanceof Error ? reason : errorWith('ERR_MODEL_CANCELLED', reason || '模型运行已取消。', 'AbortError'));
     }
 
-    return Object.freeze({ runId, modelInfo, signal: controller.signal, request, cancel, dispose: cancel });
+    return Object.freeze({ runId, modelInfo, signal: controller.signal, request,
+      latestUsage: () => (latestAnswerUsage ? structuredClone(latestAnswerUsage) : null),
+      cancel, dispose: cancel });
   }
 
   return Object.freeze({ createRun });

@@ -97,3 +97,119 @@ export function tokenShares(breakdown) {
   }
   return Object.fromEntries(shares.map(({ key, rounded }) => [key, rounded]));
 }
+
+function clampCalibrationRatio(value) {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  return Math.min(2.5, Math.max(0.4, Number(value)));
+}
+
+function scaleBreakdownToTotal(breakdown = {}, targetTotal = 0) {
+  const entries = Object.entries(breakdown || {}).map(([key, value]) => [key, nonnegative(value)]);
+  const total = Math.max(0, Math.floor(Number(targetTotal) || 0));
+  if (!total) return Object.fromEntries(entries.map(([key]) => [key, 0]));
+  const sourceTotal = entries.reduce((sum, [, count]) => sum + count, 0);
+  if (!sourceTotal) {
+    return Object.fromEntries(entries.map(([key]) => [key, key === 'messages' ? total : 0]));
+  }
+  const scaled = entries.map(([key, count], index) => {
+    const exact = count / sourceTotal * total;
+    return { key, index, exact, rounded: Math.floor(exact) };
+  });
+  let remaining = total - scaled.reduce((sum, item) => sum + item.rounded, 0);
+  for (const item of [...scaled].sort((a, b) => (b.exact - b.rounded) - (a.exact - a.rounded) || a.index - b.index)) {
+    if (remaining-- > 0) item.rounded++;
+  }
+  return Object.fromEntries(scaled.map(({ key, rounded }) => [key, rounded]));
+}
+
+function usageMetrics(used, total, inputBudget, threshold) {
+  const safeTotal = Math.max(1, nonnegative(total) || DEFAULT_CONTEXT_WINDOW);
+  return {
+    used,
+    exactPercent: Number(((used / safeTotal) * 100).toFixed(2)),
+    percent: Math.min(999, Math.round(used / safeTotal * 100)),
+    budgetPercent: inputBudget > 0 ? Math.min(999, Math.round(used / inputBudget * 100)) : 999,
+    remainingPercent: Math.max(0, Math.round((inputBudget - used) / safeTotal * 100)),
+    overBudget: used > inputBudget,
+    shouldCompress: used >= threshold,
+  };
+}
+
+/** Replace heuristic totals with server-measured input tokens while keeping proportional breakdown. */
+export function reconcileActualTokenUsage(estimatedUsage, providerUsage) {
+  if (!estimatedUsage || !providerUsage || !Number.isInteger(providerUsage.inputTokens) || providerUsage.inputTokens < 0) {
+    return estimatedUsage;
+  }
+  const used = providerUsage.inputTokens;
+  const estimatedUsed = nonnegative(estimatedUsage.used);
+  const ratio = estimatedUsed > 0 && used > 0
+    ? Number(clampCalibrationRatio(used / estimatedUsed).toFixed(2))
+    : 1;
+  const total = Math.max(1, nonnegative(estimatedUsage.total) || DEFAULT_CONTEXT_WINDOW);
+  const inputBudget = nonnegative(estimatedUsage.inputBudget);
+  const threshold = nonnegative(estimatedUsage.threshold);
+  return {
+    ...estimatedUsage,
+    method: 'provider-usage',
+    estimated: false,
+    source: 'provider',
+    estimatedUsed,
+    calibrationRatio: ratio,
+    breakdown: scaleBreakdownToTotal(estimatedUsage.breakdown, used),
+    providerUsage: { ...providerUsage },
+    ...usageMetrics(used, total, inputBudget, threshold),
+  };
+}
+
+/** Scale a local forecast using the latest confirmed server-vs-estimate ratio. */
+export function applyTokenCalibration(usage, calibration) {
+  if (!usage || !calibration || !Number.isFinite(calibration.ratio) || calibration.ratio <= 0) {
+    return usage;
+  }
+  const ratio = clampCalibrationRatio(calibration.ratio);
+  const estimatedUsed = nonnegative(usage.used);
+  const used = estimatedUsed > 0 ? Math.max(1, Math.round(estimatedUsed * ratio)) : 0;
+  const total = Math.max(1, nonnegative(usage.total) || DEFAULT_CONTEXT_WINDOW);
+  const inputBudget = nonnegative(usage.inputBudget);
+  const threshold = nonnegative(usage.threshold);
+  return {
+    ...usage,
+    estimatedUsed,
+    calibrated: true,
+    calibrationRatio: Number(ratio.toFixed(2)),
+    ...(Number.isFinite(calibration.actualInputTokens) ? { lastActualInputTokens: calibration.actualInputTokens } : {}),
+    ...(Number.isFinite(calibration.actualOutputTokens) ? { lastActualOutputTokens: calibration.actualOutputTokens } : {}),
+    breakdown: scaleBreakdownToTotal(usage.breakdown, used),
+    ...usageMetrics(used, total, inputBudget, threshold),
+  };
+}
+
+/** Locate the most recent completed reply with confirmed provider usage for the same model and summary boundary. */
+export function calibrationFromMessage(conversation, { modelId, beforeAssistantId } = {}) {
+  const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+  const boundary = beforeAssistantId ? messages.findIndex(item => item?.id === beforeAssistantId) : -1;
+  const limit = boundary >= 0 ? boundary : messages.length;
+  const currentSummaryId = String(conversation?.contextSummary?.throughMessageId || '');
+  const requestedModel = String(modelId || '').trim();
+  for (let i = limit - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!message || message.role !== 'assistant' || message.status !== 'complete') continue;
+    const usage = message.tokenUsage;
+    if (!usage || usage.source !== 'provider') continue;
+    if (!Number.isInteger(usage.inputTokens) || usage.inputTokens <= 0) continue;
+    if (!Number.isInteger(usage.estimatedInputTokens) || usage.estimatedInputTokens <= 0) continue;
+    const recordedModel = String(usage.modelId || message.modelId || message.model || '').trim();
+    if (requestedModel && recordedModel && requestedModel !== recordedModel) continue;
+    if (String(usage.summaryThroughId || '') !== currentSummaryId) continue;
+    return {
+      ratio: Number(clampCalibrationRatio(usage.inputTokens / usage.estimatedInputTokens).toFixed(2)),
+      actualInputTokens: usage.inputTokens,
+      ...(Number.isInteger(usage.outputTokens) ? { actualOutputTokens: usage.outputTokens } : {}),
+      ...(Number.isInteger(usage.cachedInputTokens) ? { cachedInputTokens: usage.cachedInputTokens } : {}),
+      estimatedInputTokens: usage.estimatedInputTokens,
+      assistantId: message.id,
+      modelId: recordedModel,
+    };
+  }
+  return null;
+}

@@ -122,7 +122,11 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
       },
       fail(error) {
         if (error?.name === 'AbortError') return run.cancel(error);
-        const changed = settle('failed', { errorMessage: error?.message || '执行失败，请重试。' });
+        const errorCode = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{2,79}$/.test(error.code) ? error.code : undefined;
+        const changed = settle('failed', {
+          errorMessage: error?.message || '执行失败，请重试。',
+          ...(errorCode ? { errorCode } : {}),
+        });
         if (changed) controller.abort(error);
         return changed;
       },

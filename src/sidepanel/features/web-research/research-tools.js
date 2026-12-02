@@ -30,8 +30,8 @@ const TOOL_SCHEMAS = freeze([
     description: '搜索公开网页以获得当前或需要核实的事实。返回带来源标识的搜索摘要或正文，不自动读取每个网页。问题需要近期资料或明确要求联网时使用；请构造 2 至 5 个核心关键词的简洁查询（避免整句或多余精确引号），若某次查询返回 0 条结果，可精简/换词或切换中英文名称重试，随后根据资料缺口决定是否读取来源。',
     strict: true, parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: MAX_QUERY_CHARS, description: '具体搜索查询，优先 2 至 5 个核心关键词，保留所需日期或赛事等范围。' } }, required: ['query'], additionalProperties: false } } },
   { type: 'function', function: { name: 'read_webpage',
-    description: '读取本轮搜索返回的一个公开来源。只接受已有 sourceId；已有完整正文时复用，不重复抓取。摘要足以说明的内容无需重复读取。',
-    strict: true, parameters: { type: 'object', properties: { sourceId: { type: 'string', minLength: 1, maxLength: 80, description: '本轮 web_search 返回的 sourceId。' } }, required: ['sourceId'], additionalProperties: false } } },
+    description: '读取本轮搜索返回或用户提问中附带的公开来源。只接受已有 sourceId；已有完整正文时复用，不重复抓取。摘要足以说明的内容无需重复读取。',
+    strict: true, parameters: { type: 'object', properties: { sourceId: { type: 'string', minLength: 1, maxLength: 80, description: '本轮 web_search 返回或系统预置的用户链接 sourceId。' } }, required: ['sourceId'], additionalProperties: false } } },
 ]);
 
 /** The preview and request budget share the exact enabled tool definitions. */
@@ -67,6 +67,52 @@ export function publicResearchUrl(value) {
     url.hash = '';
     return url.href;
   } catch { return ''; }
+}
+
+const USER_URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
+
+function trimTrailingUrlPunctuation(candidate) {
+  let value = String(candidate || '');
+  while (value) {
+    const last = value.at(-1);
+    if (/[.,;:!?\]}]/.test(last)) {
+      value = value.slice(0, -1);
+      continue;
+    }
+    if (last === ')') {
+      const opens = (value.match(/\(/g) || []).length;
+      const closes = (value.match(/\)/g) || []).length;
+      if (closes > opens) {
+        value = value.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return value;
+}
+
+export function extractUserPublicUrls(text, maxCount = 3) {
+  const limit = Math.max(0, Math.min(MAX_SOURCE_COUNT, Number(maxCount) || 0));
+  if (!limit || typeof text !== 'string' || !text.trim()) return [];
+  const urls = [];
+  const seen = new Set();
+  for (const match of text.matchAll(USER_URL_RE)) {
+    const normalized = publicResearchUrl(trimTrailingUrlPunctuation(match[0]));
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    urls.push(normalized);
+    if (urls.length >= limit) break;
+  }
+  return urls;
+}
+
+function sameHostUrl(expectedUrl, returnedUrl) {
+  const expected = publicResearchUrl(expectedUrl);
+  const returned = publicResearchUrl(returnedUrl);
+  if (!expected || !returned) return false;
+  const normalizeHost = (value) => new URL(value).hostname.toLowerCase().replace(/^www\./, '');
+  return normalizeHost(expected) === normalizeHost(returned);
 }
 
 function cleanText(value) {
@@ -121,7 +167,8 @@ function argumentsFor(call, fetchEnabled) {
     throw error('ERR_RESEARCH_TOOL_ARGUMENTS', '工具参数字段无效。');
   }
   const value = args[field].trim();
-  if (!value || value.length > (name === 'web_search' ? MAX_QUERY_CHARS : 80)) {
+  const maxReadArgLength = /^(?:https?:\/\/|user-source-)/i.test(value) ? 2048 : 80;
+  if (!value || value.length > (name === 'web_search' ? MAX_QUERY_CHARS : maxReadArgLength)) {
     throw error('ERR_RESEARCH_TOOL_ARGUMENTS', '工具参数为空或超过长度上限。');
   }
   return { name, value, fingerprint: `${name}\u0000${value}` };
@@ -131,7 +178,7 @@ function argumentsFor(call, fetchEnabled) {
  * commits assistant messages, and never reads a mutable current conversation. */
 export function createResearchToolSession({ connection, signal, deadlineAt,
   now = Date.now, maxCalls = 6, maxSearches = 3, fetchEnabled = true,
-  fallbackSearch = null, fallbackFetch = null } = {}) {
+  fallbackSearch = null, fallbackFetch = null, seedUrls = [] } = {}) {
   if (typeof connection?.request !== 'function') throw new TypeError('检索工具需要固定的模型连接。');
   if (!Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > 12
     || !Number.isInteger(maxSearches) || maxSearches < 1 || maxSearches > maxCalls
@@ -148,7 +195,30 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
   const byUrl = new Map();
   const byId = new Map();
   const delivered = new Map();
-  let disposed = false, count = 0, searchCount = 0, sourceSequence = 0, requestSequence = 0;
+  const seeded = [];
+  let disposed = false, count = 0, searchCount = 0, sourceSequence = 0, userSourceSequence = 0, requestSequence = 0;
+
+  if (fetchEnabled) {
+    const seedCapturedAt = new Date(now()).toISOString();
+    for (const candidate of (Array.isArray(seedUrls) ? seedUrls : [])) {
+      if (seeded.length >= 3 || byUrl.size >= MAX_SOURCE_COUNT) break;
+      const url = publicResearchUrl(candidate);
+      if (!url || byUrl.has(url)) continue;
+      const record = {
+        sourceId: `user-source-${++userSourceSequence}`,
+        url,
+        title: url,
+        text: '',
+        readStatus: 'unread-user-link',
+        capturedAt: seedCapturedAt,
+        truncated: false,
+        userProvided: true,
+      };
+      byUrl.set(url, record);
+      byId.set(record.sourceId, record);
+      seeded.push({ sourceId: record.sourceId, url: record.url });
+    }
+  }
 
   function assertLive() {
     controller.signal.throwIfAborted();
@@ -221,6 +291,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         record = normalizedSource(item, `source-${++sourceSequence}`, capturedAt);
       } else {
         const incoming = normalizedSource(item, record.sourceId, capturedAt);
+        if (record.userProvided && incoming) incoming.userProvided = true;
         if (record.readError && incoming && (incoming.readStatus !== 'body' || incoming.truncated)) incoming.readError = record.readError;
         // Keep a readable body when another query returns only a summary, but
         // accept newly supplied bodies so an existing ID can avoid refetching.
@@ -263,15 +334,41 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       publishSource(result.source);
       return result;
     }
+    const userLinkUnavailable = (reasonNotice, httpStatus = null) => {
+      const unavailable = {
+        ...source,
+        readStatus: 'unavailable',
+        readError: 'fetch-unavailable',
+        capturedAt: new Date(now()).toISOString(),
+      };
+      byUrl.set(source.url, unavailable);
+      byId.set(sourceId, unavailable);
+      return {
+        kind: 'read',
+        untrusted: true,
+        reused: false,
+        ok: false,
+        code: 'ERR_RESEARCH_SOURCE_UNAVAILABLE',
+        ...(httpStatus ? { httpStatus } : {}),
+        notice: `${reasonNotice} 请明确告知用户无法直接抓取该链接正文（可能因反爬拦截、需要登录或依赖浏览器动态渲染），建议用户在浏览器打开该链接并开启「基于当前页」或用「@」引用后再提问；不要编造内容，也不要用其他文章替代这篇链接。`,
+        source: sourceOutput(unavailable),
+      };
+    };
     let fetched;
     try { fetched = await request('web-fetch', { url: source.url }); }
     catch (failure) {
       assertLive();
+      if (['AbortError', 'TimeoutError'].includes(failure?.name) || [401, 429].includes(failure?.status)) throw failure;
+      if (source.userProvided) {
+        return userLinkUnavailable(
+          '本次未能直接抓取到用户提供链接的正文。',
+          Number.isInteger(failure?.status) ? failure.status : null,
+        );
+      }
       // Only a known, model-selected public source's transient upstream error
       // becomes a failed tool result. Required page preparation, search,
       // permission, cancellation and timeout failures retain their boundaries.
-      if (['AbortError', 'TimeoutError'].includes(failure?.name)
-        || ![500, 502, 503, 504].includes(failure?.status)) throw failure;
+      if (![500, 502, 503, 504].includes(failure?.status)) throw failure;
       // A parallel search can acquire newer evidence while this read waits.
       const latest = byId.get(sourceId) || source;
       const unavailable = latest.readStatus === 'body' && !latest.truncated
@@ -282,11 +379,27 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       return result;
     }
     assertLive();
-    if (fetched?.ok === false || (Number(fetched?.pageStatus) >= 400)) throw error('ERR_RESEARCH_TOOL_SOURCE', '来源正文读取失败，不能视为已读取。');
-    const url = fetched?.url === undefined || fetched.url === '' ? source.url : publicResearchUrl(fetched.url);
-    if (url !== source.url) throw error('ERR_RESEARCH_TOOL_SOURCE', '读取返回的来源地址变化，不能改绑原来源。');
+    if (fetched?.ok === false || (Number(fetched?.pageStatus) >= 400)) {
+      if (source.userProvided) {
+        return userLinkUnavailable('该网页返回了错误状态或拒绝访问，未取得正文。', Number(fetched?.pageStatus) || null);
+      }
+      throw error('ERR_RESEARCH_TOOL_SOURCE', '来源正文读取失败，不能视为已读取。');
+    }
+    const returnedUrl = fetched?.url === undefined || fetched.url === '' ? source.url : publicResearchUrl(fetched.url);
+    if (source.userProvided) {
+      if (!sameHostUrl(source.url, returnedUrl)) {
+        return userLinkUnavailable('该链接跳转到了其他域名或不受支持的地址，基于安全限制未跟随读取。');
+      }
+    } else if (returnedUrl !== source.url) {
+      throw error('ERR_RESEARCH_TOOL_SOURCE', '读取返回的来源地址变化，不能改绑原来源。');
+    }
     const text = cleanText(fetched?.content);
-    if (text.length < 80) throw error('ERR_RESEARCH_TOOL_EMPTY', '来源没有返回足够的可读取正文。');
+    if (text.length < 80) {
+      if (source.userProvided) {
+        return userLinkUnavailable('该网页未返回足够的可读取正文（可能是验证拦截页、登录页或依赖浏览器渲染的页面）。');
+      }
+      throw error('ERR_RESEARCH_TOOL_EMPTY', '来源没有返回足够的可读取正文。');
+    }
     const updated = { ...source, title: cleanText(fetched.title).slice(0, 200) || source.title,
       text: text.slice(0, MAX_BODY_CHARS), capturedAt: new Date(now()).toISOString(), readStatus: 'body',
       truncated: fetched.truncated === true || text.length > MAX_BODY_CHARS };
@@ -298,12 +411,36 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     return result;
   }
 
+  function resolveReadSourceId(rawValue) {
+    if (byId.has(rawValue)) return rawValue;
+    const prefixMatch = rawValue.match(/^(user-source-\d+)(?:[:：\s]|$)/i);
+    if (prefixMatch) {
+      const prefixed = byId.get(prefixMatch[1].toLowerCase());
+      if (prefixed?.userProvided) return prefixed.sourceId;
+    }
+    const normalizedUrl = publicResearchUrl(rawValue);
+    const urlHit = normalizedUrl ? byUrl.get(normalizedUrl) : null;
+    if (urlHit?.userProvided) return urlHit.sourceId;
+    if (searchCount === 0) {
+      const shortMatch = rawValue.match(/^source-(\d+)$/i);
+      if (shortMatch) {
+        const seededHit = byId.get(`user-source-${shortMatch[1]}`);
+        if (seededHit?.userProvided) return seededHit.sourceId;
+      }
+    }
+    return '';
+  }
+
   function validate(call) {
     assertLive();
-    const args = argumentsFor(call, fetchEnabled);
+    let args = argumentsFor(call, fetchEnabled);
+    if (args.name === 'read_webpage') {
+      const resolvedId = resolveReadSourceId(args.value);
+      if (!resolvedId) throw error('ERR_RESEARCH_TOOL_SOURCE', '只能读取本轮搜索已返回的来源。');
+      args = { ...args, value: resolvedId, fingerprint: `read_webpage\u0000${resolvedId}` };
+    }
     const previous = calls.get(call.id);
     if (previous && previous.fingerprint !== args.fingerprint) throw error('ERR_RESEARCH_TOOL_ID_REUSED', '重复工具调用标识不能复用为不同参数。');
-    if (args.name === 'read_webpage' && !byId.has(args.value)) throw error('ERR_RESEARCH_TOOL_SOURCE', '只能读取本轮搜索已返回的来源。');
     return args;
   }
 
@@ -338,6 +475,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
 
   return Object.freeze({ tools: freeze(researchToolSchemas(fetchEnabled)),
     validate, execute, sources: () => structuredClone([...delivered.values()]),
+    seededSources: () => seeded.map(item => ({ ...item })),
     dispose() {
       if (disposed) return;
       disposed = true;

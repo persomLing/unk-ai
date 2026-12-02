@@ -1,4 +1,5 @@
 import { contextUsageFor, contextWindowFor, trimTextToTokenBudget } from '../utils/context.js';
+import { applyTokenCalibration, calibrationFromMessage } from '../utils/token-usage.js';
 import { awaitWithAbort } from '../utils/abortable.js';
 import { compressionSource, compressionChunks, compressionTranscript, compressionRequestBody,
   fallbackCompression, mergeContextSummary } from '../sidepanel/features/context/context-slot.js';
@@ -24,13 +25,16 @@ export function createContextService({ state, modelGateway, profileFor, save,
       const profile = structuredClone(suppliedProfile || profileFor());
       if (!profile) return false;
       const contextWindow = suppliedWindow || contextWindowFor(profile, state.config);
-      const usage = contextUsageFor(conversation, beforeAssistantId,
+      const rawUsage = contextUsageFor(conversation, beforeAssistantId,
         requestedPage === undefined ? conversation.pageContext : requestedPage, contextWindow, {
           maxTokens: profile.maxTokens,
           imageGenerationAvailable: Boolean(profile.imageProfile?.model),
           additionalInputTokens: Math.max(0, Number(reserveTokens || 0) - Number(profile.maxTokens || 0)),
         });
-      if (!manual && !usage.shouldCompress) return false;
+      const calibration = calibrationFromMessage(conversation, { modelId: profile.model, beforeAssistantId });
+      const usage = applyTokenCalibration(rawUsage, calibration);
+      const lastRealOverThreshold = Boolean(calibration && calibration.actualInputTokens >= usage.threshold);
+      if (!manual && !usage.shouldCompress && !lastRealOverThreshold) return false;
       const source = compressionSource(conversation, beforeAssistantId, contextWindow, profile.maxTokens);
       if (!source.length) {
         if (manual) emit({ type: 'notice', message: '没有可整理的较早记录；当前单条内容过长时请减少输入。' });

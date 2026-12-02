@@ -1,4 +1,5 @@
 import { contextUsageFor, contextWindowFor } from '../../../utils/context.js';
+import { applyTokenCalibration, calibrationFromMessage, reconcileActualTokenUsage, requestTokenUsage } from '../../../utils/token-usage.js';
 import { messageWithSelection } from '../../../utils/selection.js';
 import { readingPolicyForTurn } from '../../../utils/reading-plan.js';
 import { pageSourceFor, sourceMatchesPage } from '../../../utils/turn-source.js';
@@ -39,13 +40,38 @@ export function estimateDraftContext({ conversation = { messages: [] }, beforeAs
   }
   const research = profile.webSearchEnabled === false ? { tools: [], messages: [] }
     : initialResearchContext({ fetchEnabled: profile.webFetchEnabled !== false, now });
-  const usage = contextUsageFor(conversation || { messages: [] }, beforeAssistantId, requestPage,
+  const rawUsage = contextUsageFor(conversation || { messages: [] }, beforeAssistantId, requestPage,
     contextWindowFor(profile, config), { pendingUser, extraMessages: [...extraMessages, ...research.messages],
       tools: research.tools, maxTokens: profile.maxTokens, imageGenerationAvailable: Boolean(profile.imageProfile?.model) });
   // Do not retain prompt bodies in the meter's state.
-  delete usage.messages;
+  delete rawUsage.messages;
+  const calibration = calibrationFromMessage(conversation, { modelId: profile.model, beforeAssistantId });
+  const usage = applyTokenCalibration(rawUsage, calibration);
   return { ...usage, scope: 'preview', modelName: profile.name || profile.model || '',
     pendingContext: incomplete || (canUsePage && !requestPage) || Boolean(selected?.visuals?.length) };
+}
+
+/** Reconstruct a persisted server-measured usage snapshot from the latest completed reply. */
+export function persistedProviderUsage(conversation, profile = {}, config) {
+  const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!message || message.role !== 'assistant' || message.status !== 'complete') continue;
+    const saved = message.tokenUsage;
+    if (!saved || saved.source !== 'provider' || !Number.isInteger(saved.inputTokens) || saved.inputTokens < 0) continue;
+    const contextWindow = saved.contextWindow || contextWindowFor(profile, config);
+    const maxTokens = profile.maxTokens;
+    const base = requestTokenUsage({ messages: [], contextWindow, maxTokens });
+    const reconciled = reconcileActualTokenUsage({ ...base, used: saved.estimatedInputTokens || saved.inputTokens,
+      breakdown: { system: 0, tools: 0, messages: saved.inputTokens, other: 0 } }, saved);
+    return {
+      ...reconciled,
+      scope: 'request',
+      modelName: message.modelId || message.model || profile.name || profile.model || '',
+      assistantId: message.id,
+    };
+  }
+  return null;
 }
 
 /** Ephemeral numeric snapshots, bound to the exact answer run. Auxiliary model
@@ -55,7 +81,9 @@ export function createContextUsageTracker({ getActiveRun, onChange = () => {}, l
   let disposed = false;
   return Object.freeze({
     observe(event) {
-      if (disposed || event?.type !== 'model.request.started' || event.purpose !== 'answer' || !event.inputUsage) return false;
+      if (disposed || !['model.request.started', 'model.request.completed'].includes(event?.type)
+        || event.purpose !== 'answer' || !event.inputUsage) return false;
+      if (event.type === 'model.request.completed' && event.inputUsage.source !== 'provider') return false;
       const run = getActiveRun();
       if (!run?.ref || run.runId !== event.runId || run.signal?.aborted) return false;
       try { run.assertCurrent(); } catch { return false; }

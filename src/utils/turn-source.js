@@ -23,9 +23,37 @@ export function messageSource(message) {
   return message?.pageSource || message?.sources?.find((source) => source?.url) || null;
 }
 
-export function sourceNote(source, label = '此消息引用的页面') {
+const LEAKED_SOURCE_NOTE_RE = /(?:\r?\n)*\[(?:此消息引用的页面|这条历史回答的来源|本条引用的页面来源|本条回答引用的页面来源|页面来源)[：:]\s*\{"title":[^\r\n]*"url":"https?:\/\/[^\r\n]*\}\]\s*$/;
+
+function escapeXmlAttr(value) {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function sourceNote(source, _label = '此消息引用的页面') {
   if (!source?.url) return '';
-  return `\n\n[${label}：${JSON.stringify({ title: String(source.title || '').slice(0, 300), url: String(source.url).slice(0, 2000), ...(source.capturedAt ? { capturedAt: source.capturedAt } : {}) })}]`;
+  const title = escapeXmlAttr(String(source.title || '').slice(0, 300));
+  const url = escapeXmlAttr(String(source.url).slice(0, 2000));
+  const capturedAt = source.capturedAt ? escapeXmlAttr(String(source.capturedAt).slice(0, 64)) : '';
+  const attrs = [
+    ...(title ? [`title="${title}"`] : []),
+    `url="${url}"`,
+    ...(capturedAt ? [`captured_at="${capturedAt}"`] : []),
+  ];
+  return `\n\n<page_source_meta ${attrs.join(' ')} />`;
+}
+
+export function stripLeakedSourceNote(text) {
+  let result = String(text ?? '');
+  while (LEAKED_SOURCE_NOTE_RE.test(result)) {
+    result = result.replace(LEAKED_SOURCE_NOTE_RE, '');
+  }
+  return result;
 }
 
 /** Match messages by stable IDs after storage cloning, never by object identity. */

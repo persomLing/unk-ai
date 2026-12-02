@@ -514,6 +514,7 @@ export async function runFundResearchAnswer({
   maxRemoteCalls = DEFAULT_MAX_REMOTE_CALLS,
   toolBudgetMs = DEFAULT_TOOL_BUDGET_MS,
   now = Date.now,
+  requestIdPrefix = '',
   onDelta,
   onReasoning,
   onFundMeta,
@@ -598,7 +599,9 @@ export async function runFundResearchAnswer({
       let retryDueToProtocol = false;
       for (let attempt = 0; ; attempt++) {
         run.assertCurrent();
-        const requestId = attempt === 0 ? `fund-answer-${round}` : `fund-answer-${round}-retry-${attempt}`;
+        const requestId = attempt === 0
+          ? `${requestIdPrefix}fund-answer-${round}`
+          : `${requestIdPrefix}fund-answer-${round}-retry-${attempt}`;
         const retryForceFinal = retryDueToProtocol && (exhausted || fundSources.length > 0);
         const attemptTools = retryForceFinal ? [] : tools;
         if (retryForceFinal) {

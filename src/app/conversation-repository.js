@@ -5,7 +5,7 @@ const MUTABLE_FIELDS = new Set([
   'content', 'reasoning', 'reasoningStartedAt', 'reasoningFinishedAt', 'reasoningSeconds',
   'requestPhase', 'requestPhaseDetail', 'phaseStartedAt', 'replyTiming', 'model', 'modelId', 'reasoningEffort',
   'sources', 'pageSource', 'suggestions', 'selectionUsed', 'includeVisual',
-  'errorMessage', 'errorDetail', 'errorCode', 'contextIssues',
+  'errorMessage', 'errorDetail', 'errorCode', 'contextIssues', 'tokenUsage',
   'videoNotesVersion', 'videoNotesOutcome', 'videoNotesContext', 'videoFrameOffer', 'attachments', 'illustration', 'videoIllustration',
   'fundMode', 'fundSkillId', 'fundSources', 'fundCharts',
 ]);

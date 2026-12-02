@@ -287,6 +287,78 @@ function completeToolTurn(state) {
   return { content: state.text, reasoning: state.reasoning, toolCalls, message, finishReason: state.finishReason || 'stop' };
 }
 
+function nonnegativeInt(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+}
+
+/** Normalize OpenAI, DeepSeek, Anthropic and Gemini token usage payloads into one shape. */
+export function normalizeProviderUsage(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const raw = payload.usage && typeof payload.usage === 'object'
+    ? payload.usage
+    : payload.message?.usage && typeof payload.message.usage === 'object'
+      ? payload.message.usage
+      : payload.usageMetadata && typeof payload.usageMetadata === 'object'
+        ? payload.usageMetadata
+        : null;
+  if (!raw) return null;
+
+  let inputTokens = nonnegativeInt(raw.prompt_tokens);
+  let outputTokens = nonnegativeInt(raw.completion_tokens);
+  let totalTokens = nonnegativeInt(raw.total_tokens);
+  let cachedInputTokens = nonnegativeInt(raw.prompt_tokens_details?.cached_tokens ?? raw.prompt_cache_hit_tokens);
+  let reasoningTokens = nonnegativeInt(raw.completion_tokens_details?.reasoning_tokens);
+
+  if (inputTokens === undefined && (raw.input_tokens !== undefined || raw.cache_read_input_tokens !== undefined || raw.cache_creation_input_tokens !== undefined)) {
+    const baseInput = nonnegativeInt(raw.input_tokens) || 0;
+    const cacheRead = nonnegativeInt(raw.cache_read_input_tokens) || 0;
+    const cacheCreate = nonnegativeInt(raw.cache_creation_input_tokens) || 0;
+    inputTokens = baseInput + cacheRead + cacheCreate;
+    if (cachedInputTokens === undefined && (raw.cache_read_input_tokens !== undefined)) cachedInputTokens = cacheRead;
+  }
+  if (outputTokens === undefined && raw.output_tokens !== undefined) {
+    outputTokens = nonnegativeInt(raw.output_tokens);
+  }
+  if (inputTokens === undefined && raw.promptTokenCount !== undefined) {
+    inputTokens = nonnegativeInt(raw.promptTokenCount);
+  }
+  if (outputTokens === undefined && raw.candidatesTokenCount !== undefined) {
+    outputTokens = nonnegativeInt(raw.candidatesTokenCount);
+  }
+  if (cachedInputTokens === undefined && raw.cachedContentTokenCount !== undefined) {
+    cachedInputTokens = nonnegativeInt(raw.cachedContentTokenCount);
+  }
+  if (reasoningTokens === undefined && raw.thoughtsTokenCount !== undefined) {
+    reasoningTokens = nonnegativeInt(raw.thoughtsTokenCount);
+  }
+  if (totalTokens === undefined && raw.totalTokenCount !== undefined) {
+    totalTokens = nonnegativeInt(raw.totalTokenCount);
+  }
+
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return null;
+  if (totalTokens === undefined && inputTokens !== undefined && outputTokens !== undefined) {
+    totalTokens = inputTokens + outputTokens;
+  }
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
+}
+
+function mergeProviderUsage(previous, incoming) {
+  if (!incoming) return previous || null;
+  const merged = { ...(previous || {}), ...incoming };
+  if (merged.totalTokens === undefined && merged.inputTokens !== undefined && merged.outputTokens !== undefined) {
+    merged.totalTokens = merged.inputTokens + merged.outputTokens;
+  }
+  return merged;
+}
+
 function parseEvent(event, state) {
   if (state.toolMode) state.signal?.throwIfAborted();
   const data = [];
@@ -338,6 +410,11 @@ function parseEvent(event, state) {
     state.diagnostic?.reason('error-event');
     const detail = typeof parsed.error === 'string' ? parsed.error : parsed.error.message || parsed.error.code;
     throw new Error(`模型流式响应失败：${redact(detail || '服务返回错误。', state.apiKey)}`);
+  }
+  const incomingUsage = normalizeProviderUsage(parsed);
+  if (incomingUsage) {
+    state.usage = mergeProviderUsage(state.usage, incomingUsage);
+    state.onUsage?.(state.usage);
   }
   const choice = parsed?.choices?.[0];
   const delta = choice?.delta;
@@ -781,6 +858,8 @@ async function streamCompletion({
   streamIdleTimeoutMs = DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   onDelta,
   onReasoning,
+  onUsage,
+  includeUsage = false,
   toolMode = false,
   tools = [],
   toolChoice,
@@ -793,10 +872,16 @@ async function streamCompletion({
   if (onReasoning !== undefined && typeof onReasoning !== 'function') {
     throw new TypeError('onReasoning must be a function.');
   }
+  if (onUsage !== undefined && typeof onUsage !== 'function') {
+    throw new TypeError('onUsage must be a function.');
+  }
 
   const headers = requestHeaders(apiKey, 'text/event-stream');
   headers['Content-Type'] = 'application/json';
   const body = { model, messages, stream: true };
+  if (includeUsage === true) {
+    body.stream_options = { include_usage: true };
+  }
   if (toolMode) {
     if (!Array.isArray(tools)) throw new TypeError('tools must be an array.');
     if (toolChoice !== undefined && !['auto', 'none', 'required'].includes(toolChoice)
@@ -830,34 +915,43 @@ async function streamCompletion({
   const wait = pending => toolMode ? awaitWithAbort(pending, streamSignal) : pending;
   try {
     streamSignal.throwIfAborted();
+    const requestBody = { ...body };
     let response = await wait(fetchImpl(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(requestBody),
       signal: streamSignal,
     }));
     if (toolMode) streamSignal.throwIfAborted();
 
-    if (!response.ok && body.reasoning_effort && [400, 422].includes(response.status)) {
+    for (let attempt = 0; attempt < 2 && !response.ok && [400, 422].includes(response.status)
+      && (requestBody.stream_options || requestBody.reasoning_effort); attempt++) {
       const detail = await wait(response.text());
-      // Some OpenAI-compatible providers reject reasoning_effort although they
-      // expose reasoning models. Retry once without the optional capability.
-      if ((toolMode ? /reasoning|thinking/i : /reasoning|thinking|参数/i).test(detail)
-        && !(toolMode && /\btools?\b|tool_choice|function.call/i.test(detail))) {
-        diagnostic.emit('fallback', { reason: 'unsupported-parameter' });
-        const fallbackBody = { ...body };
-        delete fallbackBody.reasoning_effort;
-        if (toolMode) streamSignal.throwIfAborted();
-        response = await wait(fetchImpl(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(fallbackBody),
-          signal: streamSignal,
-        }));
+      const toolError = toolMode && /\btools?\b|tool_choice|function.call/i.test(detail);
+      const rejectStreamOptions = !toolError && Boolean(requestBody.stream_options) && (
+        /stream_options|include_usage/i.test(detail)
+        || (!requestBody.reasoning_effort && /extra_forbidden|unrecognized|unknown.*(?:field|param)|additional\s+properties|不支持|参数/i.test(detail))
+        || (!/reasoning|thinking/i.test(detail) && /extra_forbidden|unrecognized|unknown.*(?:field|param)|additional\s+properties/i.test(detail))
+      );
+      const rejectReasoning = !toolError && Boolean(requestBody.reasoning_effort)
+        && (toolMode ? /reasoning|thinking/i : /reasoning|thinking|参数/i).test(detail);
+      if (rejectStreamOptions) {
+        delete requestBody.stream_options;
+      } else if (rejectReasoning) {
+        delete requestBody.reasoning_effort;
       } else {
         const status = `${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
         throw new Error(`LLM request failed (${status})${detail ? `: ${redact(detail, apiKey)}` : ''}`);
       }
+      diagnostic.emit('fallback', { reason: 'unsupported-parameter' });
+      if (toolMode) streamSignal.throwIfAborted();
+      response = await wait(fetchImpl(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: streamSignal,
+      }));
+      if (toolMode) streamSignal.throwIfAborted();
     }
 
     if (!response.ok) {
@@ -874,6 +968,7 @@ async function streamCompletion({
       reasoning: '',
       done: false,
       finishReason: null,
+      usage: null,
       apiKey,
       inThink: false,
       contentBuffer: '',
@@ -881,6 +976,7 @@ async function streamCompletion({
       toolMode,
       signal: streamSignal,
       ...(toolMode ? { toolCalls: new Map(), eventIds: new Map(), rawContent: '', nativeReasoning: '' } : {}),
+      onUsage,
       onDelta: diagnostic.active || toolMode ? (...args) => {
         if (toolMode) streamSignal.throwIfAborted();
         diagnostic.first('content'); onDelta?.(...args);

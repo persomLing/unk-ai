@@ -4,6 +4,7 @@ import { pageForResearchScope, readSourcesForPage } from '../utils/research-cont
 import { suggestionMessages, parseSuggestionResponse } from '../sidepanel/features/messages/model-suggestions.js';
 import { samePrompt } from '../sidepanel/features/messages/retry-flow.js';
 import { runResearchAnswer, researchContextReserve } from '../sidepanel/features/web-research/research-answer-loop.js';
+import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.js';
 import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features/fund-mode/fund-answer-loop.js';
 import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.js';
 import { appendProviderContext, requiredContextReserve } from './context-request.js';
@@ -95,6 +96,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         || (user.pageSource && !sourceMatchesPage(user.pageSource, conversation.pageContext))
         ? null : structuredClone(pageForResearchScope(conversation.pageContext, user.readingPolicy ?? user.researchEnabled));
       const question = user.displayContent || user.content || '';
+      const userResearchUrls = researchEnabled && fixedProfile.webFetchEnabled !== false ? extractUserPublicUrls(question) : [];
       connection = modelRun || modelGateway.createRun({ runId: run.runId, profile: fixedProfile, signal: run.signal, deadlineAt: run.deadlineAt });
       let reasoningStartedAt = 0, reasoningFinishedAt = 0, reasoning = '';
       let reasoningElapsedMs = 0, reasoningSegmentAt = null;
@@ -113,7 +115,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         assertCurrent();
         const requestReserve = Number(fixedProfile.maxTokens || 0)
           + (fundModeEnabled ? fundContextReserve({ now: now() })
-            : researchEnabled ? researchContextReserve({ fetchEnabled: fixedProfile.webFetchEnabled !== false, now: now() }) : 0);
+            : researchEnabled ? researchContextReserve({ fetchEnabled: fixedProfile.webFetchEnabled !== false, now: now(), userUrls: userResearchUrls }) : 0);
         const requestConversation = policy.isolated ? { messages: [submittedUser, assistant] } : conversation;
         let contextInput = { question, selection: submittedUser.selection || null, attachments: submittedUser.attachments || [] };
         if (policy.prepareContext) {
@@ -169,20 +171,26 @@ export function createChatService({ repository, runner, modelGateway, contextAss
             reserveTokens: baseReserve, contextWindow, page: requestPage });
         }
         assertCurrent();
-        let messages = fitMessagesToBudget(requestConversation, requestMessagesFor(requestConversation, assistant.id, requestPage, messageOptions), contextWindow, baseReserve);
-        messages = appendProviderContext(messages, collected.blocks, contextWindow, requestReserve, { required: requiredContext });
+        const buildRequestMessages = () => appendProviderContext(
+          fitMessagesToBudget(requestConversation, requestMessagesFor(requestConversation, assistant.id, requestPage, messageOptions), contextWindow, baseReserve),
+          collected.blocks, contextWindow, requestReserve, { required: requiredContext },
+        );
+        let messages = buildRequestMessages();
         run.phase('waiting-model');
         timer = every(() => {
           if (reasoningSegmentAt !== null) run.update({ reasoningSeconds: duration() });
         }, 1000);
+        let receivedOutput = false;
         const callbacks = {
           onDelta: (_delta, full) => {
             if (!full) return;
+            receivedOutput = true;
             pauseReasoning();
             run.phase('answering');
             if (run.update({ content: formatContent(full), reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() })) repository.schedule(ref);
           },
           onReasoning: (_delta, full) => {
+            if (full) receivedOutput = true;
             reasoning = full;
             if (full && !reasoningStartedAt) reasoningStartedAt = now();
             if (full && reasoningSegmentAt === null) { reasoningSegmentAt = now(); reasoningFinishedAt = 0; }
@@ -194,26 +202,42 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         const pageSources = [...(policy.sources || []), ...readSourcesForPage(requestPage, favicon)];
         assertCurrent();
         const answerStartedAt = now();
-        const result = fundModeEnabled
-          ? await runFundResearchAnswer({ connection, run, messages, createSession: fundTools,
+        const runAnswerAttempt = (currentMessages, requestIdPrefix = '') => (fundModeEnabled
+          ? runFundResearchAnswer({ connection, run, messages: currentMessages, createSession: fundTools,
             hasPageContext: Boolean(requestPage?.text),
             skillId: submittedUser.fundSkillId || '',
             question,
-            contextWindow, maxTokens: fixedProfile.maxTokens, now, ...callbacks,
+            contextWindow, maxTokens: fixedProfile.maxTokens, now, requestIdPrefix, ...callbacks,
             onToolStart: () => { pauseReasoning(); run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() }); },
             onFundMeta: ({ fundSources, fundCharts, fundSkillId }) => {
               run.assertCurrent();
               if (run.update({ fundMode: true, ...(fundSkillId ? { fundSkillId } : {}), fundSources, fundCharts })) repository.schedule(ref);
             } })
           : researchEnabled
-            ? await runResearchAnswer({ connection, run, messages, createTools: researchTools, contextWindow,
-              maxTokens: fixedProfile.maxTokens, fetchEnabled: fixedProfile.webFetchEnabled !== false, now, ...callbacks,
+            ? runResearchAnswer({ connection, run, messages: currentMessages, createTools: researchTools, contextWindow,
+              maxTokens: fixedProfile.maxTokens, fetchEnabled: fixedProfile.webFetchEnabled !== false, userUrls: userResearchUrls, now, requestIdPrefix, ...callbacks,
               onToolStart: () => { pauseReasoning(); run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() }); },
               onSources: values => {
                 run.assertCurrent();
                 if (run.update({ sources: [...pageSources, ...values] })) repository.schedule(ref);
               } })
-            : { content: await connection.request({ requestId: 'answer', purpose: 'answer', messages, timeoutMs: 120000, ...callbacks }), sources: [] };
+            : connection.request({ requestId: `${requestIdPrefix}answer`, purpose: 'answer', messages: currentMessages, timeoutMs: 120000, ...callbacks })
+              .then(content => ({ content, sources: [] })));
+        let result;
+        try {
+          result = await runAnswerAttempt(messages, '');
+        } catch (error) {
+          assertCurrent();
+          if (error?.code !== 'ERR_MODEL_CONTEXT_LENGTH' || receivedOutput || policy.isolated) throw error;
+          run.phase('compressing', '上下文超出模型上限，正在整理较早记录…');
+          const compacted = await compress(conversation, assistant.id, { manual: true, signal: run.signal,
+            profile: fixedProfile, modelRun: connection, reserveTokens: baseReserve, contextWindow, page: requestPage });
+          assertCurrent();
+          if (!compacted) throw error;
+          messages = buildRequestMessages();
+          run.phase('waiting-model');
+          result = await runAnswerAttempt(messages, 'compact-');
+        }
         assertCurrent();
         const answerMs = Math.max(0, now() - answerStartedAt);
         pauseReasoning();
@@ -222,8 +246,25 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           const repo = conversation.repository;
           sources.push({ title: `${repo.owner}/${repo.name}`, url: repo.url, domain: 'github.com', favicon: 'https://github.githubassets.com/favicons/favicon.svg' });
         }
+        const latestUsage = connection.latestUsage?.();
+        const providerTokenUsage = latestUsage?.source === 'provider' && Number.isInteger(latestUsage.providerUsage?.inputTokens)
+          ? {
+            version: 1,
+            source: 'provider',
+            modelId: fixedProfile.model,
+            contextWindow,
+            inputTokens: latestUsage.providerUsage.inputTokens,
+            ...(latestUsage.providerUsage.outputTokens !== undefined ? { outputTokens: latestUsage.providerUsage.outputTokens } : {}),
+            ...(latestUsage.providerUsage.totalTokens !== undefined ? { totalTokens: latestUsage.providerUsage.totalTokens } : {}),
+            ...(latestUsage.providerUsage.cachedInputTokens !== undefined ? { cachedInputTokens: latestUsage.providerUsage.cachedInputTokens } : {}),
+            ...(latestUsage.providerUsage.reasoningTokens !== undefined ? { reasoningTokens: latestUsage.providerUsage.reasoningTokens } : {}),
+            estimatedInputTokens: latestUsage.estimatedUsed || 0,
+            summaryThroughId: conversation.contextSummary?.throughMessageId || '',
+          }
+          : null;
         return { content: formatContent(result.content), reasoning, reasoningSeconds: duration(), sources,
           pageSource: pageSourceFor(requestPage),
+          ...(providerTokenUsage ? { tokenUsage: providerTokenUsage } : {}),
           ...(fundModeEnabled ? {
             fundMode: true,
             ...(result.fundSkillId || submittedUser.fundSkillId ? { fundSkillId: result.fundSkillId || submittedUser.fundSkillId } : {}),
