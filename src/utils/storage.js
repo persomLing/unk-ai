@@ -1,4 +1,5 @@
 import { normalizeProviderConfig } from './profiles.js';
+import { stripAutoVisualFromConversation } from './attachments.js';
 
 const PROVIDER_CONFIG_KEY = 'providerConfig';
 const CONVERSATION_INDEX_KEY = 'conversationIndex';
@@ -64,7 +65,7 @@ function indexEntry(conversation) {
 }
 
 function normalizeConversation(conversation) {
-  const normalized = clone(conversation);
+  const normalized = clone(stripAutoVisualFromConversation(conversation));
   if (!Array.isArray(normalized.messages)) normalized.messages = [];
   for (const message of normalized.messages) {
     if (message?.status === 'streaming') {

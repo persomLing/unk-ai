@@ -1,4 +1,5 @@
 import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { stripAutoVisualAttachments } from '../../../utils/attachments.js';
 import { normalizeDraftSource } from '../welcome/draft-source.js';
 import { captureRewoundCommand } from './rewound-command.js';
 
@@ -22,7 +23,7 @@ export function createMessageRewind({ getConversation, getBlockReason = () => ''
     const draft = { text: message.displayContent || message.content || '',
       rewoundCommand: captureRewoundCommand(message, conversation.id),
       requestSource: normalizeDraftSource(message.requestSource),
-      attachments: structuredClone(Array.isArray(message.attachments) ? message.attachments : []),
+      attachments: structuredClone(stripAutoVisualAttachments(message.attachments)),
       selection: message.selection ? structuredClone(message.selection) : null };
     const retained = messages.slice(0, index);
     const ids = retained.map(message => message.id).join('\u0000');

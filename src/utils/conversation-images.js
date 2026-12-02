@@ -1,4 +1,5 @@
 import { awaitWithTimeout } from './abortable.js';
+import { stripAutoVisualFromConversation } from './attachments.js';
 
 export const IMAGE_STORAGE_VERSION = 1;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -79,7 +80,7 @@ async function writeImage(directory, path, bytes) {
 
 /** Keep browser/outbox pixels intact; only the disk clone contains paths. */
 export async function externalizeConversationImages(conversation, { directoryHandle } = {}) {
-  const copy = structuredClone(conversation);
+  const copy = stripAutoVisualFromConversation(conversation);
   const attachments = imageAttachments(copy);
   if (!attachments.length) return copy;
   if (!directoryHandle) throw new Error('没有可用的原图片存储目录。');
@@ -114,7 +115,7 @@ export async function externalizeConversationImages(conversation, { directoryHan
 
 /** Hydrate one opened conversation, never every item in the history list. */
 export async function hydrateConversationImages(conversation, { directoryHandle } = {}) {
-  const copy = structuredClone(conversation);
+  const copy = stripAutoVisualFromConversation(conversation);
   const attachments = imageAttachments(copy).filter(attachment => attachment.imagePath && !attachment.dataUrl);
   const reads = new Map();
   await Promise.all(attachments.map(async attachment => {

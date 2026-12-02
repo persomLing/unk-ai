@@ -34,6 +34,7 @@ import {
   hydrateConversationImages,
   pruneUnusedConversationImages,
 } from './conversation-images.js';
+import { stripAutoVisualFromConversation } from './attachments.js';
 
 const DEFAULT_SYNC_WAIT_MS = 1500;
 const syncJobs = new Map();
@@ -80,7 +81,7 @@ function timestamp() {
 }
 
 function normalize(record) {
-  const copy = structuredClone(record);
+  const copy = stripAutoVisualFromConversation(record);
   if (!Array.isArray(copy.messages)) copy.messages = [];
   copy.messages.forEach((message) => {
     if (message?.status === 'streaming') {
@@ -272,8 +273,10 @@ export async function retryPendingConversationWrites(options = {}) {
       if (saved.syncError) result.errors.push({ id: saved.id, message: saved.syncError });
     }
   }
-  const directoryHandle = await getConversationDirectoryHandle();
-  if (directoryHandle) await pruneDirectoryImages(directoryHandle);
+  if (options.pruneImages !== false) {
+    const directoryHandle = await getConversationDirectoryHandle();
+    if (directoryHandle) await pruneDirectoryImages(directoryHandle);
+  }
   return result;
 }
 
@@ -307,10 +310,11 @@ export async function loadConversation(id) {
   if (pending) {
     const current = await getConversationDeletion(id);
     if (current && current.state !== 'restored') return null;
+    const previousImages = await collectConversationImageFilenames(pending.conversation, { includeDataUrlHashes: true }).catch(() => new Set());
     const hydrated = await hydrateConversationImages(normalize({ ...pending.conversation, syncStatus: 'pending', syncError: pending.error || '', syncDirectoryName: pending.directoryHandle?.name || '' }), { directoryHandle: pending.directoryHandle });
     const latest = await getConversationDeletion(id);
     if (latest && latest.state !== 'restored') return null;
-    knownConversationImages.set(id, await collectConversationImageFilenames(hydrated, { includeDataUrlHashes: true }).catch(() => new Set()));
+    knownConversationImages.set(id, previousImages);
     return hydrated;
   }
   const directoryHandle = await getConversationDirectoryHandle();
@@ -318,11 +322,12 @@ export async function loadConversation(id) {
   const current = await getConversationDeletion(id);
   if (current && current.state !== 'restored') return null;
   if (record) await bindConversationWriteTarget(id, directoryHandle);
+  const previousImages = record ? await collectConversationImageFilenames(record, { includeDataUrlHashes: false }).catch(() => new Set()) : null;
   const hydrated = record ? await hydrateConversationImages(record, { directoryHandle }) : null;
   const latest = await getConversationDeletion(id);
   if (latest && latest.state !== 'restored') return null;
   if (!hydrated) return null;
-  knownConversationImages.set(id, await collectConversationImageFilenames(hydrated, { includeDataUrlHashes: true }).catch(() => new Set()));
+  knownConversationImages.set(id, previousImages || new Set());
   return normalize({ ...hydrated, ...(latest?.generation ? { storageGeneration: latest.generation } : {}), storage: 'local', syncStatus: 'synced', syncError: '', syncDirectoryName: directoryHandle?.name || '' });
 }
 

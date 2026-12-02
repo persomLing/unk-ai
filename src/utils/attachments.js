@@ -265,6 +265,33 @@ export function assertImageAttachmentsAvailable(attachments) {
   }
 }
 
+export function isAutoVisualAttachment(attachment) {
+  return attachment?.source === 'auto-visual-context';
+}
+
+export function stripAutoVisualAttachments(attachments) {
+  return (Array.isArray(attachments) ? attachments : []).filter((item) => !isAutoVisualAttachment(item));
+}
+
+export function stripAutoVisualFromMessage(message, ids = null) {
+  if (!message || !Array.isArray(message.attachments)) return false;
+  const remaining = message.attachments.filter((item) => !(isAutoVisualAttachment(item) && (!ids || ids.has(item.id))));
+  if (remaining.length === message.attachments.length) return false;
+  if (remaining.length) message.attachments = remaining;
+  else delete message.attachments;
+  if (!remaining.some((item) => item?.type === 'image')) delete message.includeVisual;
+  return true;
+}
+
+export function stripAutoVisualFromConversation(conversation) {
+  if (!conversation || typeof conversation !== 'object') return conversation;
+  const copy = structuredClone(conversation);
+  if (Array.isArray(copy.messages)) {
+    for (const message of copy.messages) stripAutoVisualFromMessage(message);
+  }
+  return copy;
+}
+
 export function attachmentContext(message) {
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
   if (!attachments.length) return message.content;

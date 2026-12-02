@@ -16,7 +16,10 @@ export function attachmentIcon(attachment) {
 
 export function attachmentDetail(attachment) {
   if (attachment?.type === 'skill') return 'Skill · 仅用于本次提问';
-  if (attachment?.type === 'image') return `${attachment.width || '—'} × ${attachment.height || '—'}`;
+  if (attachment?.type === 'image') {
+    if (attachment.width && attachment.height) return `${attachment.width} × ${attachment.height}`;
+    return attachment.size ? formatBytes(attachment.size) : '图片';
+  }
   if (attachment?.ephemeralScope === 'turn-tab-reference') {
     return [
       '本轮网页引用',

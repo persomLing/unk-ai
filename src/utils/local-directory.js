@@ -246,14 +246,24 @@ export async function readAllConversationRecords({ directoryHandle } = {}) {
   } catch {
     return [];
   }
-  const records = [];
+  const handles = [];
   for await (const [name, handle] of directory.entries()) {
-    if (handle.kind !== 'file' || !name.endsWith('.json')) continue;
-    try {
-      const record = JSON.parse(await (await handle.getFile()).text());
-      if (record?.id && Array.isArray(record.messages)) records.push(record);
-    } catch {
-      // A malformed single file must not prevent the remaining history loading.
+    if (handle.kind === 'file' && name.endsWith('.json')) handles.push(handle);
+  }
+  const records = [];
+  const BATCH_SIZE = 8;
+  for (let i = 0; i < handles.length; i += BATCH_SIZE) {
+    const batch = await Promise.all(handles.slice(i, i + BATCH_SIZE).map(async (handle) => {
+      try {
+        const record = JSON.parse(await (await handle.getFile()).text());
+        return record?.id && Array.isArray(record.messages) ? record : null;
+      } catch {
+        // A malformed single file must not prevent the remaining history loading.
+        return null;
+      }
+    }));
+    for (const record of batch) {
+      if (record) records.push(record);
     }
   }
   return records;

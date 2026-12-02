@@ -16,7 +16,7 @@ import { normalizeDraftSource } from '../sidepanel/features/welcome/draft-source
 import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../utils/agent-reference-images.js';
 import { assertPageTarget } from '../utils/page-target.js';
 import { captureReadingHistory, readingOptionsAtSubmission } from '../utils/reading-options.js';
-import { assertImageAttachmentsAvailable } from '../utils/attachments.js';
+import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.js';
 import { selectedSkill } from '../sidepanel/features/skills/skill-context.js';
 import { selectedVideoTranscript } from '../sidepanel/features/video-notes/video-request.js';
 import { rewoundCommandForDraft } from '../sidepanel/features/messages/rewound-command.js';
@@ -58,6 +58,18 @@ export function createConversationService(deps) {
   const requireModel = () => {
     toast('请先为当前对话选择模型，草稿已保留。');
     emit('model-required');
+  };
+  const needsAutoVisual = (questionText, visualPage) => Boolean(
+    visualPage?.readingAssessment?.visualRecommended === true
+    || shouldAutoCaptureViewport(questionText, visualPage)
+    || Boolean(visualPage?.structure?.pdf && /(?:第\s*\d+\s*页|p\.?\s*\d+|page\s*\d+|公式|图|表|画面|chart|figure|diagram|formula)/i.test(questionText))
+    || mentionsPageVisual(questionText),
+  );
+  const releaseRunAutoVisual = (userMessage, ref, attachedIds) => {
+    if (!attachedIds?.size) return;
+    stripAutoVisualFromMessage(userMessage, attachedIds);
+    const live = ref ? repository.get(ref)?.user : null;
+    if (live && live !== userMessage) stripAutoVisualFromMessage(live, attachedIds);
   };
   const setPageSelection = value => { state.pageSelection = value; emit('selection'); };
   const setAssistantPhase = (assistant, phase) => {
@@ -322,6 +334,7 @@ export function createConversationService(deps) {
     let earlyConversation = null;
     let earlyUserMessage = null;
     let earlyAssistantMessage = null;
+    const attachedAutoVisualIds = new Set();
     const assertSubmission = () => {
       submissionOwner.assertCurrent();
       if (state.submissionOwner !== submissionOwner || (earlyConversation && state.conversation?.id !== earlyConversation.id)) {
@@ -348,7 +361,7 @@ export function createConversationService(deps) {
         state.rewoundCommand = restoredCommand ? structuredClone(restoredCommand) : null;
       }
       state.draft = draft.value;
-      state.attachments = [...state.attachments, ...attachments.filter(item => !state.attachments.some(existing => existing.id === item.id))];
+      state.attachments = [...state.attachments, ...attachments.filter(item => !isAutoVisualAttachment(item) && !state.attachments.some(existing => existing.id === item.id))];
       if (selection && (!state.pageSelection || (selection.source === 'conversation' && state.pageSelection.source !== 'conversation'))) {
         setPageSelection(selection);
       }
@@ -620,14 +633,14 @@ export function createConversationService(deps) {
         }
         if (webSelection.visualsTruncated) toast(`选区共有 ${webSelection.visualCount} 张图片，本轮读取前 ${webSelection.visuals.length} 张。`);
       }
-      const mentionsVisual = requestPage?.readingAssessment?.visualRecommended === true
-        || shouldAutoCaptureViewport(content, visualPage)
-        || Boolean(visualPage?.structure?.pdf && /(?:第\s*\d+\s*页|p\.?\s*\d+|page\s*\d+|公式|图|表|画面|chart|figure|diagram|formula)/i.test(content))
-        || mentionsPageVisual(content);
+      const mentionsVisual = needsAutoVisual(content, visualPage);
       if (!researchEnabled && mentionsVisual && content && visualPage && !attachments.some((attachment) => attachment.type === 'image')) {
         const automatic = await waitForPreparation(autoVisualAttachments(content, visualPage, submissionController.signal, modelFor(submissionOwner)), '读取页面图片超时，请重试。');
         assertSubmission();
         if (automatic.length) {
+          for (const item of automatic) {
+            if (isAutoVisualAttachment(item) && item.id) attachedAutoVisualIds.add(item.id);
+          }
           attachments = [...attachments, ...automatic];
           const pendingPage = state.pendingPage;
           if (pendingPage) pendingPage.visualCapturedAt = now();
@@ -729,6 +742,7 @@ export function createConversationService(deps) {
       }
       if (!cancelled) toast('发送失败：' + (error.message || '未知错误'), 'error');
     } finally {
+      releaseRunAutoVisual(earlyUserMessage, submissionOwner.ref, attachedAutoVisualIds);
       pagePreparations.delete(submissionOwner);
       if (!['completed', 'failed', 'cancelled'].includes(submissionOwner.status)) {
         if (agentTask) submissionOwner.complete(); else submissionOwner.cancel();
@@ -830,6 +844,8 @@ export function createConversationService(deps) {
       : Promise.reject(new Error('找不到这条回答对应的提问，无法重新生成。'));
     retryTargetPromise.catch(() => {});
     let next = null;
+    let retryUserMessage = null;
+    const attachedAutoVisualIds = new Set();
     const assertCurrent = () => {
       submissionOwner.assertCurrent();
       if (state.submissionOwner !== submissionOwner || state.conversation !== conversation) {
@@ -877,6 +893,7 @@ export function createConversationService(deps) {
       const ref = repository.retry({ conversation, assistantId, runId: submissionOwner.runId, assistant: replacement });
       const retained = repository.get(ref);
       next = retained.assistant;
+      retryUserMessage = retained.user;
       if (!target && !retainedReading) retained.user.pageContextEnabled = false;
       submissionOwner.bind({ conversation, user: retained.user, assistant: next });
       renderConversation({ scroll: true });
@@ -910,6 +927,26 @@ export function createConversationService(deps) {
       } else if (!imageCommand) {
         await waitForCurrent(retryPagePreparation.refreshPageForRetry(conversation, retained.user, next,
           submissionController.signal, target, submissionOwner, readingHistory));
+        assertCurrent();
+        const retryVisualPage = conversation.pageContext;
+        const retryContent = retained.user.displayContent || retained.user.content || '';
+        const retryAttachments = retained.user.attachments || [];
+        if (target && !retained.user.researchEnabled && needsAutoVisual(retryContent, retryVisualPage)
+          && retryContent && retryVisualPage && !retryAttachments.some(item => item.type === 'image')
+          && typeof autoVisualAttachments === 'function') {
+          const automatic = await waitWithTimeout(autoVisualAttachments(retryContent, retryVisualPage, submissionController.signal, modelFor(submissionOwner)), {
+            signal: submissionController.signal, message: '读取页面图片超时，请重试。',
+          });
+          assertCurrent();
+          if (automatic.length) {
+            for (const item of automatic) {
+              if (isAutoVisualAttachment(item) && item.id) attachedAutoVisualIds.add(item.id);
+            }
+            retained.user.attachments = [...retryAttachments, ...automatic].slice(0, 6);
+            retained.user.includeVisual = profiles.get(submissionOwner.runId)?.supportsVision === true || hasVision();
+            if (conversation.pageContext) conversation.pageContext.visualCapturedAt = now();
+          }
+        }
       }
       assertCurrent();
       if (!imageCommand && retained.user.selection?.visuals?.length) {
@@ -945,6 +982,7 @@ export function createConversationService(deps) {
       }
       if (!cancelled) toast(error.message || '重新生成失败。', 'error');
     } finally {
+      releaseRunAutoVisual(retryUserMessage, submissionOwner.ref, attachedAutoVisualIds);
       pagePreparations.delete(submissionOwner);
       if (!['completed', 'failed', 'cancelled'].includes(submissionOwner.status)) submissionOwner.cancel();
       disposeModel(submissionOwner);

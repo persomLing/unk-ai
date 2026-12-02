@@ -1,8 +1,9 @@
+import { stripAutoVisualAttachments } from '../../../utils/attachments.js';
 import { escapeHtml } from '../../core/dom.js';
 import { icon } from '../../icons.js';
 
 export function visibleUserAttachments(files = []) {
-  return (Array.isArray(files) ? files : []).filter(item => item?.source !== 'auto-visual-context');
+  return stripAutoVisualAttachments(files);
 }
 
 export function selectionPreviewText(text, maxChars = 120) {

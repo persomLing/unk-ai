@@ -1,4 +1,5 @@
 import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { stripAutoVisualFromConversation } from '../../../utils/attachments.js';
 
 /** Ordered saves and delayed saves with an explicit conversation owner. */
 export function createConversationSaver({
@@ -111,7 +112,7 @@ export function createConversationSaver({
         const target = runMessage ? await runSnapshot(snapshot, runMessage, isCurrent, turnMutation)
           : ownedMessage ? await agentSnapshot(snapshot, ownedMessage) : snapshot;
         if (!target || (isCurrent && !isCurrent())) return null;
-        return writeConversation(target);
+        return writeConversation(stripAutoVisualFromConversation(target));
       });
       if (saved) onSaved(snapshot.id, saved);
       return saved;
