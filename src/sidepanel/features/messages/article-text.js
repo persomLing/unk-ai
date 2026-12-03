@@ -9,6 +9,8 @@ export function isArticleDecoration(node) {
     || element?.closest?.('.generated-image')
     || element?.closest?.('[data-fund-decoration="true"]')
     || element?.closest?.('[data-mermaid-decoration="true"]')
+    || element?.closest?.('[data-svg-decoration="true"]')
+    || element?.closest?.('[data-image-handoff-decoration="true"]')
     || element?.closest?.('[data-chart-decoration="true"]')
     || element?.closest?.('[data-reading-decoration="true"]')
     || element?.closest?.('[data-table-decoration="true"]')

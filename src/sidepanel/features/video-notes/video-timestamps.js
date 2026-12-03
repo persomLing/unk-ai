@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it';
-import { videoTimestamp, videoTimestampUrl } from './video-request.js';
+import { isMultiVideoTranscript, videoTimestamp, videoTimestampUrl } from './video-request.js';
 
 export function videoCueTimes(transcript) {
   const times = new Map();
@@ -18,6 +18,16 @@ const ORPHAN_TRAILING_RANGE_RE = /^[ \t]*[-–—~～]+(?=[ \t]*(?:\r?\n|$|[)）
 markdown.inline.ruler.before('link', 'video_time_link', (state, silent) => {
   const rewrite = state.env.videoRewrite;
   if (!rewrite?.compact || state.src !== rewrite.source || state.linkLevel || silent) return false;
+  if (rewrite.multi) {
+    const match = state.src.slice(state.pos).match(/^\[\[P(\d+)\s+((?:\d{2,}:)?\d{2}:\d{2})\]\]\(([^\s()]+)(?:[ \t]+"[^"\n]*")?\)/);
+    if (!match) return false;
+    const ep = rewrite.episodes.get(Number(match[1]));
+    const time = ep?.times.get(match[2]);
+    if (time !== undefined && match[3] === videoTimestampUrl(ep.video, time)) {
+      rewrite.edits.push({ start: state.pos, end: state.pos + match[0].length, replacement: match[0], time, existing: true });
+    }
+    return false;
+  }
   const match = state.src.slice(state.pos).match(/^\[\[((?:\d{2,}:)?\d{2}:\d{2})\]\]\(([^\s()]+)(?:[ \t]+"[^"\n]*")?\)/);
   if (!match) return false;
   const time = rewrite.times.get(match[1]);
@@ -31,6 +41,26 @@ markdown.inline.ruler.before('link', 'video_time_link', (state, silent) => {
 markdown.inline.ruler.after('link', 'video_reference', (state, silent) => {
   const rewrite = state.env.videoRewrite;
   if (!rewrite || state.src !== rewrite.source || state.linkLevel || silent) return false;
+  if (rewrite.multi) {
+    const match = state.src.slice(state.pos).match(/^\[\[p(\d+)_(c\d+)\]\]|^\[\[(c\d+)\]\]/);
+    if (!match) return false;
+    let replacement = '〔无效字幕引用〕';
+    let time;
+    if (match[1]) {
+      const part = Number(match[1]);
+      const ep = rewrite.episodes.get(part);
+      const cue = ep?.cues.get(match[2]);
+      const stamp = cue ? videoTimestamp(cue.startMs) : '';
+      time = stamp ? ep.times.get(stamp) : undefined;
+      if (time !== undefined) {
+        replacement = '[[P' + part + ' ' + stamp + ']](' + videoTimestampUrl(ep.video, time) + ' "定位到 P' + part + ' ' + stamp + '")';
+      }
+    }
+    rewrite.edits.push({ start: state.pos, end: state.pos + match[0].length, replacement, time });
+    state.push('text', '', 0).content = match[0];
+    state.pos += match[0].length;
+    return true;
+  }
   const match = state.src.slice(state.pos).match(/^\[\[(c\d+)\]\]|^\[((?:\d{2,}:)?\d{2}:\d{2})\]/);
   if (!match || (!match[1] && !rewrite.legacy)) return false;
   const following = state.src.slice(state.pos + match[0].length);
@@ -64,6 +94,7 @@ function referenceScopes(tokens, lines) {
 }
 
 export function linkVideoReferences(content, transcript, { legacy = false, compact = false } = {}) {
+  if (isMultiVideoTranscript(transcript)) return linkMultiVideoReferences(content, transcript, { compact });
   const source = String(content || '');
   const env = {}, tokens = markdown.parse(source, env), lines = [0];
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') lines.push(i + 1);
@@ -72,10 +103,34 @@ export function linkVideoReferences(content, transcript, { legacy = false, compa
   const protectedRanges = tokens.filter(token => ['fence', 'code_block'].includes(token.type) && token.map)
     .map(token => [lines[token.map[0]], lines[token.map[1]] ?? source.length]);
   const edits = [], cues = new Map(transcript.cues.map(cue => [cue.id, cue])), times = videoCueTimes(transcript);
+  return applyRewrite(source, env, protectedRanges, scopes, cited, compact, edits, chunk => ({
+    source: chunk, edits: [], cues, times, legacy, compact, video: transcript.video,
+  }));
+}
+
+export function linkMultiVideoReferences(content, bundle, { compact = false } = {}) {
+  const source = String(content || '');
+  const env = {}, tokens = markdown.parse(source, env), lines = [0];
+  for (let i = 0; i < source.length; i++) if (source[i] === '\n') lines.push(i + 1);
+  lines.push(source.length);
+  const scopes = compact ? referenceScopes(tokens, lines) : [], cited = new Set();
+  const protectedRanges = tokens.filter(token => ['fence', 'code_block'].includes(token.type) && token.map)
+    .map(token => [lines[token.map[0]], lines[token.map[1]] ?? source.length]);
+  const episodes = new Map(bundle.episodes.map(ep => [
+    ep.video.part,
+    { video: ep.video, cues: new Map(ep.cues.map(cue => [cue.id, cue])), times: videoCueTimes(ep) },
+  ]));
+  const edits = [];
+  return applyRewrite(source, env, protectedRanges, scopes, cited, compact, edits, chunk => ({
+    source: chunk, edits: [], multi: true, episodes, compact,
+  }));
+}
+
+function applyRewrite(source, env, protectedRanges, scopes, cited, compact, edits, buildRewrite) {
   let start = 0;
   for (const [end, next] of [...protectedRanges, [source.length, source.length]]) {
     if (end > start) {
-      const rewrite = { source: source.slice(start, end), edits: [], cues, times, legacy, compact, video: transcript.video };
+      const rewrite = buildRewrite(source.slice(start, end));
       markdown.parseInline(rewrite.source, { ...env, videoRewrite: rewrite });
       for (const edit of rewrite.edits) edits.push({ ...edit, start: edit.start + start, end: edit.end + start });
     }
@@ -114,9 +169,51 @@ export function linkVideoReferences(content, transcript, { legacy = false, compa
 
 /** Only our original video, P, verified second and link label can request a seek. */
 export function videoTimeForLink(transcript, href, label) {
+  if (isMultiVideoTranscript(transcript)) return videoEpisodeTimeForLink(transcript, href, label)?.startMs ?? null;
   const stamp = String(label || '').match(/^\[((?:\d{2,}:)?\d{2}:\d{2})\]$/)?.[1];
   const time = stamp ? videoCueTimes(transcript).get(stamp) : undefined;
   return time !== undefined && href === videoTimestampUrl(transcript.video, time) ? time : null;
+}
+
+export function videoEpisodeTimeForLink(bundle, href, label) {
+  if (!isMultiVideoTranscript(bundle)) return null;
+  const match = String(label || '').match(/^\[P(\d+)\s+((?:\d{2,}:)?\d{2}:\d{2})\]$/);
+  if (!match) return null;
+  const episode = bundle.episodes.find(ep => ep.video.part === Number(match[1]));
+  if (!episode) return null;
+  const time = videoCueTimes(episode).get(match[2]);
+  return time !== undefined && href === videoTimestampUrl(episode.video, time) ? { episode, startMs: time } : null;
+}
+
+export function citedMultiVideoCues(content, bundle) {
+  if (!isMultiVideoTranscript(bundle)) return [];
+  const episodeMaps = new Map(bundle.episodes.map(ep => {
+    const byStamp = new Map();
+    for (const cue of ep.cues) {
+      if (cue.startMs >= ep.video.duration * 1000) continue;
+      const stamp = videoTimestamp(cue.startMs);
+      if (!byStamp.has(stamp)) byStamp.set(stamp, cue);
+    }
+    return [ep.video.part, { ep, byStamp }];
+  }));
+  const cited = new Map();
+  for (const { children } of markdown.parse(content.slice(0, 500_000), {})) {
+    if (!children) continue;
+    const description = children.filter(token => token.type === 'text' || token.type === 'code_inline')
+      .map(token => token.content).join('').replace(/\[P\d+\s+(?:\d{2,}:)?\d{2}:\d{2}\]/g, '').trim().slice(0, 120);
+    for (let index = 0; index < children.length - 2; index++) {
+      const [open, label, close] = children.slice(index, index + 3);
+      if (open.type !== 'link_open' || label.type !== 'text' || close.type !== 'link_close') continue;
+      const match = label.content.match(/^\[P(\d+)\s+((?:\d{2,}:)?\d{2}:\d{2})\]$/);
+      if (!match) continue;
+      const entry = episodeMaps.get(Number(match[1]));
+      const cue = entry?.byStamp.get(match[2]);
+      if (!cue || open.attrGet('href') !== videoTimestampUrl(entry.ep.video, Math.floor(cue.startMs / 1000) * 1000)) continue;
+      const key = `p${entry.ep.video.part}_${cue.id}`;
+      if (!cited.has(key)) cited.set(key, { cueId: key, episode: entry.ep, cue, description: description || cue.text.slice(0, 120) });
+    }
+  }
+  return [...cited.values()];
 }
 
 export function citedVideoCues(content, cues, video) {

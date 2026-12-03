@@ -1,8 +1,8 @@
 import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
 import { assertPageTarget } from '../utils/page-target.js';
-import { VIDEO_READING_PORT, VIDEO_LIMITS, videoTarget, videoError, parseVideoUrl,
-  validateVideoResult } from '../sidepanel/features/video-notes/video-request.js';
-import { biliVideoMetadata, biliSubtitleTrack, biliSubtitleBody,
+import { VIDEO_READING_PORT, VIDEO_LIMITS, videoTarget, videoError, parseVideoUrl, videoPageUrl,
+  validateVideoResult, validateVideoBundleResult } from '../sidepanel/features/video-notes/video-request.js';
+import { biliApiData, biliVideoMetadata, biliSubtitleTrack, biliSubtitleBody,
   readBilibiliPageIdentity } from '../sidepanel/features/video-notes/bilibili-adapter.js';
 
 const token = value => typeof value === 'string' && /^[\w:-]{1,160}$/.test(value);
@@ -17,7 +17,7 @@ function trusted(api, sender) {
 
 /** One short, read-only job per trusted sidepanel port. Disconnect revokes its work. */
 export function createVideoReadingService({ chrome: api = globalThis.chrome, fetch: fetcher = globalThis.fetch,
-  timeoutMs = VIDEO_LIMITS.timeoutMs, requestMs = VIDEO_LIMITS.requestMs, ioTimeoutMs = 3000 } = {}) {
+  timeoutMs = VIDEO_LIMITS.timeoutMs, requestMs = VIDEO_LIMITS.requestMs, ioTimeoutMs = 3000, partDelayMs = 200 } = {}) {
   const sessions = new Set(), ports = new Set(), cleanups = new Map();
   let disposed = false;
   function check(session) {
@@ -52,8 +52,8 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
     session.target = actual;
     return actual;
   }
-  async function json(session, url, credentials, video, { fullTranscript = false } = {}) {
-    await verify(session, video);
+  async function json(session, url, credentials, video, { fullTranscript = false, verifyPage = true } = {}) {
+    if (verifyPage) await verify(session, video);
     check(session);
     const controller = new AbortController();
     const abort = () => controller.abort(session.controller.signal.reason);
@@ -86,7 +86,7 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
         chunks.push(decoder.decode(value, { stream: true }));
       }
       chunks.push(decoder.decode());
-      await verify(session, video);
+      if (verifyPage) await verify(session, video);
       controller.signal.throwIfAborted();
       try { return JSON.parse(chunks.join('')); }
       catch { throw videoError('VIDEO_API_INVALID', '字幕接口未返回有效数据，请稍后重试。'); }
@@ -114,6 +114,110 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
       capturedAt: new Date().toISOString(),
       ...(result.kind === 'ready' ? { track: { id: track.id, language: track.language, label: track.label, kind: track.kind } } : {}) });
   }
+  async function readExplicit(session) {
+    const parsed = parseVideoUrl(session.target.url);
+    const viewUrl = 'https://api.bilibili.com/x/web-interface/view?' + (parsed.bvid
+      ? 'bvid=' + encodeURIComponent(parsed.bvid) : 'aid=' + parsed.aid);
+    const viewRaw = await json(session, viewUrl, 'include', undefined, { verifyPage: false });
+    const viewData = biliApiData(viewRaw);
+    if ((parsed.bvid && viewData.bvid !== parsed.bvid) || (parsed.aid && viewData.aid !== parsed.aid)
+      || !/^BV[a-zA-Z0-9]{10}$/.test(viewData.bvid || '') || !Array.isArray(viewData.pages)
+      || !Number.isSafeInteger(viewData.aid) || viewData.aid <= 0
+      || typeof viewData.title !== 'string' || !viewData.title.trim()) {
+      throw videoError('VIDEO_API_INVALID', 'B 站没有返回有效的视频信息，请稍后重试。');
+    }
+    const invalidParts = session.parts.filter(part => viewData.pages.filter(page => page?.page === part).length !== 1);
+    if (invalidParts.length) {
+      return {
+        version: 1,
+        kind: 'invalid-parts',
+        invalidParts,
+        partCount: viewData.pages.length,
+        video: { platform: 'bilibili', bvid: viewData.bvid, aid: viewData.aid, title: viewData.title.slice(0, 512) },
+        target: session.target,
+        capturedAt: new Date().toISOString(),
+      };
+    }
+    const completeParts = viewData.pages.length <= 99999 && viewData.pages.every((page, index) =>
+      page?.page === index + 1 && Number.isSafeInteger(page.cid) && page.cid > 0)
+      && new Set(viewData.pages.map(page => page.cid)).size === viewData.pages.length;
+    const perPartResults = [];
+    for (let index = 0; index < session.parts.length; index++) {
+      if (index > 0 && partDelayMs > 0) {
+        let timer;
+        try {
+          await awaitWithAbort(new Promise(resolve => { timer = setTimeout(resolve, partDelayMs); }), session.controller.signal);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      check(session);
+      const part = session.parts[index];
+      const partUrl = videoPageUrl({ bvid: viewData.bvid, part });
+      const video = biliVideoMetadata(viewRaw, partUrl);
+      const playerUrl = 'https://api.bilibili.com/x/player/wbi/v2?aid=' + video.aid + '&cid=' + video.cid;
+      const track = biliSubtitleTrack(await json(session, playerUrl, 'include', video, { verifyPage: false }), video);
+      let result = { kind: 'unavailable', reason: 'no-subtitles' };
+      if (track) result = biliSubtitleBody(await json(session, track.url, 'omit', video, { fullTranscript: true, verifyPage: false }), video);
+      check(session);
+      const partTarget = part === parsed.part ? session.target : { tabId: session.target.tabId, url: partUrl };
+      perPartResults.push(validateVideoResult({
+        version: 1,
+        ...result,
+        video,
+        target: { ...partTarget, documentId: partTarget.documentId || 'explicit:' + video.bvid + ':p' + video.part },
+        capturedAt: new Date().toISOString(),
+        ...(result.kind === 'ready' ? { track: { id: track.id, language: track.language, label: track.label, kind: track.kind } } : {}),
+      }));
+    }
+    if (perPartResults.length === 1) return perPartResults[0];
+    const episodes = perPartResults.filter(item => item.kind === 'ready');
+    const missingEpisodes = perPartResults.filter(item => item.kind === 'unavailable').map(item => ({
+      part: item.video.part,
+      ...(item.video.partTitle ? { title: item.video.partTitle } : {}),
+      reason: item.reason,
+    }));
+    const capturedAt = new Date().toISOString();
+    // A bundle belongs to the submitted URL even when its first P has no subtitles.
+    // Each available episode keeps its own verified player target for navigation.
+    const bundleTarget = { ...session.target, documentId: session.target.documentId || 'explicit:' + viewData.bvid + ':p' + session.parts.join('-') };
+    if (!episodes.length) {
+      return {
+        version: 1,
+        kind: 'multi-unavailable',
+        target: bundleTarget,
+        video: {
+          platform: 'bilibili',
+          bvid: viewData.bvid,
+          aid: viewData.aid,
+          title: viewData.title.slice(0, 512),
+          part: session.parts[0],
+          parts: session.parts,
+          ...(completeParts ? { partCount: viewData.pages.length } : {}),
+        },
+        missingEpisodes,
+        capturedAt,
+      };
+    }
+    return validateVideoBundleResult({
+      version: 1,
+      kind: 'multi-ready',
+      target: bundleTarget,
+      video: {
+        platform: 'bilibili',
+        bvid: viewData.bvid,
+        aid: viewData.aid,
+        title: viewData.title.slice(0, 512),
+        part: episodes[0].video.part,
+        parts: session.parts,
+        duration: episodes.reduce((total, item) => total + item.video.duration, 0),
+        ...(completeParts ? { partCount: viewData.pages.length } : {}),
+      },
+      episodes,
+      ...(missingEpisodes.length ? { missingEpisodes } : {}),
+      capturedAt,
+    });
+  }
   const onConnect = port => {
     if (port.name !== VIDEO_READING_PORT) return;
     if (disposed || !trusted(api, port.sender)) { port.disconnect(); return; }
@@ -131,24 +235,37 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
     const message = request => {
       if (started) return;
       started = true;
-      let target;
+      let target, explicit = false, parts = null;
       try {
         if (disposed || request?.type !== 'read' || !token(request.requestId) || !token(request.runId)
           || !token(request.conversationId) || !token(request.turnId) || sessions.size >= 4) {
           throw videoError('VIDEO_REQUEST_INVALID', '视频笔记任务身份无效或读取任务过多。');
         }
         target = videoTarget(request.target);
+        explicit = request.explicit === true;
+        if (request.parts !== undefined) {
+          if (!explicit || !Array.isArray(request.parts) || request.parts.length < 1 || request.parts.length > 5) {
+            throw videoError('VIDEO_REQUEST_INVALID', '指定的分 P 列表无效或超出单次读取上限。');
+          }
+          parts = request.parts.map(Number);
+          if (parts.some(p => !Number.isSafeInteger(p) || p < 1 || p > 99999) || new Set(parts).size !== parts.length) {
+            throw videoError('VIDEO_REQUEST_INVALID', '指定的分 P 编号无效。');
+          }
+        } else if (explicit) {
+          parts = [parseVideoUrl(target.url).part];
+        }
       } catch (error) {
         try { port.postMessage({ requestId: request?.requestId, error: error.code || 'VIDEO_REQUEST_INVALID', message: error.message }); } catch {}
         disconnect(); port.disconnect(); return;
       }
-      const remaining = Number.isFinite(request.deadlineAt) ? request.deadlineAt - Date.now() : timeoutMs;
-      session = { target, controller: new AbortController(), requestId: request.requestId,
-        deadlineAt: Date.now() + Math.min(timeoutMs, remaining) };
+      const effectiveTimeoutMs = explicit && parts?.length > 1 ? timeoutMs * Math.min(3, parts.length) : timeoutMs;
+      const remaining = Number.isFinite(request.deadlineAt) ? request.deadlineAt - Date.now() : effectiveTimeoutMs;
+      session = { target, explicit, parts, controller: new AbortController(), requestId: request.requestId,
+        deadlineAt: Date.now() + Math.min(effectiveTimeoutMs, remaining) };
       sessions.add(session);
       session.timer = setTimeout(() => session.controller.abort(new DOMException('视频字幕读取超时，请重试。', 'TimeoutError')),
-        Math.max(1, Math.min(timeoutMs, remaining)));
-      const operation = read(session);
+        Math.max(1, Math.min(effectiveTimeoutMs, remaining)));
+      const operation = explicit ? readExplicit(session) : read(session);
       void awaitWithAbort(operation, session.controller.signal).then(result => {
         check(session);
         port.postMessage({ requestId: request.requestId, result });
@@ -165,7 +282,7 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
   };
   const navigation = (tabId, change) => {
     if (!change.url && change.status !== 'loading') return;
-    for (const session of sessions) if (session.target.tabId === tabId) {
+    for (const session of sessions) if (!session.explicit && session.target.tabId === tabId) {
       session.controller.abort(videoError('PAGE_CHANGED', '原视频页面已变化，请重新整理当前视频。'));
     }
   };

@@ -15,7 +15,7 @@ export function videoNotesBlockReason({ ready, pageEnabled, target, busy } = {})
 
 /** The menu only captures intent; the existing application owns the entire run.
  * The row-end mode button is a user opt-in for illustration; it never submits. */
-export function createVideoNotesEntry({ button, modeButton, getState, submit, leaveAgent = () => {},
+export function createVideoNotesEntry({ button, modeButton, getState, submit, onActivate = null, leaveAgent = () => {},
   closeMenu = () => {}, onNotice = () => {}, createId = () => crypto.randomUUID() }) {
   let disposed = false, pending = null, mode = 'off';
   function syncMode(state) {
@@ -51,6 +51,10 @@ export function createVideoNotesEntry({ button, modeButton, getState, submit, le
       // bubbling menu listener sees the now-disabled button.
       closeMenu(); sync();
       leaveAgent();
+      if (typeof onActivate === 'function') {
+        await onActivate({ target: pageCommand.target, illustration: pageCommand.illustration });
+        return;
+      }
       if (pageCommand.illustration === 'frame') onNotice('笔记完成后会独立取帧，你可以继续观看。', 'info');
       await submit('整理当前视频的笔记', { pageCommand, commandId: createId() });
     } catch (error) { if (!disposed) onNotice(error.message || '无法开始视频笔记。', 'error'); }

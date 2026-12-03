@@ -39,7 +39,42 @@ export function projectCompanion(previous, { conversationId, assistant, user, ru
   return { conversationId, owner, activity, reaction, mode, busy: activity !== 'idle' || Boolean(run && !ref) };
 }
 
-export const COMPANION_DOZE_DELAY = 52000;
+export const IDLE_BREAK_MS = Object.freeze({ lookAround: 4200, hum: 3000, drink: 3600 });
+export const MIN_AWAKE_IDLE_GAP = 45000;
+const breakKeys = Object.keys(IDLE_BREAK_MS);
+const idlePauses = {
+  first: [30000, 42000],
+  between: [12000, 22000],
+  beforeSleep: [16000, 26000],
+  sleepOnly: [45000, 55000],
+  awake: [MIN_AWAKE_IDLE_GAP, 90000],
+};
+
+export function idleBreakDelay(stage, random = Math.random) {
+  const [min, max] = idlePauses[stage];
+  return min + (max - min) * random();
+}
+
+export function planIdleRound(dozeEnabled, lastPlayed = null, random = Math.random) {
+  // Sleep ends each dozing round. Draw how many awake moves lead up to it.
+  const minimum = dozeEnabled ? 0 : 1;
+  const count = minimum + Math.floor(random() * (breakKeys.length - minimum + 1));
+  const round = [];
+  const remaining = [...breakKeys];
+  while (round.length < count) {
+    const choices = round.length ? remaining : remaining.filter(key => key !== lastPlayed);
+    const next = choices[Math.floor(random() * choices.length)];
+    round.push(next);
+    remaining.splice(remaining.indexOf(next), 1);
+  }
+  return round;
+}
+
+export function idleBreakStrength(key, age) {
+  const progress = age / IDLE_BREAK_MS[key];
+  const edge = Math.max(0, Math.min(1, progress / 0.36, (1 - progress) / 0.35));
+  return edge * edge * (3 - 2 * edge);
+}
 
 export const COMPANION_GESTURES = Object.freeze({
   shy: 1700, turnPage: 980, bookmark: 1400, done: 1150, sigh: 1100, pet: 1250, receive: 1050, notice: 1350,

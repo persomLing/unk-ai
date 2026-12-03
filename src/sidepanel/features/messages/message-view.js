@@ -31,10 +31,13 @@ import { decorateChartBlocks, mountChartBlocks, preserveMountedCharts } from '..
 import '../charts/chart-blocks.css';
 import { decorateMermaidBlocks } from './mermaid-blocks.js';
 import './mermaid-blocks.css';
+import { decorateSvgBlocks } from './svg-blocks.js';
+import './svg-blocks.css';
 import { bindReadingInteractions, enhanceReadingBlocks } from './reading-enhancements.js';
 import './reading-enhancements.css';
 import { bindTableCellTooltips, decorateTableBlocks } from './table-blocks.js';
 import { detachMessageIllustrations, generatedImagesMarkup, illustrationNote, imageReplyPlaceholder, replaceMessageIllustrations, restoreMessageIllustrations, videoIllustrationNote } from '../illustration/illustration-view.js';
+import { decorateImageHandoffBlocks } from '../illustration/image-handoff.js';
 import '../illustration/illustration-inline.css';
 import { decoratePageCitations } from '../page-reading/page-citation-locate.js';
 
@@ -103,14 +106,16 @@ function renderedContent(content, streaming, ownerDocument) {
   return fragment;
 }
 
-export function renderMessageContent(container, content, streaming = false, { textOnly = false, fundMode = false, exportMode = false, renderStaticChartSvg = null, citationContext = null } = {}) {
+export function renderMessageContent(container, content, streaming = false, { textOnly = false, fundMode = false, exportMode = false, hasImageModel = false, renderStaticChartSvg = null, citationContext = null } = {}) {
   if (!container) return;
   const fragment = renderedContent(content, streaming, container.ownerDocument);
   if (textOnly) fragment.querySelectorAll('picture, img, audio, video').forEach(node => node.remove());
   decorateChartBlocks(fragment, { streaming, exportMode, renderStaticSvg: renderStaticChartSvg });
   if (fundMode) enhanceFundMarkdown(fragment, { streaming, useECharts: true, exportMode, renderStaticChartSvg });
   decorateMermaidBlocks(fragment, { streaming, exportMode });
+  decorateSvgBlocks(fragment, { streaming, exportMode });
   enhanceReadingBlocks(fragment, { streaming, exportMode });
+  decorateImageHandoffBlocks(fragment, { streaming, exportMode: Boolean(exportMode || textOnly), hasImageModel });
   if (citationContext || exportMode || String(content || '').includes('[[')) {
     decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
   }
@@ -134,7 +139,7 @@ export function renderMessageContent(container, content, streaming = false, { te
   });
   if (!streaming) {
     container.querySelectorAll('pre code').forEach((block) => {
-      if (!block.closest?.('.unk-chart-source, .mermaid-vis-source')) {
+      if (!block.closest?.('.unk-chart-source, .mermaid-vis-source, .svg-vis-source')) {
         hljs.highlightElement(block);
       }
     });
@@ -443,15 +448,17 @@ export function paintConversationMessage(article, message, options = {}) {
   const content = cache.get('body').node;
   const citationContext = options.citationContext || null;
   const citationKey = JSON.stringify(citationContext);
+  const hasImageModel = Boolean(options.hasImageModel);
   if (galleryChanged) replaceMessageIllustrations(content, gallery ? nodeFromMarkup(article.ownerDocument, gallery) : null);
-  if (galleryChanged || previous?.content !== message.content || previous?.status !== status || previous?.citationKey !== citationKey) {
+  if (galleryChanged || previous?.content !== message.content || previous?.status !== status || previous?.citationKey !== citationKey || previous?.hasImageModel !== hasImageModel) {
     renderMessageContent(content, message.content, status === 'streaming', {
       textOnly: Boolean(options.textOnly),
       fundMode: Boolean(message.fundMode),
+      hasImageModel,
       citationContext,
     });
   } else syncMessageDecorations(article);
-  articlePaints.set(article, { parts: cache, gallery, status, content: message.content, citationKey });
+  articlePaints.set(article, { parts: cache, gallery, status, content: message.content, citationKey, hasImageModel });
   if (finished) finishReplyMotion(article, hadCursor);
   if (!previous || status !== 'complete') return;
 
@@ -484,13 +491,14 @@ export function updateStreamingMessage({
   followToPage,
   showSuggestions = false,
   imageLayout,
+  hasImageModel = false,
   citationContext = null,
 }) {
   if (!message || !article) return false;
   if ((message.status || 'complete') !== 'streaming') {
     const position = captureViewPosition(conversationView, messagesElement);
     if (articlePaints.has(article)) {
-      paintConversationMessage(article, message, { showSuggestions, frameActions, allowImageReference, imageLayout, citationContext });
+      paintConversationMessage(article, message, { showSuggestions, frameActions, allowImageReference, imageLayout, hasImageModel, citationContext });
       restoreViewPosition(conversationView, messagesElement, position, followToPage);
       return true;
     }
@@ -499,6 +507,7 @@ export function updateStreamingMessage({
     if (!rendered) return false;
     renderMessageContent(rendered.querySelector('[data-message-content]'), message.content, false, {
       fundMode: Boolean(message.fundMode),
+      hasImageModel,
       citationContext,
     });
     hydrateIcons(rendered);
@@ -513,6 +522,7 @@ export function updateStreamingMessage({
   if (!painted || painted.content !== message.content) {
     renderMessageContent(contentElement, message.content, true, {
       fundMode: Boolean(message.fundMode),
+      hasImageModel,
       citationContext,
     });
   }

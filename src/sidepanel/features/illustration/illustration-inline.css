@@ -12,3 +12,86 @@
   max-width: 100%;
   white-space: normal;
 }
+
+.image-command-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+}
+
+.image-handoff-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.image-handoff-text .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--teal);
+  flex-shrink: 0;
+}
+
+.image-handoff-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-pill);
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.image-handoff-btn .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.image-handoff-btn:hover {
+  background: color-mix(in srgb, var(--teal) 18%, transparent);
+  border-color: var(--teal);
+}
+
+.image-handoff-btn:active {
+  transform: scale(0.98);
+}
+
+.image-handoff-skeleton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px 11px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--accent-line);
+  background: var(--surface-alt);
+  color: var(--teal);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.image-handoff-skeleton-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal);
+  opacity: 0.7;
+}

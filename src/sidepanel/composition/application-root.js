@@ -15,10 +15,10 @@ import { createVideoContextProvider } from '../features/video-notes/transcript-c
 import { createVideoNotesCommand } from '../features/video-notes/video-notes-command.js';
 import { readVideoTranscript as readTranscriptFromPort } from '../features/video-notes/video-reading-client.js';
 import { captureVideoStill, scanVideoPage } from '../features/video-notes/video-scan-client.js';
-import { createImageIllustration } from '../features/illustration/image-illustration.js';
 import { createVideoIllustration } from '../features/video-notes/video-illustration.js';
 import { settleInterruptedIllustrations } from '../features/illustration/illustration-lifecycle.js';
 import { createImageReply } from '../features/illustration/image-reply.js';
+import { createConversationAutoTitle } from '../features/history/conversation-auto-title.js';
 import { directImageForMessage } from '../../utils/image-generation-command.js';
 
 export function readingDiagnosticEvidence(page) {
@@ -32,6 +32,8 @@ export function readingDiagnosticEvidence(page) {
 export function createSidepanelApplication({ state, conversationSaver, browser, agentSlot,
   modelGateway = createModelGateway(), contextProviders = [],
   textOnly = false, suggestionsEnabled = () => true,
+  autoTitleEnabled = () => false, loadConversation = null, writeConversation = null,
+  isManuallyRenamed = () => false, onAutoTitleUpdated = () => {},
   readVideoTranscript = (target, options) => readTranscriptFromPort(browser?.connect, target, options),
   scanVideo = (offer, options) => scanVideoPage(browser?.connect, offer, options),
   researchTools = createResearchToolSession, fundTools = createFundToolSession, researchOptions = {}, recordDiagnostic = () => {}, nowMs = Date.now, ...ports }) {
@@ -85,8 +87,6 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   const getIllustrationConfig = () => ({ ...state.config,
     selectedModelId: state.selectedModelId || state.config?.selectedModelId,
     selectedEffort: state.selectedEffort || state.config?.selectedEffort });
-  const illustration = createImageIllustration({ repository, modelGateway, getConfig: getIllustrationConfig,
-    makeId: ports.makeId, isCurrent: ref => state.conversation?.id === ref.conversationId });
   const videoIllustration = createVideoIllustration({ repository, modelGateway, getConfig: getIllustrationConfig,
     captureFrame: diagnostics.wrap((input, options) => captureVideoStill(browser?.connect, input, options), {
       event: 'diagnostic', source: 'diagnostics', stage: 'capture',
@@ -97,29 +97,40 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
         frameCount: result?.outcome === 'captured' ? 1 : 0 }),
     }),
     makeId: ports.makeId, now: nowMs, recordDiagnostic, isCurrent: ref => state.conversation?.id === ref.conversationId });
-  const cancelIllustrations = assistantId => {
-    const chat = illustration.cancel(assistantId), video = videoIllustration.cancel(assistantId);
-    return chat || video;
-  };
+  const cancelIllustrations = assistantId => videoIllustration.cancel(assistantId);
+  const conversationAutoTitle = createConversationAutoTitle({
+    modelGateway,
+    getProfile: () => ports.profileFor?.(undefined, undefined, { allowDefaultModel: true }),
+    getConversation: () => state.conversation,
+    loadConversation,
+    writeConversation,
+    enqueueSave: conversationSaver?.enqueue ? operation => conversationSaver.enqueue(operation) : null,
+    isManuallyRenamed,
+    onTitleUpdated: onAutoTitleUpdated,
+    enabled: () => !textOnly && Boolean(autoTitleEnabled()),
+    makeId: ports.makeId,
+    now: ports.now,
+  });
   const conversations = Object.freeze({ ...conversationService,
     stopActiveReply() { const cancelled = cancelIllustrations(); return conversationService.stopActiveReply() || cancelled; },
   });
   runner.subscribe(event => { try { diagnostics.observe(event); } catch { /* UI remains independent of diagnostics. */ }
     const typed = { ...event, type: `run:${event.type}` };
     if (!textOnly) {
-      try { illustration.handle(typed); } catch { /* Optional decoration cannot affect the run. */ }
       try { videoIllustration.handle(typed); } catch { /* Optional decoration cannot affect the run. */ }
+      try { conversationAutoTitle.handleRunEvent(typed); } catch { /* Optional auto-title cannot affect the run. */ }
     }
     emit(typed); });
   return Object.freeze({ conversations, runner, repository, contextService, contextAssembler, modelGateway,
     cancelIllustrations, cancelSuggestions: chatService.cancelSuggestions, videoFrameRecovery: videoNotes.recovery,
+    onConversationLeave: conversation => conversationAutoTitle.onConversationLeave(conversation),
+    cancelAutoTitle: id => conversationAutoTitle.cancel(id),
     reconcileIllustrations(conversation) {
-      const changed = settleInterruptedIllustrations(conversation, assistantId => illustration.active(conversation.id, assistantId)
-        || videoIllustration.active(conversation.id, assistantId));
+      const changed = settleInterruptedIllustrations(conversation, assistantId => videoIllustration.active(conversation.id, assistantId));
       if (changed) conversationSaver.schedule(conversation);
       return changed;
     },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    dispose() { conversations.dispose(); runner.dispose(); videoNotes.dispose(); illustration.dispose(); videoIllustration.dispose(); diagnostics.dispose(); chatService.dispose(); contextService.dispose(); void contextAssembler.dispose(); listeners.clear(); },
+    dispose() { conversations.dispose(); runner.dispose(); videoNotes.dispose(); videoIllustration.dispose(); conversationAutoTitle.dispose(); diagnostics.dispose(); chatService.dispose(); contextService.dispose(); void contextAssembler.dispose(); listeners.clear(); },
   });
 }

@@ -67,6 +67,44 @@
 }
 .message-content blockquote.reading-callout.tone-caution .reading-callout-head { color: var(--danger); }
 
+/* Subtle bottom-left code block source attribution caption */
+.message-content pre.has-code-source {
+  margin-bottom: 5px;
+}
+.message-content .message-code-block pre.has-code-source {
+  margin-bottom: 0;
+}
+.message-content .reading-code-source {
+  margin: 4px 0 10px;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: left;
+}
+.message-content pre.has-code-source + .reading-code-source {
+  margin: 0 0 12px;
+}
+.message-content .message-code-block > .reading-code-source {
+  margin: 5px 0 0;
+}
+.message-content .reading-code-source strong {
+  font-weight: 500;
+  color: inherit;
+}
+.message-content .reading-code-source a {
+  color: var(--teal);
+  text-decoration: none;
+  font-weight: 500;
+}
+.message-content .reading-code-source a:hover {
+  text-decoration: underline;
+}
+.message-content .reading-code-source code {
+  font-size: 0.95em;
+  padding: 0 3px;
+}
+
 /* Horizontal steps card */
 .reading-steps-card,
 .reading-interactive-card {

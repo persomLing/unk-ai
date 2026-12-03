@@ -12,12 +12,12 @@ import { requestTokenUsage, reconcileActualTokenUsage } from '../utils/token-usa
 import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.js';
 
 export const MODEL_PURPOSES = Object.freeze([
-  'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
+  'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
 ]);
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
   answer: 120000, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
-  'research-decision': 8000, 'web-search': 25000, 'web-fetch': 25000, compression: 30000, suggestions: 15000,
+  'research-decision': 8000, 'web-search': 25000, 'web-fetch': 25000, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
   'video-summary': 60000, 'video-frame-transcript': 45000, 'image-generation': IMAGE_TURN_TIMEOUT_MS, 'illustration-plan': 15000,
 });
 
@@ -26,7 +26,7 @@ const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
   'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'];
 // These requests use small classification budgets by default. Video outlining
 // may explicitly use reasoning under the frozen model's supported settings.
-const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions']);
+const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title']);
 const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', ...MODEL_FIELDS];
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
   'fallback', 'body-started', 'body-completed', 'completed', 'failed', 'cancelled'].map(value => `transport.${value}`));
@@ -235,9 +235,10 @@ export function createModelGateway({
       const timeoutMs = purpose === 'image-generation' ? Math.min(requestedTimeout, IMAGE_TURN_TIMEOUT_MS) : requestedTimeout;
       const defaultTokens = ['answer', 'agent-decision', 'suggestions'].includes(purpose) ? config.maxTokens
         : purpose === 'visual-decision' ? 400
-          : purpose === 'research-decision' ? 120
-            : purpose === 'illustration-plan' ? 1000
-              : config.maxTokens ? Math.min(4000, config.maxTokens) : undefined;
+          : purpose === 'conversation-title' ? 80
+            : purpose === 'research-decision' ? 120
+              : purpose === 'illustration-plan' ? 1000
+                : config.maxTokens ? Math.min(4000, config.maxTokens) : undefined;
       const defaultTemperature = purpose === 'compression' ? undefined
         : (NON_REASONING_PURPOSES.has(purpose) || ['agent-decision', 'research-decision'].includes(purpose)) ? 0 : config.temperature;
       const reasoningOverride = config.reasoningEnabled === true && purpose === 'video-summary'

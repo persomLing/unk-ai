@@ -43,13 +43,30 @@ export function videoTarget(value, { documentRequired = false } = {}) {
 export function captureVideoRequest(value) {
   if (!value || value.kind !== 'video-notes' || value.version !== 1) throw invalid();
   const illustration = VIDEO_ILLUSTRATION_MODES.includes(value.illustration) ? value.illustration : 'off';
+  const explicitTarget = value.explicitTarget === true;
+  const rejectionReason = typeof value.rejectionReason === 'string' ? value.rejectionReason.trim().slice(0, 400) : '';
+  if (rejectionReason) {
+    let target = null;
+    if (value.target) {
+      try { target = videoTarget(value.target); } catch { target = null; }
+    }
+    return { kind: 'video-notes', version: 1, ...(target ? { target } : {}), ...(explicitTarget ? { explicitTarget: true } : {}), illustration, rejectionReason };
+  }
   const target = videoTarget(value.target);
   if (value.frameFallback === true) {
+    if (value.parts !== undefined) throw invalid();
     const frameOffer = validateVideoResult(value.frameOffer, target);
     if (frameOffer.kind !== 'unavailable' || !['no-subtitles', 'empty-subtitles'].includes(frameOffer.reason)) throw invalid();
-    return { kind: 'video-notes', version: 1, target: frameOffer.target, illustration, frameFallback: true, frameOffer };
+    return { kind: 'video-notes', version: 1, target: frameOffer.target, ...(explicitTarget ? { explicitTarget: true } : {}), illustration, frameFallback: true, frameOffer };
   }
-  return { kind: 'video-notes', version: 1, target, illustration };
+  let parts;
+  if (value.parts !== undefined) {
+    if (!explicitTarget || !Array.isArray(value.parts) || value.parts.length < 2 || value.parts.length > 5) throw invalid();
+    parts = value.parts.map(Number);
+    if (parts.some(p => !integer(p) || p > 99999) || new Set(parts).size !== parts.length) throw invalid();
+    for (let i = 1; i < parts.length; i++) if (parts[i] <= parts[i - 1]) throw invalid();
+  }
+  return { kind: 'video-notes', version: 1, target, ...(explicitTarget ? { explicitTarget: true } : {}), ...(parts ? { parts } : {}), illustration };
 }
 
 export function normalizeVideoCues(values, duration) {
@@ -121,6 +138,84 @@ export function validateVideoResult(value, expectedTarget) {
       resolution: coverage.resolution, coveredMs, gaps: gaps.slice(0, 8), gapCount: gaps.length } };
 }
 
+export function isMultiVideoTranscript(value) {
+  return Boolean(value && value.version === 1 && value.kind === 'multi-ready');
+}
+
+function formatPartsShort(parts) {
+  const list = [...new Set(parts)].sort((a, b) => a - b);
+  const groups = [];
+  let start = list[0], end = list[0];
+  for (let i = 1; i < list.length; i++) {
+    if (list[i] === end + 1) end = list[i];
+    else {
+      groups.push(start === end ? `P${start}` : `P${start}–P${end}`);
+      start = end = list[i];
+    }
+  }
+  groups.push(start === end ? `P${start}` : `P${start}–P${end}`);
+  return groups.join('、');
+}
+
+export function validateVideoBundleResult(value, expectedTarget) {
+  if (!isMultiVideoTranscript(value) || !Array.isArray(value.episodes) || value.episodes.length < 1 || value.episodes.length > 5) throw invalid();
+  const target = videoTarget(value.target, { documentRequired: true });
+  if (expectedTarget) assertPageTarget(expectedTarget, target);
+  const video = value.video;
+  if (!video || video.platform !== 'bilibili' || !/^BV[a-zA-Z0-9]{10}$/.test(video.bvid || '')
+    || !integer(video.aid) || !integer(video.part) || !field(video.title, 512)
+    || (video.partCount !== undefined && (!integer(video.partCount) || video.partCount > 99999))
+    || !Array.isArray(video.parts) || video.parts.length < 2 || video.parts.length > 5
+    || !Number.isFinite(video.duration) || video.duration <= 0
+    || !Number.isFinite(Date.parse(value.capturedAt))) throw invalid();
+  const parts = video.parts.map(Number);
+  const parsed = parseVideoUrl(target.url);
+  if ((parsed.bvid && parsed.bvid !== video.bvid) || (parsed.aid && parsed.aid !== video.aid)
+    || !parts.includes(parsed.part) || !parts.includes(video.part)
+    || parts.some(p => !integer(p) || p > 99999) || new Set(parts).size !== parts.length) throw invalid();
+  for (let i = 1; i < parts.length; i++) if (parts[i] <= parts[i - 1]) throw invalid();
+  const seenParts = new Set();
+  const episodes = value.episodes.map(entry => {
+    const ep = validateVideoResult(entry);
+    if (ep.kind !== 'ready' || ep.video.bvid !== video.bvid || ep.video.aid !== video.aid
+      || !parts.includes(ep.video.part) || seenParts.has(ep.video.part)) throw invalid();
+    seenParts.add(ep.video.part);
+    return ep;
+  });
+  const missingEpisodes = [];
+  if (value.missingEpisodes !== undefined) {
+    if (!Array.isArray(value.missingEpisodes) || value.missingEpisodes.length > 5) throw invalid();
+    for (const item of value.missingEpisodes) {
+      if (!item || !integer(item.part) || !parts.includes(item.part) || seenParts.has(item.part)
+        || !['no-subtitles', 'empty-subtitles', 'non-speech'].includes(item.reason)) throw invalid();
+      seenParts.add(item.part);
+      missingEpisodes.push({
+        part: item.part,
+        ...(field(item.title, 256) ? { title: field(item.title, 256) } : {}),
+        reason: item.reason,
+      });
+    }
+  }
+  return {
+    version: 1,
+    kind: 'multi-ready',
+    target,
+    video: {
+      platform: 'bilibili',
+      bvid: video.bvid,
+      aid: video.aid,
+      part: video.part,
+      parts,
+      title: field(video.title, 512),
+      duration: video.duration,
+      ...(video.partCount !== undefined ? { partCount: video.partCount } : {}),
+    },
+    episodes,
+    ...(missingEpisodes.length ? { missingEpisodes } : {}),
+    capturedAt: value.capturedAt,
+  };
+}
+
 export function hasVideoTranscript(attachments) {
   return Array.isArray(attachments) && attachments.some(item => item?.type === 'video-transcript');
 }
@@ -130,7 +225,9 @@ export function selectedVideoTranscript(attachments, { agentTask = false } = {})
   if (!values.length) return null;
   if (agentTask) throw videoError('VIDEO_AGENT_UNSUPPORTED', '视频字幕当前仅支持普通问答，请退出页面操作模式，或移除字幕附件。');
   if (values.length !== 1) throw invalid();
-  const value = validateVideoResult(values[0].videoTranscript);
+  const raw = values[0].videoTranscript;
+  if (isMultiVideoTranscript(raw)) return validateVideoBundleResult(raw);
+  const value = validateVideoResult(raw);
   if (value.kind !== 'ready') throw invalid();
   return value;
 }
@@ -144,18 +241,31 @@ export function createVideoAttachment(value) {
     size: new TextEncoder().encode(JSON.stringify(transcript)).byteLength, videoTranscript: transcript };
 }
 
+export function createVideoBundleAttachment(value) {
+  const bundle = validateVideoBundleResult(value);
+  return { type: 'video-transcript',
+    id: 'video-multi:' + bundle.video.bvid + ':' + bundle.video.parts.join('-') + ':' + bundle.capturedAt,
+    name: videoCaptionTitle(bundle.video, 'multi'),
+    size: new TextEncoder().encode(JSON.stringify(bundle)).byteLength, videoTranscript: bundle };
+}
+
 export function videoDisplayTitle(video) {
   return field(video.partTitle, 256) || field(video.title, 512);
 }
 
 export function videoCaptionTitle(video, kind) {
+  if (Array.isArray(video.parts) && video.parts.length > 1) {
+    return field(video.title, 512) + ' · ' + formatPartsShort(video.parts)
+      + (video.partCount ? '/' + video.partCount : '') + ' 字幕';
+  }
   return videoDisplayTitle(video) + ' · P' + video.part
     + (video.partCount ? '/' + video.partCount : '') + (kind === 'visual' ? ' 画面识别' : ' 字幕');
 }
 
 /** Shareable fallback; only the original video/P and subtitle time are encoded. */
 export function videoPageUrl(video) {
-  return 'https://www.bilibili.com/video/' + video.bvid + '/?p=' + video.part;
+  const id = video.bvid || (integer(video.aid) ? 'av' + video.aid : '');
+  return 'https://www.bilibili.com/video/' + id + '/?p=' + video.part;
 }
 
 export function videoTimestampUrl(video, startMs) {

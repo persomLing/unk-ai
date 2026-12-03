@@ -1,9 +1,16 @@
 import { createCompanionPainter, SLEEP_BUBBLE_MS } from './reading-companion-art.js';
-import { advanceGesture, COMPANION_DOZE_DELAY, projectCompanion, requestGesture, strokeHair, whisperReady } from './reading-companion-state.js';
+import {
+  advanceGesture, IDLE_BREAK_MS, MIN_AWAKE_IDLE_GAP, idleBreakDelay, idleBreakStrength, planIdleRound,
+  projectCompanion, requestGesture, strokeHair, whisperReady,
+} from './reading-companion-state.js';
 import { observeCompanionScroll } from './reading-companion-scroll.js';
+import { SLEEP_SETTLE_MS, workMotionDelay } from './companion-sprite-motion.js';
+
+const WORK_SETTLE_MS = 800;
+const gestureCooldown = new Map([['notice', 15000], ['pet', 8000], ['bookmark', 8000], ['receive', 5000]]);
 
 /** A local UI projection. The composer owns the draft, selection and submission. */
-export function createReadingCompanion({ button, panel, input, messages, view, occluders }) {
+export function createReadingCompanion({ button, panel, input, messages, view, occluders, createPainter = createCompanionPainter }) {
   const document = button.ownerDocument;
   const win = document.defaultView;
   const root = document.documentElement;
@@ -11,28 +18,39 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
   const controller = new AbortController();
   const listener = { signal: controller.signal };
   const passive = { ...listener, passive: true };
-  const paint = createCompanionPainter(button.querySelector('canvas'), button.querySelector('.companion-hit'));
+  const paint = createPainter(button.querySelector('canvas'), button.querySelector('.companion-hit'));
   if (!paint) {
     button.hidden = true;
     return { accepted() {}, project() {}, receive() {}, dispose() {} };
   }
-  const neutral = { x: 0, y: 0, curious: 0, reading: 0, thinking: 0, writing: 0, drawing: 0, drowsy: 0, scrollY: 0 };
+  const neutral = { x: 0, y: 0, curious: 0, reading: 0, thinking: 0, writing: 0, drawing: 0, drowsy: 0,
+    scrollY: 0, drink: 0, lookAround: 0, hum: 0, idleProgress: 0 };
+  const breaks = Object.keys(IDLE_BREAK_MS);
   const pose = { ...neutral };
   const work = ['reading', 'thinking', 'writing', 'drawing'];
   let scene = projectCompanion(null, {});
   let gesture = null, stroke = null, workStart = 0, lastWhisper = -Infinity;
-  let idleStart = -Infinity, idleFrame, glance = false, lateGreetingTried = false;
+  let shownWork = 'idle', phaseSince = 0;
+  const lastGesture = new Map();
+  let idleFrame, idleDeferred = false, lateGreetingTried = false;
   let aim = { x: 0, y: 0 };
   let selectionGaze = { x: 0, y: -1 };
-  let origin, raf, previous, idleTimer, typingTimer, hoverTimer, selectionTimer, whisperTimer, pokeResetTimer;
+  let bounds, lastPointer = null, hovering = false;
+  let raf, previous, idleTimer, typingTimer, hoverTimer, focusTimer, selectionTimer, whisperTimer, pokeResetTimer;
   let composing = false, typing = false, marked = false, inView = false, animated = false;
   let dozeEnabled = true, scrollEnabled = true, accentsEnabled = true;
   let dozing = false, lastActivity = win.performance.now();
-  let sleepBreathStart = -Infinity;
+  let idleRound, idleWait, lastPlayed = null, awakeCooldownUntil = -Infinity;
+  let activeBreak = null, breakStartedAt = 0, breakEndedAt = null;
+  resetIdleRound();
+  let sleepStart = -Infinity, sleepBreathStart = -Infinity;
+  let sleepArtRequested = false;
+  let wakeStart = 0, wakingFrom = 0;
+  let blinkStart = -Infinity, blinkTimer = null;
   let scrollUntil = -Infinity, scrollNodAt = -Infinity, scrollDirection = 0;
   const scrollReading = observeCompanionScroll({ view, messages, signal: controller.signal,
-    enabled: () => animated && scrollEnabled && !typing && !composing,
-    onActivity: userActivity,
+    enabled: () => animated && !dozing && scrollEnabled && !typing && !composing,
+    onActivity() { if (animated && !dozing) resetIdleClock(); },
     onGlance(direction, nod) {
       const now = win.performance.now();
       scrollUntil = now + 480;
@@ -68,7 +86,7 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
 
   function showWhisper(text) {
     const now = win.performance.now();
-    if (!animated || !whisper || !whisperReady(lastWhisper, now)) return;
+    if (!animated || dozing || !whisper || !whisperReady(lastWhisper, now)) return;
     lastWhisper = now;
     win.clearTimeout(whisperTimer);
     whisper.textContent = text;
@@ -82,10 +100,10 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
   }
 
   function draw(now) {
-    return paint({ now, pose, gesture, selectionGaze, idleAge: now - idleStart,
-      mode: animated && accentsEnabled ? scene.mode : null, scrollNodAge: now - scrollNodAt,
-      workAge: Math.max(0, now - workStart), sleepBreathAge: now - sleepBreathStart,
-      glance, dark: animated && lastTheme === 'dark', animated });
+    return paint({ now, pose, gesture, selectionGaze,
+      mode: animated && !dozing && accentsEnabled ? scene.mode : null, scrollNodAge: now - scrollNodAt,
+      workAge: Math.max(0, now - workStart), sleepBreathAge: now - sleepBreathStart, blinkAge: now - blinkStart,
+      waking: wakingFrom > 0, wakingFrom, hovering, dark: animated && lastTheme === 'dark', animated });
   }
 
   function wake() {
@@ -106,79 +124,188 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     const scrollTarget = now < scrollUntil ? scrollDirection : 0;
     pose.scrollY += (scrollTarget - pose.scrollY) * follow;
     if (Math.abs(scrollTarget - pose.scrollY) < 0.008) pose.scrollY = scrollTarget;
-    const sleepTarget = Number(dozing);
-    pose.drowsy += (sleepTarget - pose.drowsy) * (1 - Math.exp(-elapsed / (dozing ? 360 : 100)));
-    if (Math.abs(sleepTarget - pose.drowsy) < 0.008) pose.drowsy = sleepTarget;
+    pose.drowsy = sleepProgress(now);
+    if (dozing && pose.drowsy === 1 && sleepBreathStart === -Infinity) scheduleSleepBreath(now);
     pose.x += (x - pose.x) * follow;
     pose.y += (y - pose.y) * follow;
     pose.curious += (Number(typing) - pose.curious) * lean;
+    // The runner can pass through several short preparation/tool phases. Keep the
+    // settled pose until a new phase lasts long enough to read as an action.
+    const workDue = phaseSince + WORK_SETTLE_MS;
+    if (!dozing && shownWork !== scene.activity && now >= workDue) {
+      shownWork = scene.activity;
+      workStart = phaseSince;
+    }
     let settling = 0;
     for (const key of work) {
-      const target = Number(scene.activity === key);
+      const target = Number(!dozing && shownWork === key);
       pose[key] += (target - pose[key]) * lean;
       if (Math.abs(target - pose[key]) < 0.004) pose[key] = target;
       settling += Math.abs(target - pose[key]);
     }
     gesture = advanceGesture(gesture, now);
+    if (idleDeferred && canRest()) scheduleIdle();
+    if (activeBreak && now - breakStartedAt >= IDLE_BREAK_MS[activeBreak]) {
+      pose[activeBreak] = 0;
+      pose.idleProgress = 0;
+      activeBreak = null;
+      breakEndedAt = now;
+      if (!dozeEnabled) awakeCooldownUntil = now + MIN_AWAKE_IDLE_GAP;
+      if (idleRound.length) idleWait = idleBreakDelay(dozeEnabled ? 'between' : 'awake');
+      else if (dozeEnabled) idleWait = idleBreakDelay('beforeSleep');
+      scheduleIdle();
+    }
+    if (activeBreak) {
+      pose.idleProgress = Math.max(0, (now - breakStartedAt) / IDLE_BREAK_MS[activeBreak]);
+      for (const key of breaks) pose[key] = key === activeBreak ? idleBreakStrength(key, now - breakStartedAt) : 0;
+    } else if (breaks.some(key => pose[key])) {
+      // Ease out on a small pointer movement. A deliberate gesture or new task owns the hands immediately.
+      const release = canRest() && !dozing ? Math.exp(-elapsed / 65) : 0;
+      for (const key of breaks) {
+        pose[key] *= release;
+        if (pose[key] < .005) pose[key] = 0;
+      }
+      if (!breaks.some(key => pose[key])) pose.idleProgress = 0;
+    }
     const springMoving = draw(now);
     previous = now;
+    const workDelay = dozing ? Infinity : Math.min(workMotionDelay(shownWork, now - workStart),
+      shownWork === scene.activity ? Infinity : Math.max(0, workDue - now));
     if (Math.abs(x - pose.x) + Math.abs(y - pose.y) + Math.abs(Number(typing) - pose.curious) > 0.007
-        || scene.activity !== 'idle' || gesture || settling || scrollTarget || pose.scrollY || now - scrollNodAt < 650
-        || (!dozing && (pose.drowsy || (springMoving && now - idleStart >= 1900)))) wake();
-    else if (now - idleStart < 1900 || (dozing && (pose.drowsy < 1 || springMoving || now - sleepBreathStart < SLEEP_BUBBLE_MS)))
+        || gesture || settling || scrollTarget || pose.scrollY || now - scrollNodAt < 650
+        || now - blinkStart < 240
+        || (dozing && pose.drowsy < 1)
+        || (!dozing && (pose.drowsy || (!activeBreak && springMoving)))) wake();
+    else if (activeBreak || breaks.some(key => pose[key])) idleFrame = win.setTimeout(wake, 26);
+    else if (dozing && (springMoving || now - sleepBreathStart < SLEEP_BUBBLE_MS))
       idleFrame = win.setTimeout(wake, 90);
+    else if (Number.isFinite(workDelay)) idleFrame = win.setTimeout(wake, workDelay);
     else previous = 0;
   }
 
   function play(key) {
     const now = win.performance.now();
-    if (!animated) return false;
-    userActivity();
+    if (!animated || dozing) return false;
+    const cooldown = gestureCooldown.get(key);
+    if (cooldown && now - (lastGesture.get(key) ?? -Infinity) < cooldown) return false;
+    if (key !== 'notice') resetIdleClock();
     const next = requestGesture(gesture, key, now);
     if (next === gesture) return false;
     gesture = next;
+    if (cooldown && gesture.key === key) lastGesture.set(key, now);
     wake();
     return gesture.key === key;
   }
 
-  function userActivity() {
-    if (!animated) return;
+  function resetIdleRound() {
+    activeBreak = breakEndedAt = null;
+    idleRound = planIdleRound(dozeEnabled, lastPlayed);
+    idleWait = idleBreakDelay(idleRound.length ? 'first' : 'sleepOnly');
+  }
+
+  function resetIdleClock(restart = false) {
     lastActivity = win.performance.now();
-    if (dozing) {
-      dozing = false;
+    if (restart || dozing || activeBreak || breakEndedAt !== null) {
+      if (activeBreak) wake();
+      resetIdleRound();
       scheduleIdle();
+    }
+  }
+
+  // A model or storage callback may update the scene while she sleeps. Only the
+  // panel's user-input/return events release the nap and display that current scene.
+  function userActivity(event) {
+    if (!event.isTrusted || document.hidden || (!animated && !dozing)) return;
+    resetIdleClock();
+    if (dozing) {
+      leaveNap(lastActivity);
+      workStart = lastActivity;
+      scheduleIdle();
+      scheduleBlink();
       wake();
     }
   }
 
-  function canDoze() {
-    return dozeEnabled && !scene.busy && !gesture && !typing && !composing;
+  function canRest() {
+    return !scene.busy && !gesture && !typing && !composing;
   }
-  function sleepBreath() {
-    sleepBreathStart = win.performance.now();
-    wake();
-    // Park the canvas between exhalations. Activity and preference changes cancel this timeout.
-    idleTimer = win.setTimeout(sleepBreath, SLEEP_BUBBLE_MS + 16000);
+  function scheduleBlink() {
+    if (!animated || dozing || blinkTimer !== null) return;
+    blinkTimer = win.setTimeout(() => {
+      blinkTimer = null;
+      blinkStart = win.performance.now();
+      wake();
+      scheduleBlink();
+    }, 2700 + Math.random() * 3800);
+  }
+  function stopBlink() {
+    win.clearTimeout(blinkTimer);
+    blinkTimer = null;
+    blinkStart = -Infinity;
+  }
+  function sleepProgress(now) {
+    if (dozing) return Math.max(0, Math.min(1, (now - sleepStart) / SLEEP_SETTLE_MS));
+    if (!wakingFrom) return 0;
+    const t = Math.min(1, Math.max(0, (now - wakeStart) / (220 + 240 * wakingFrom)));
+    if (t === 1) wakingFrom = 0;
+    return wakingFrom * (1 - t * t * (3 - 2 * t));
+  }
+  function leaveNap(now) {
+    wakingFrom = pose.drowsy;
+    wakeStart = now;
+    dozing = false;
+    sleepStart = sleepBreathStart = -Infinity;
+  }
+  function scheduleSleepBreath(now) {
+    // The bubbles have their own clock after the head is down. Uncovering a nap
+    // resumes that clock, including its quiet stretch between exhalations.
+    const period = SLEEP_BUBBLE_MS + 16000;
+    const age = Math.max(0, now - sleepStart - SLEEP_SETTLE_MS) % period;
+    sleepBreathStart = now - age;
+    idleTimer = win.setTimeout(() => {
+      if (!animated || !dozing) return;
+      scheduleSleepBreath(win.performance.now());
+      wake();
+    }, period - age);
   }
   function scheduleIdle() {
+    if (dozing) return;
     win.clearTimeout(idleTimer);
-    const nextBreath = 4600 + Math.random() * 3400;
-    const remaining = COMPANION_DOZE_DELAY - (win.performance.now() - lastActivity);
+    idleDeferred = false;
+    if (!animated || scene.busy || hovering || activeBreak) return;
+    const napNext = idleRound.length === 0;
+    if (napNext && !dozeEnabled) return;
+    const shouldWarm = napNext && !sleepArtRequested && paint.prepareSleep;
+    // Each pause starts at the preceding action's actual return to neutral.
+    const deadline = () => Math.max((breakEndedAt ?? lastActivity) + idleWait,
+      dozeEnabled ? -Infinity : awakeCooldownUntil);
+    const delay = deadline() - (shouldWarm ? 3000 : 0) - win.performance.now();
     idleTimer = win.setTimeout(() => {
-      if (!animated) return;
-      if (canDoze() && win.performance.now() - lastActivity >= COMPANION_DOZE_DELAY) {
-        dozing = true;
-        idleStart = -Infinity;
-        sleepBreath();
+      if (!animated || scene.busy || hovering) return;
+      if (!canRest()) { idleDeferred = true; return; }
+      const now = win.performance.now();
+      const due = deadline();
+      if (shouldWarm && now >= due - 3000) {
+        sleepArtRequested = true;
+        paint.prepareSleep();
+      }
+      if (now < due) {
+        scheduleIdle();
         return;
       }
-      if (!gesture && !typing) {
-        idleStart = win.performance.now();
-        glance = Math.random() < 0.4;
-        wake();
+      if (napNext) {
+        dozing = true;
+        sleepStart = now;
+        stopBlink();
+        resetScroll();
+      } else {
+        activeBreak = idleRound.shift();
+        lastPlayed = activeBreak;
+        breakStartedAt = now;
+        if (!dozeEnabled) awakeCooldownUntil = now + IDLE_BREAK_MS[activeBreak] + MIN_AWAKE_IDLE_GAP;
       }
-      scheduleIdle();
-    }, canDoze() ? Math.max(1, Math.min(nextBreath, remaining)) : nextBreath);
+      wake();
+    }, Math.max(1, delay));
   }
 
   function resetScroll() {
@@ -188,24 +315,26 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
   }
   function rest() {
     win.cancelAnimationFrame(raf);
-    for (const timer of [idleTimer, idleFrame, typingTimer, hoverTimer, selectionTimer, whisperTimer, pokeResetTimer]) win.clearTimeout(timer);
+    for (const timer of [idleTimer, idleFrame, typingTimer, hoverTimer, focusTimer, selectionTimer, whisperTimer, pokeResetTimer]) win.clearTimeout(timer);
     previous = raf = pokeCount = 0;
     gesture = stroke = null;
-    idleStart = -Infinity;
+    shownWork = 'idle';
+    idleDeferred = false;
     sleepBreathStart = -Infinity;
-    dozing = false;
+    resetIdleRound();
     lastActivity = win.performance.now();
     resetScroll();
     composing = typing = marked = false;
     button.classList.remove('is-poked');
     if (whisper) { whisper.hidden = true; whisper.classList.remove('is-visible'); }
     Object.assign(pose, neutral);
+    pose.drowsy = sleepProgress(lastActivity);
     aim = { x: 0, y: 0 };
-    origin = null;
+    bounds = null;
   }
 
   function sync() {
-    origin = null;
+    bounds = null;
     const mode = root.dataset.companion;
     const canAnimate = mode !== 'static' && mode !== 'off' && !reduced.matches;
     button.disabled = !canAnimate;
@@ -213,17 +342,35 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     const doze = root.dataset.companionDoze !== 'off';
     const scroll = root.dataset.companionScroll !== 'off';
     const accents = root.dataset.companionAccents !== 'off';
-    if (dozeEnabled !== doze) { dozeEnabled = doze; userActivity(); }
+    const cancelNap = dozing && (!canAnimate || !doze);
+    const cancelRecovery = !canAnimate && wakingFrom > 0;
+    if (cancelNap) leaveNap(win.performance.now());
+    if (!canAnimate) wakingFrom = 0;
+    if (dozeEnabled !== doze) { dozeEnabled = doze; resetIdleClock(true); }
     if (scrollEnabled !== scroll) { scrollEnabled = scroll; resetScroll(); if (pose.scrollY) wake(); }
-    if (accentsEnabled !== accents) { accentsEnabled = accents; if (scene.mode) wake(); }
-    if (next === animated) return;
+    if (accentsEnabled !== accents) { accentsEnabled = accents; if (scene.mode && !dozing) wake(); }
+    if (next === animated) {
+      if (cancelNap || cancelRecovery) {
+        if (animated) { scheduleIdle(); scheduleBlink(); wake(); }
+        else { Object.assign(pose, neutral); draw(win.performance.now()); }
+      }
+      return;
+    }
     animated = next;
+    if (!animated) { hovering = false; stopBlink(); }
     rest();
-    // Restore the neutral illustration even when switching directly from a gesture to "off".
-    draw(win.performance.now());
-    if (animated) {
+    const now = win.performance.now();
+    if (animated && dozing && pose.drowsy === 1) scheduleSleepBreath(now);
+    // CSS can reveal the canvas a frame before the visibility observer fires.
+    // A covered sleeper keeps her last pose until then. Static/off still reset to neutral.
+    if (animated || !dozing || !canAnimate) draw(now);
+    if (animated && dozing) {
+      if (pose.drowsy < 1 || now - sleepBreathStart < SLEEP_BUBBLE_MS) wake();
+    }
+    else if (animated) {
       scheduleIdle();
-      if (scene.activity !== 'idle') wake();
+      scheduleBlink();
+      if (wakingFrom || scene.activity !== 'idle') wake();
     }
   }
 
@@ -231,10 +378,19 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     const next = projectCompanion(scene, snapshot);
     const switched = next.conversationId !== scene.conversationId;
     const newRun = next.owner && next.owner.runId !== scene.owner?.runId;
+    if (switched || newRun || next.activity !== scene.activity) {
+      phaseSince = win.performance.now();
+      if (switched || newRun || next.activity === 'idle') shownWork = 'idle';
+    }
+    if (dozing) {
+      // Sync ownership and task state silently; stale terminal gestures are never replayed on wake.
+      scene = next;
+      return;
+    }
     if (switched) {
       rest();
-      if (animated) scheduleIdle();
     } else if (newRun) {
+      for (const key of work) pose[key] = 0;
       // A queued terminal belongs to the previous reply, even in the same chat.
       if (['turnPage', 'done', 'sigh'].includes(gesture?.key)) gesture = null;
       if (gesture?.pending) gesture = { ...gesture, pending: null };
@@ -243,8 +399,8 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     scene = next;
     if (changed) {
       if (newRun) resetScroll();
-      workStart = win.performance.now();
-      userActivity();
+      resetIdleClock();
+      scheduleIdle();
       wake();
     }
     if (next.reaction) {
@@ -260,49 +416,80 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     }
   }
 
+  function actorBounds() { return bounds ??= button.getBoundingClientRect(); }
   function direction(clientX, clientY) {
-    if (!origin) {
-      const rect = button.getBoundingClientRect();
-      origin = { x: rect.left + rect.width * 0.47, y: rect.top + rect.height * 0.53 };
-    }
-    const dx = clientX - origin.x, dy = clientY - origin.y;
-    const distance = Math.max(72, Math.hypot(dx, dy));
-    return { x: dx / distance, y: dy / distance };
+    const { left, top, width, height } = actorBounds();
+    if (!width || !height) return { x: 0, y: 0 };
+    const dx = clientX - left - width * .5, dy = clientY - top - height * .5;
+    const distance = Math.max(1, Math.hypot(dx, dy));
+    // Near the face each eye axis responds at the scale of this panel. Further away,
+    // blend into the bearing so the eyes distinguish a distant corner from straight up.
+    const far = Math.min(1, Math.max(0, distance / width - .65));
+    return {
+      x: Math.tanh(dx / (width * .23)) * (1 - far) + dx / distance * far,
+      y: Math.tanh(dy / (height * .23)) * (1 - far) + dy / distance * far,
+    };
   }
 
-  panel.addEventListener('pointermove', event => {
-    userActivity();
-    if (!animated || event.pointerType === 'touch') return;
-    aim = direction(event.clientX, event.clientY);
-    wake();
-  }, passive);
-  panel.addEventListener('pointerdown', userActivity, passive);
-  panel.addEventListener('keydown', userActivity, passive);
-  panel.addEventListener('pointerleave', () => { aim = { x: 0, y: 0 }; wake(); }, passive);
-  function waitNearby() {
+  function clearHoverOutside(x, y) {
+    if (!hovering) return;
+    const { left, top, width, height } = actorBounds();
+    const margin = 5;
+    if (x >= left - margin && x <= left + width + margin && y >= top - margin && y <= top + height + margin) return;
+    // The painted SVG outline changes with the pose. Only physical travel beyond
+    // the canvas ends the visit; the transparent canvas itself stays click-through.
+    hovering = false;
+    stroke = null;
     win.clearTimeout(hoverTimer);
-    if (animated) hoverTimer = win.setTimeout(() => play('notice'), 460);
+    scheduleIdle();
   }
-  button.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') waitNearby(); }, passive);
-  button.addEventListener('pointermove', event => {
-    if (!animated || event.pointerType !== 'mouse' || event.buttons) { stroke = null; return; }
-    const rect = button.getBoundingClientRect();
-    stroke = strokeHair(stroke, (event.clientX - rect.left) * 168 / rect.width,
-      (event.clientY - rect.top) * 116 / rect.height, win.performance.now());
+  function waitNearby() { return win.setTimeout(() => play('notice'), 460); }
+  panel.addEventListener('pointermove', event => {
+    if (!event.isTrusted || document.hidden || !animated || event.pointerType === 'touch') return;
+    const { clientX: x, clientY: y } = event;
+    if (lastPointer && Math.abs(x - lastPointer.x) < .5 && Math.abs(y - lastPointer.y) < .5) return;
+    lastPointer = { x, y };
+    userActivity(event);
+    clearHoverOutside(x, y);
+    const onCharacter = button.contains(event.target);
+    if (onCharacter && !hovering) {
+      hovering = true;
+      win.clearTimeout(focusTimer);
+      if (!event.buttons) hoverTimer = waitNearby();
+      scheduleIdle();
+    }
+    aim = direction(x, y);
+    wake();
+    if (!onCharacter || event.pointerType !== 'mouse' || event.buttons) { stroke = null; return; }
+    const rect = actorBounds();
+    stroke = strokeHair(stroke, (x - rect.left) * 168 / rect.width, (y - rect.top) * 116 / rect.height, win.performance.now());
     if (stroke?.rubbed) {
       stroke = null;
       if (play('pet') && Math.random() < 0.3) showWhisper('头发要被揉蓬啦。');
     }
+  }, { ...passive, capture: true });
+  panel.addEventListener('pointerenter', userActivity, passive);
+  for (const type of ['pointerdown', 'click', 'keydown', 'touchstart', 'touchmove', 'wheel', 'dragenter', 'drop', 'paste']) {
+    panel.addEventListener(type, userActivity, { ...passive, capture: true });
+  }
+  panel.addEventListener('pointerleave', event => {
+    if (!event.isTrusted || event.pointerType === 'touch') return;
+    clearHoverOutside(event.clientX, event.clientY);
+    lastPointer = null;
+    aim = { x: 0, y: 0 };
+    if (!dozing) wake();
   }, passive);
-  button.addEventListener('pointerleave', () => { stroke = null; win.clearTimeout(hoverTimer); }, passive);
-  button.addEventListener('focus', () => { if (button.matches(':focus-visible')) waitNearby(); }, listener);
-  button.addEventListener('blur', () => win.clearTimeout(hoverTimer), listener);
+  button.addEventListener('focus', () => {
+    if (animated && !dozing && !hovering && button.matches(':focus-visible')) focusTimer = waitNearby();
+  }, listener);
+  button.addEventListener('blur', () => win.clearTimeout(focusTimer), listener);
   button.addEventListener('pointerdown', event => {
     if (event.button === 0 && document.activeElement === input) event.preventDefault();
   }, listener);
   button.addEventListener('click', () => {
-    if (!animated) return;
+    if (!animated || dozing) return;
     win.clearTimeout(hoverTimer);
+    win.clearTimeout(focusTimer);
     play('shy');
     pokeCount += 1;
     win.clearTimeout(pokeResetTimer);
@@ -313,21 +500,24 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     showWhisper(pickWhisper(pokeCount));
   }, listener);
 
-  function curious() {
-    if (!animated) return;
-    userActivity();
+  function curious(event) {
+    userActivity(event);
+    if (!animated || dozing) return;
     win.clearTimeout(typingTimer);
     typing = true;
     wake();
-    if (!composing) typingTimer = win.setTimeout(() => { typing = false; wake(); }, 950);
+    if (!composing) typingTimer = win.setTimeout(() => { typing = false; wake(); }, 1800);
   }
   input.addEventListener('input', curious, listener);
-  input.addEventListener('compositionstart', () => { composing = true; curious(); }, listener);
-  input.addEventListener('compositionend', () => { composing = false; curious(); }, listener);
+  input.addEventListener('compositionstart', event => {
+    if (animated && (!dozing || event.isTrusted)) composing = true;
+    curious(event);
+  }, listener);
+  input.addEventListener('compositionend', event => { composing = false; curious(event); }, listener);
   input.addEventListener('blur', () => {
     win.clearTimeout(typingTimer);
     composing = typing = false;
-    wake();
+    if (!dozing) wake();
   }, listener);
 
   function selectedAnswer() {
@@ -339,7 +529,7 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     return messages.contains(element) && element?.closest('.assistant-message [data-message-content]') ? range : null;
   }
   document.addEventListener('selectionchange', () => {
-    if (!animated) return;
+    if (!animated || dozing) return;
     win.clearTimeout(selectionTimer);
     if (!selectedAnswer()) { marked = false; return; }
     if (marked) return;
@@ -353,8 +543,8 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
   }, listener);
 
   const visibility = new win.IntersectionObserver(([entry]) => { inView = entry.isIntersecting; sync(); });
-  const invalidateOrigin = () => { origin = null; };
-  const layout = new win.ResizeObserver(invalidateOrigin);
+  const invalidateBounds = () => { bounds = null; };
+  const layout = new win.ResizeObserver(invalidateBounds);
   const prefs = new win.MutationObserver(mutations => {
     sync();
     for (const mutation of mutations) {
@@ -362,7 +552,7 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
         const nextTheme = root.dataset.theme || 'light';
         if (nextTheme !== lastTheme) {
           lastTheme = nextTheme;
-          wake();
+          if (animated) draw(win.performance.now());
           showWhisper(nextTheme === 'dark' ? '点灯夜读 ✨' : '天亮啦，继续阅读');
         }
       }
@@ -374,8 +564,19 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
   prefs.observe(root, { attributes: true, attributeFilter: ['data-companion', 'data-theme',
     'data-companion-doze', 'data-companion-scroll', 'data-companion-accents'] });
   for (const element of occluders) prefs.observe(element, { attributes: true, attributeFilter: ['hidden'] });
-  win.addEventListener('resize', invalidateOrigin, passive);
-  document.addEventListener('visibilitychange', sync, listener);
+  win.addEventListener('resize', invalidateBounds, passive);
+  let windowAway = !document.hasFocus(), wasHidden = document.hidden;
+  win.addEventListener('blur', event => { if (event.target === win && event.isTrusted) windowAway = true; }, listener);
+  win.addEventListener('focus', event => {
+    if (event.target !== win || !event.isTrusted || !windowAway) return;
+    windowAway = false;
+    userActivity(event);
+  }, listener);
+  document.addEventListener('visibilitychange', event => {
+    if (wasHidden && !document.hidden) userActivity(event);
+    wasHidden = document.hidden;
+    sync();
+  }, listener);
   reduced.addEventListener('change', sync, listener);
   draw(win.performance.now());
   sync();
@@ -385,6 +586,7 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     accepted() { typing = false; win.clearTimeout(typingTimer); play('turnPage'); },
     dispose() {
       animated = false;
+      stopBlink();
       win.clearTimeout(whisperTimer);
       win.clearTimeout(pokeResetTimer);
       whisper?.remove();
@@ -392,6 +594,7 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
       visibility.disconnect();
       layout.disconnect();
       prefs.disconnect();
+      paint.dispose?.();
       rest();
     },
   };

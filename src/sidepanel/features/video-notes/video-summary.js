@@ -1,7 +1,7 @@
 import { estimateMessagesTokens, estimateTextTokens, inputTokenBudget, DEFAULT_CONTEXT_WINDOW } from '../../../utils/token-usage.js';
 import { awaitWithAbort } from '../../../utils/abortable.js';
 import { providerContextMessage } from '../../../app/context-request.js';
-import { VIDEO_PROVIDER_ID, VIDEO_CONTEXT_MAX_CHARS, videoTimestamp, videoError } from './video-request.js';
+import { VIDEO_PROVIDER_ID, VIDEO_CONTEXT_MAX_CHARS, isMultiVideoTranscript, videoTimestamp, videoError } from './video-request.js';
 import { videoContextBlock } from './transcript-context.js';
 import { assembleVideoOutline, emptyVideoOutline, planVideoBatches, parseVideoTopics, videoOutlineMessages, videoOutlineNeighbors,
   videoOutlineVariants, videoReadingUnits, VIDEO_OUTLINE_TOPIC_RESERVE, VIDEO_OUTLINE_CONTEXT_RESERVE } from './video-outline.js';
@@ -205,6 +205,54 @@ export async function prepareVideoContext(transcript, { messages, contextWindow,
   const size = block => Math.max(block.content.length / VIDEO_CONTEXT_MAX_CHARS,
     estimateMessagesTokens([providerContextMessage(wrap(block))]) / remaining);
   if (remaining < 64) throw budgetError();
+  if (isMultiVideoTranscript(transcript)) {
+    const direct = videoContextBlock(transcript);
+    if (direct.content.length <= VIDEO_CONTEXT_MAX_CHARS && size(direct) <= 1) {
+      return { block: direct, summarized: false, structured: false, fullCues: true };
+    }
+    if (typeof requestText !== 'function') throw summaryError('能力未装配');
+    const summaryMaxTokens = Math.max(1, Math.min(2048, maxTokens > 0 ? maxTokens : 2048, Math.floor(window / 4)));
+    const summaryBudget = inputTokenBudget(window, summaryMaxTokens);
+    let requestSequence = 0;
+    const summarizePart = async (ep, items, operation) => {
+      const notes = [];
+      const messagesFor = part => summaryMessages(ep, part, operation, summaryMaxTokens);
+      for (const batch of batches(items, messagesFor, summaryBudget, assertCurrent)) {
+        assertCurrent();
+        const requestMessages = messagesFor(batch);
+        if (estimateMessagesTokens(requestMessages) > summaryBudget) throw budgetError();
+        const raw = await awaitWithAbort(Promise.resolve().then(() => {
+          assertCurrent();
+          return requestText({ requestId: `video-summary:p${ep.video.part}:${operation}:${++requestSequence}`,
+            messages: requestMessages, maxTokens: summaryMaxTokens });
+        }), signal);
+        assertCurrent();
+        notes.push(...validatedNotes(raw, batch, summaryMaxTokens));
+      }
+      return notes;
+    };
+    const notesByPart = {};
+    for (const ep of transcript.episodes) {
+      const items = ep.cues.map(cue => [`p${ep.video.part}_${cue.id}`, videoTimestamp(cue.startMs), cue.text]);
+      notesByPart[ep.video.part] = await summarizePart(ep, items, 'map');
+    }
+    assertCurrent();
+    let block = videoContextBlock(transcript, notesByPart);
+    let workingSize = size(block);
+    while (workingSize > 1) {
+      const previousSize = workingSize;
+      const longestEp = [...transcript.episodes].sort((a, b) =>
+        (notesByPart[b.video.part]?.length || 0) - (notesByPart[a.video.part]?.length || 0))[0];
+      if (!longestEp || (notesByPart[longestEp.video.part]?.length || 0) <= 1) throw summaryError('无法继续压缩到模型容量');
+      notesByPart[longestEp.video.part] = await summarizePart(longestEp, notesByPart[longestEp.video.part], 'reduce');
+      assertCurrent();
+      block = videoContextBlock(transcript, notesByPart);
+      workingSize = size(block);
+      if (workingSize > 1 && workingSize >= previousSize * 0.95) throw summaryError('无法继续压缩到模型容量');
+    }
+    assertCurrent();
+    return { block, summarized: true, structured: false };
+  }
   if (structured || auto) {
     const cueChars = transcript.cues.reduce((total, cue) => total + cue.text.length, 0);
     const direct = cueChars <= VIDEO_CONTEXT_MAX_CHARS ? videoContextBlock(transcript) : null;

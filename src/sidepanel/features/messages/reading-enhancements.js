@@ -22,6 +22,76 @@ export const READING_ALERT_LABELS = Object.freeze(
   Object.fromEntries(Object.entries(ALERT_META).map(([k, v]) => [k, v.label])),
 );
 
+const CODE_SOURCE_PREFIX_RE = /^代码来源\s*[：:]/;
+const ADJACENT_CODE_SOURCE_RE = /^(?:来源\s*[：:]|(?:屏幕识别|补充示例|根据讲解复原|视频字幕原文|字幕原文|视频原文)(?:$|[\s（(：:·,，—-]))/;
+
+/** Identify short code-source attributions suitable for subtle bottom-left captions. */
+export function isCodeSourceCaptionText(text, { adjacentToCode = false } = {}) {
+  const cleaned = String(text || '').trim();
+  if (!cleaned || cleaned.length > 240) return false;
+  if (CODE_SOURCE_PREFIX_RE.test(cleaned)) return true;
+  return Boolean(adjacentToCode && cleaned.length <= 180 && ADJACENT_CODE_SOURCE_RE.test(cleaned));
+}
+
+function singleParagraphOf(quote) {
+  let paragraph = null;
+  for (const child of quote?.childNodes || []) {
+    if (child.nodeType === 3) {
+      if (/\S/.test(child.nodeValue ?? child.textContent ?? '')) return null;
+      continue;
+    }
+    if (child.nodeType === 1 && child.tagName?.toLowerCase() === 'p' && !paragraph) {
+      paragraph = child;
+      continue;
+    }
+    return null;
+  }
+  return paragraph;
+}
+
+function elementSiblings(node) {
+  const siblings = node?.parentNode?.childNodes;
+  if (!siblings) {
+    return { prev: node?.previousElementSibling || null, next: node?.nextElementSibling || null };
+  }
+  const list = [...siblings];
+  const index = list.indexOf(node);
+  if (index < 0) return { prev: null, next: null };
+
+  let prev = null;
+  for (let i = index - 1; i >= 0; i--) {
+    const child = list[i];
+    if (child.nodeType === 1) { prev = child; break; }
+    if (child.nodeType === 3 && /\S/.test(child.nodeValue ?? child.textContent ?? '')) break;
+  }
+
+  let next = null;
+  for (let i = index + 1; i < list.length; i++) {
+    const child = list[i];
+    if (child.nodeType === 1) { next = child; break; }
+    if (child.nodeType === 3 && /\S/.test(child.nodeValue ?? child.textContent ?? '')) break;
+  }
+
+  return { prev, next };
+}
+
+function isCodeBlockTarget(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.classList?.contains('message-code-block')) return true;
+  return node.tagName?.toLowerCase() === 'pre'
+    && Boolean(node.querySelector?.('code'))
+    && !node.closest?.('.mermaid-vis-source, .unk-chart-source, .svg-vis-source');
+}
+
+function insertAfter(target, node) {
+  const parent = target?.parentNode;
+  if (!parent) return;
+  const siblings = [...(parent.childNodes || [])];
+  const index = siblings.indexOf(target);
+  const ref = index >= 0 ? siblings[index + 1] || null : null;
+  parent.insertBefore(node, ref);
+}
+
 function clampString(value, maxLen = 120) {
   if (typeof value !== 'string' && typeof value !== 'number') return '';
   const text = String(value).replace(/\r\n/g, '\n').trim();
@@ -308,8 +378,35 @@ export function enhanceReadingBlocks(root, { streaming = false, exportMode = fal
     if (built) pre.replaceWith(built);
   }
 
-  for (const quote of root.querySelectorAll('blockquote')) {
+  for (const quote of [...root.querySelectorAll('blockquote')]) {
     if (quote.classList?.contains('fund-callout') || quote.classList?.contains('reading-callout')) continue;
+    const singleP = singleParagraphOf(quote);
+    if (singleP) {
+      const { prev, next } = elementSiblings(quote);
+      const prevTarget = isCodeBlockTarget(prev) && !prev.classList?.contains('has-code-source') ? prev : null;
+      const nextTarget = !prevTarget && isCodeBlockTarget(next) && !next.classList?.contains('has-code-source') ? next : null;
+      const target = prevTarget || nextTarget;
+      if (isCodeSourceCaptionText(singleP.textContent || '', { adjacentToCode: Boolean(target) })) {
+        const caption = el(doc, 'div', 'reading-code-source');
+        caption.append(...[...singleP.childNodes]);
+        if (target) {
+          target.classList?.add('has-code-source');
+          if (target.classList?.contains('message-code-block')) {
+            target.querySelector?.('pre')?.classList?.add('has-code-source');
+            quote.remove();
+            target.append(caption);
+          } else if (target === prevTarget) {
+            quote.replaceWith(caption);
+          } else {
+            quote.remove();
+            insertAfter(nextTarget, caption);
+          }
+        } else {
+          quote.replaceWith(caption);
+        }
+        continue;
+      }
+    }
     const firstP = quote.querySelector('p');
     if (!firstP) continue;
     const matched = classifyCallout(firstP.textContent || '');

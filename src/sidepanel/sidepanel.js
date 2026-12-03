@@ -77,6 +77,7 @@ import { exportConversationMarkdown } from '../utils/exporter.js';
 import { createMessageCopy } from './features/messages/message-copy.js';
 import { copyCodeBlock } from './features/messages/code-blocks.js';
 import { handleMermaidAction } from './features/messages/mermaid-blocks.js';
+import { handleSvgAction } from './features/messages/svg-blocks.js';
 import { handleChartAction } from './features/charts/chart-blocks.js';
 import { openTablePreview } from './features/messages/table-blocks.js';
 import { createExportController } from './features/export/export-controller.js';
@@ -109,8 +110,10 @@ import './features/page-reading/multi-tab-compare.css';
 import { createFundModeController, FUND_WORKFLOW_ITEMS, MARKET_TEMP_PROMPT_SCENARIO } from './features/fund-mode/fund-mode-ui.js';
 import './features/fund-mode/fund-mode.css';
 import { imageReplyLayout } from './features/illustration/illustration-layout.js';
-import { directImageForMessage, IMAGE_MODEL_REQUIRED, imageReferenceForGeneration } from '../utils/image-generation-command.js';
+import { directImageForMessage, IMAGE_DRAFT_PREFIX, IMAGE_MODEL_REQUIRED, imageReferenceForGeneration } from '../utils/image-generation-command.js';
 import { createVideoNotesEntry } from './features/video-notes/video-notes-entry.js';
+import { VIDEO_NOTES_LABEL } from './features/video-notes/video-notes-command.js';
+import { parseVideoDraftIntent } from './features/video-notes/video-draft-plan.js';
 import { createVideoFrameActions, videoFrameActionsFor } from './features/video-notes/video-frame-actions.js';
 import { presentVideoNotesMessage } from './features/video-notes/video-notes-presentation.js';
 import { createVideoTimestampNavigation } from './features/video-notes/video-timestamp-navigation.js';
@@ -141,6 +144,7 @@ import { decodeWelcomeTopics, DEFAULT_WELCOME_TOPICS, loadWelcomeTopics, WELCOME
 import { createAgentTurnCallbacks } from './features/agent/agent-turn-callbacks.js';
 import { createConversationSaver } from './features/storage/conversation-save.js';
 import { createConversationOrganizationStore } from '../utils/conversation-organization.js';
+import { immediateConversationTitle } from './features/history/conversation-auto-title.js';
 import { createHistorySidebar } from './features/history/history-sidebar.js';
 import { createHistoryNavigation, LAST_ACTIVE_CONVERSATION_KEY, persistLastActiveConversationValue, preferredStartupConversationId, startupConversationTarget } from './features/history/history-navigation.js';
 import { createHistoryLayout } from './features/history/history-layout.js';
@@ -280,6 +284,7 @@ const state = {
   draft: '',
   draftSource: null,
   rewoundCommand: null,
+  videoDraft: null,
   attachments: [],
   preparingAttachments: false,
   autoVisualRunning: false,
@@ -416,12 +421,14 @@ function renderQueueBar() {
   if (!count) return;
   const item = state.messageQueue[0];
   const image = directImageForMessage({ content: item.content, agentTask: item.agentTask });
-  const content = image ? `生成图片 · ${image.prompt}` : item.content;
+  const content = image ? `生成图片 · ${image.prompt}` : (item.displayContent || item.content);
   const preview = content || (item.attachments?.length ? `${item.attachments.length} 个附件` : '新消息');
   const sourceHint = normalizeDraftSource(item.requestSource) ? '独立话题 · ' : '';
   const waitingForConversation = Object.hasOwn(item, 'conversationId') && item.conversationId !== state.conversation?.id;
-  const waitingForPage = item.pageContextEnabled && item.readingPolicy?.scope !== 'none' && state.disablePageContext;
-  const waitingForModel = !image && !activeModel(state.config, item.modelId ?? state.selectedModelId);
+  const waitingForPage = item.pageContextEnabled && item.readingPolicy?.scope !== 'none'
+    && !item.pageCommand?.explicitTarget && state.disablePageContext;
+  const waitingForModel = !image && !item.pageCommand?.rejectionReason
+    && !activeModel(state.config, item.modelId ?? state.selectedModelId);
   const waiting = waitingForConversation ? (item.conversationId ? '等待返回原会话' : '等待会话准备')
     : waitingForModel ? '原模型不可用，可撤回后重选' : waitingForPage ? '等待开启页面读取' : '';
   $('#queue-tag').textContent = count > 1 ? `${count} 条排队` : '排队中';
@@ -444,6 +451,9 @@ function recallQueueItem() {
   state.draft = pastedText.getValue();
   state.draftSource = normalizeDraftSource(item.requestSource);
   state.rewoundCommand = null;
+  state.videoDraft = item.pageCommand?.kind === 'video-notes' && !item.pageCommand?.rejectionReason
+    ? { target: structuredClone(item.pageCommand.target), illustration: item.pageCommand.illustration || 'off' }
+    : null;
   state.attachments = item.attachments || [];
   renderAttachments();
   setPageSelection(item.selection || null);
@@ -536,6 +546,7 @@ const messageRewind = createMessageRewind({
     state.draft = draft.text;
     state.draftSource = draft.requestSource;
     state.rewoundCommand = draft.rewoundCommand;
+    state.videoDraft = null;
     state.draftPageTarget = draft.rewoundCommand ? { ...draft.rewoundCommand.pageCommand.target } : null;
     state.attachments = draft.attachments;
     state.directModelRequest = '';
@@ -732,6 +743,7 @@ function showConversation(conversation) {
   draftModelSelection = null;
   toggleModelDropdown(false);
   state.conversation = conversation;
+  state.videoDraft = null;
   state.contextUsageScope = recentContextUsage()?.source === 'provider' ? 'request' : 'preview';
   if (state.ready) persistLastActiveConversation(conversation?.id || '');
   syncConversationModel();
@@ -1565,6 +1577,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
       frameActions: videoFrameActionsFor(message, conversation, application.videoFrameRecovery),
       allowImageReference: true,
       imageLayout: imageLayoutForReply(message, conversation.messages[index - 1]),
+      hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
       citationContext: citationContextForReply(message, conversation.messages[index - 1], conversation),
     });
   }
@@ -1772,7 +1785,22 @@ function updatePageToolbar() {
   }
   composerAddMenu?.sync();
   videoNotesEntry?.sync();
+  const videoMode = Boolean(state.videoDraft);
+  const videoPlan = videoMode
+    ? parseVideoDraftIntent(pastedText.getPrompt(), { baseTarget: state.videoDraft.target, illustration: state.videoDraft.illustration })
+    : null;
+  const videoModeEl = $('#composer-video-mode');
+  if (videoModeEl) {
+    videoModeEl.hidden = !videoMode;
+    videoModeEl.classList.toggle('is-warning', Boolean(videoPlan?.warning));
+  }
+  const videoScopeEl = $('#composer-video-scope');
+  if (videoScopeEl) {
+    videoScopeEl.textContent = videoPlan?.pillHint || '';
+    videoScopeEl.title = videoPlan?.pillHint || '';
+  }
   if (input && state.ready) input.placeholder = imageMode ? (state.attachments.some(item => item.type === 'image') ? '描述想怎样修改参考图…' : '描述要生成的图片…')
+    : videoMode ? '留空整理当前集；例：“69-71”合并，“69-71依次总结”排队，或直接粘贴B站链接'
     : draftSource ? '编辑独立话题…（本轮不携带当前网页）'
     : restoredCommand ? '编辑原视频的笔记要求…'
     : agentSlot?.isMode() ? '描述要在当前页面完成的任务…' : !active || state.disablePageContext ? '输入问题…' : '针对当前页提问…';
@@ -1905,10 +1933,11 @@ function updateComposer() {
   }
   const draftText = pastedText.getPrompt().trim();
   const imageMode = pastedText.enabled;
-  const hasDraft = Boolean(draftText || (!imageMode && (state.attachments.length || state.pageSelection?.text || activeWebSelection()?.text)));
+  const videoMode = Boolean(state.videoDraft);
+  const hasDraft = Boolean(draftText || videoMode || (!imageMode && (state.attachments.length || state.pageSelection?.text || activeWebSelection()?.text)));
   const canQueue = busy && !agentBusy && !agentMode && !restartPending;
   sendButton.hidden = busy && (!canQueue || !hasDraft);
-  sendButton.title = canQueue ? '加入队列' : imageMode ? '生成图片' : '发送消息';
+  sendButton.title = canQueue ? '加入队列' : imageMode ? '生成图片' : videoMode ? '整理视频笔记' : '发送消息';
   sendButton.setAttribute('aria-label', sendButton.title);
   stopButton.hidden = !busy;
   sendButton.disabled = (agentMode ? !draftText : !hasDraft)
@@ -1926,6 +1955,7 @@ function updateComposer() {
   $('#generate-image-button').querySelector('.add-menu-description').textContent = requestProfile(state.config)?.imageProfile?.model
     ? '添加生图指令' : '需在设置中选择生图模型';
   if (imageMode) input.setAttribute('aria-describedby', 'composer-image-scope');
+  else if (videoMode) input.setAttribute('aria-describedby', 'composer-video-scope');
   else input.removeAttribute('aria-describedby');
   for (const item of $('#attach-menu').querySelectorAll('[data-attach-kind]')) {
     item.disabled = busy || state.preparingAttachments || historyMutationBusy || (item.dataset.attachKind === 'document' && (agentMode || imageMode));
@@ -2008,6 +2038,7 @@ async function selectConversation(id) {
       await operation.read(refreshHistory());
       return;
     }
+    const previous = state.conversation;
     operation.commit(() => {
       showConversation(conversation);
       agentTurnCallbacks.reconcile(conversation);
@@ -2017,6 +2048,7 @@ async function selectConversation(id) {
       setHistoryOpen(false);
       renderConversation({ scroll: true });
     });
+    if (previous && previous.id !== conversation.id) application.onConversationLeave?.(previous);
     await operation.read(refreshHistory());
     void processQueue();
   }, { label: '读取历史会话' });
@@ -2077,6 +2109,7 @@ async function newConversation(groupId = null) {
       setHistoryOpen(false);
       renderConversation();
     });
+    if (previous?.id && previous.id !== created?.id) application.onConversationLeave?.(previous);
     if (groupingError) toast(`新对话仍为临时会话，归组未确认：${groupingError.message}`, 'error');
     await operation.read(refreshHistory());
     input.focus();
@@ -2154,6 +2187,7 @@ historySidebar = createHistorySidebar({
   onQuery: query => { state.historySearchQuery = query; },
   onBusy: busy => { historySidebarBusy = busy; updateHistoryMutationBusy(); },
   onRenamed: (id, title) => {
+    application.cancelAutoTitle?.(id);
     if (historyOrganization) historyOrganization.titles[id] = title;
     if (state.conversation?.id === id) { state.conversation.title = title; renderConversation(); }
   },
@@ -2161,6 +2195,7 @@ historySidebar = createHistorySidebar({
   onRefresh: refreshHistory,
   onError: error => toast(error.message || '整理历史对话失败。', 'error'),
   onDelete: async ids => {
+    ids.forEach(id => application.cancelAutoTitle?.(id));
     const original = state.conversation;
     const reason = historyDeletionBlocked(ids); if (reason) throw new Error(reason);
     conversationSaver.flush();
@@ -2216,9 +2251,7 @@ function scheduleSave() {
 }
 
 function conversationTitle(text, attachments = []) {
-  const title = truncateText(text, 34);
-  if (title) return title;
-  return truncateText(attachments[0]?.name, 34) || '新对话';
+  return immediateConversationTitle(text, attachments, truncateText);
 }
 
 async function ensureConfigured(signal) {
@@ -2346,7 +2379,7 @@ const composition = createSidepanelComposition({
     updateTurn: updateAgentTurn,
     endTurn: endAgentTurn,
     onStateChange: () => {
-      if (agentSlot?.isMode()) { state.draftSource = null; state.rewoundCommand = null; }
+      if (agentSlot?.isMode()) { state.draftSource = null; state.rewoundCommand = null; state.videoDraft = null; }
       updateComposer();
       updatePageToolbar();
       if (!agentSlot?.isBusy() && !state.generatingId && !state.isSubmitting) {
@@ -2372,6 +2405,27 @@ let nextExplorationEnabled = false;
 const application = createSidepanelApplication({
   state, conversationSaver, agentSlot, modelGateway, recordDiagnostic,
   suggestionsEnabled: () => nextExplorationEnabled,
+  autoTitleEnabled: () => true,
+  loadConversation,
+  writeConversation: saveConversationByStorage,
+  isManuallyRenamed: id => Boolean(historyOrganization?.titles?.[id]),
+  onAutoTitleUpdated: ({ conversationId, title, autoTitle }) => {
+    if (historyOrganization?.titles?.[conversationId]) return;
+    if (state.conversation?.id === conversationId) {
+      state.conversation.title = title;
+      state.conversation.autoTitle = autoTitle;
+      renderConversation();
+    }
+    const existing = Array.isArray(state.conversations)
+      ? state.conversations.find(item => item.id === conversationId)
+      : null;
+    if (existing) {
+      existing.title = title;
+      renderHistoryList();
+    } else {
+      void refreshHistory().catch(() => {});
+    }
+  },
   browser: {
     queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab || null),
     sendMessage: message => chrome.runtime.sendMessage(message),
@@ -2402,6 +2456,7 @@ videoNotesEntry = createVideoNotesEntry({
     busy: Boolean(state.generatingId || state.isSubmitting || state.compressing || state.preparingAttachments
       || historyMutationBusy || agentTaskRestart.isPending() || agentSlot?.isBusy()) }),
   submit: (text, options) => application.conversations.sendMessage(text, options),
+  onActivate: activateVideoDraft,
   closeMenu: () => composerAddMenu?.close({ restoreFocus: true }),
   leaveAgent: () => { if (agentSlot?.isMode()) agentSlot.setMode(false); },
   onNotice: (message, kind) => toast(message, kind), createId: makeId,
@@ -2511,6 +2566,7 @@ async function replaceWithSelectionChat(runtime, { signal, isCurrent }) {
     check();
     const conversation = await operation.read(runtime.takeConversation({ signal, isCurrent: () => { check(); return true; } }));
     check();
+    const previous = state.conversation;
     operation.commit(() => {
       showConversation(conversation);
       agentTurnCallbacks.reconcile(conversation);
@@ -2523,6 +2579,7 @@ async function replaceWithSelectionChat(runtime, { signal, isCurrent }) {
       renderConversation({ scroll: true });
       refreshContextUsage();
     });
+    if (previous && previous.id !== conversation?.id) application.onConversationLeave?.(previous);
     void refreshHistory().catch(() => {});
     input.focus({ preventScroll: true });
     return true;
@@ -2683,6 +2740,7 @@ function updateStreamingMessage(id) {
     followToPage: state.followToPage,
     showSuggestions: showSuggestionsFor(message, latestAssistant?.id, latestMessageRole),
     imageLayout: imageLayoutForReply(message, messages[index - 1]),
+    hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
     citationContext: citationContextForReply(message, messages[index - 1], state.conversation),
   });
   updateLatestVisibility();
@@ -2726,6 +2784,50 @@ async function sendMessage(text = pastedText.getValue(), options = {}) {
     return;
   }
   state.draft = pastedText.getValue();
+  if (!options.fromQueue && !options.pageCommand && state.videoDraft) {
+    const draftVideo = state.videoDraft;
+    const plan = parseVideoDraftIntent(text, { baseTarget: draftVideo.target, illustration: draftVideo.illustration });
+    state.videoDraft = null;
+    pastedText.setValue('');
+    state.draft = '';
+    state.draftSource = null;
+    state.rewoundCommand = null;
+    pageQuestionChoice.clear();
+    resizeInput();
+    updateComposer();
+    if (!plan.ok) {
+      return application.conversations.sendMessage(String(text ?? '').trim() || VIDEO_NOTES_LABEL, {
+        pageCommand: {
+          kind: 'video-notes',
+          version: 1,
+          ...(plan.fallbackTarget ? { target: plan.fallbackTarget } : {}),
+          explicitTarget: true,
+          illustration: 'off',
+          rejectionReason: plan.rejectionReason,
+        },
+        commandId: makeId(),
+        fromComposerVideoMode: true,
+      });
+    }
+    if (plan.items[0]?.pageCommand?.illustration === 'frame') {
+      toast('笔记完成后会独立取帧，你可以继续观看。', 'info');
+    }
+    const firstPromise = application.conversations.sendMessage(plan.items[0].text, {
+      pageCommand: plan.items[0].pageCommand,
+      displayContent: plan.items[0].displayContent,
+      commandId: makeId(),
+      fromComposerVideoMode: true,
+    });
+    for (const item of plan.items.slice(1)) {
+      void application.conversations.sendMessage(item.text, {
+        pageCommand: item.pageCommand,
+        displayContent: item.displayContent,
+        commandId: makeId(),
+        preserveComposerDraft: true,
+      });
+    }
+    return firstPromise;
+  }
   const restoredCommand = rewoundCommandForDraft(state, text, options);
   const webSelectionForChoice = state.webpageSelection?.text ? state.webpageSelection : null;
   const choiceSelection = state.pageSelection?.source === 'conversation' && webSelectionForChoice
@@ -2861,7 +2963,8 @@ stopButton.addEventListener('click', (event) => {
   updateComposer();
   renderConversation();
 });
-function activateImageDraft(reference) {
+let handoffFlashTimer = null;
+function activateImageDraft(reference, { prompt = '', focusComposer = false } = {}) {
   if (!state.ready || input.readOnly || state.preparingAttachments) return;
   try {
     if (!requestProfile(state.config)?.imageProfile?.model) throw new Error(IMAGE_MODEL_REQUIRED);
@@ -2871,10 +2974,16 @@ function activateImageDraft(reference) {
       state.attachments = [...state.attachments, reference];
       readingCompanion.receive(state.conversation?.id);
     }
-    pastedText.setImageMode(true);
+    const cleanPrompt = String(prompt || '').trim();
+    if (cleanPrompt) {
+      pastedText.setValue(IMAGE_DRAFT_PREFIX + cleanPrompt);
+    } else {
+      pastedText.setImageMode(true);
+    }
     state.draft = pastedText.getValue();
     state.draftSource = null;
     state.rewoundCommand = null;
+    state.videoDraft = null;
     state.directModelRequest = '';
     state.directReplaceReply = false;
     state.contextUsageScope = 'preview';
@@ -2883,8 +2992,39 @@ function activateImageDraft(reference) {
     renderAttachments();
     resizeInput();
     updateComposer();
-    input.focus();
+    if (focusComposer) {
+      const composerBox = $('#composer');
+      composerBox?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      if (composerBox) {
+        composerBox.classList.remove('is-handoff-flash');
+        void composerBox.offsetWidth;
+        composerBox.classList.add('is-handoff-flash');
+        clearTimeout(handoffFlashTimer);
+        handoffFlashTimer = setTimeout(() => composerBox.classList.remove('is-handoff-flash'), 1200);
+      }
+      input.focus();
+      const end = input.value.length;
+      input.setSelectionRange?.(end, end);
+    } else {
+      input.focus();
+    }
   } catch (error) { toast(error.message, 'error'); }
+}
+function activateVideoDraft({ target, illustration = 'off' } = {}) {
+  if (!state.ready || input.readOnly || state.preparingAttachments) return;
+  if (pastedText.enabled) pastedText.setImageMode(false);
+  if (agentSlot?.isMode()) agentSlot.setMode(false);
+  state.draft = pastedText.getValue();
+  state.draftSource = null;
+  state.rewoundCommand = null;
+  state.directModelRequest = '';
+  state.directReplaceReply = false;
+  state.videoDraft = { target: structuredClone(target), illustration };
+  pageQuestionChoice.clear();
+  renderPageSelection();
+  resizeInput();
+  updateComposer();
+  input.focus();
 }
 $('#generate-image-button').addEventListener('click', () => {
   toggleAttachMenu(false);
@@ -3003,7 +3143,7 @@ const slashCommands = createSlashCommandPalette({
       ...fundOnlyCommands,
       { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
       { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
-      { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '为当前 B 站视频生成中文笔记', icon: 'video', disabled: Boolean($('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
+      { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '合并≤5集、依次排队≤10集，支持贴链接', icon: 'video', disabled: Boolean($('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
       { id: 'img', group: '通用指令', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
       { id: 'new', group: '通用指令', command: '/new', label: '新建对话', description: '开启一段新的空白对话', icon: 'edit', keywords: ['chat', 'xin', '新对话'] },
     ];
@@ -3017,7 +3157,7 @@ const slashCommands = createSlashCommandPalette({
     if (item.id === 'fund') { fundModeUi.toggle({ hasMessages: Boolean(state.conversation?.messages?.length) }); return; }
     if (item.id === 'compare') { void multiTabCompare.open(); return; }
     if (item.id === 'img') { activateImageDraft(); return; }
-    if (item.id === 'video') { $('#video-notes-button')?.click(); return; }
+    if (item.id === 'video') { void videoNotesEntry?.activate(); return; }
     if (item.id === 'new') { $('#new-chat')?.click(); return; }
     if (item.id === 'sum') {
       const summarizeBtn = $('#summarize-page');
@@ -3093,6 +3233,11 @@ $('#clear-image-mode').addEventListener('click', () => {
   pastedText.setImageMode(false);
   state.draft = pastedText.getValue();
   renderPageSelection();
+  updateComposer();
+  input.focus();
+});
+$('#clear-video-mode')?.addEventListener('click', () => {
+  state.videoDraft = null;
   updateComposer();
   input.focus();
 });
@@ -3619,6 +3764,10 @@ messagesElement.addEventListener('click', async (event) => {
     await handleMermaidAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
     return;
   }
+  if (['toggle-svg-source', 'copy-svg-source', 'download-svg', 'expand-svg'].includes(button.dataset.action)) {
+    await handleSvgAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
+    return;
+  }
   if (['toggle-chart-source', 'copy-chart-source', 'expand-chart'].includes(button.dataset.action)) {
     await handleChartAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
     return;
@@ -3632,6 +3781,11 @@ messagesElement.addEventListener('click', async (event) => {
       && item.type === 'image' && (item.generated || item.videoFrame));
     if (image) activateImageDraft({ id: makeId(), type: 'image', name: `参考图 · ${image.name || '对话图片'}`, dataUrl: image.dataUrl,
       width: image.width, height: image.height, source: 'conversation-image' });
+    return;
+  }
+  if (button.dataset.action === 'handoff-image-command') {
+    const prompt = button.closest('.image-command-handoff')?.dataset?.imagePrompt || '';
+    activateImageDraft(null, { prompt, focusComposer: true });
     return;
   }
   if (button.dataset.action === 'cancel-illustration') {

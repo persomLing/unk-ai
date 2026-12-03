@@ -6,12 +6,19 @@ export function modelSelectionFor(model, effort = model?.reasoningDefaultEffort)
   return { version: 1, modelId: model?.id || '', effort: allowedEffort ? effort : 'default' };
 }
 
+function isLegacyDirectImageQuestion(message) {
+  if (!message || message.pageCommand || message.agentTask) return false;
+  if (directImageForMessage(message)) return true;
+  const text = String(message.displayContent ?? message.content ?? '').trim();
+  return /^生图(?=$|\s|[:：])/.test(text);
+}
+
 function lastConversationModel(messages) {
   let model = null;
   let question = null;
   for (const message of messages || []) {
     if (message?.role === 'user') question = message;
-    if (message?.role !== 'assistant' || message.optimistic || directImageForMessage(question)) continue;
+    if (message?.role !== 'assistant' || message.optimistic || isLegacyDirectImageQuestion(question)) continue;
     const modelId = message.modelId || message.model;
     if (typeof modelId === 'string' && modelId) model = { modelId, effort: message.reasoningEffort };
   }

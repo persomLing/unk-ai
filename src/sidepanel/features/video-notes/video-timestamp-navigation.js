@@ -1,6 +1,6 @@
 import { videoTranscriptForMessage } from './video-notes-presentation.js';
-import { videoTimeForLink } from './video-timestamps.js';
-import { videoTimestamp, videoDisplayTitle } from './video-request.js';
+import { videoEpisodeTimeForLink, videoTimeForLink } from './video-timestamps.js';
+import { isMultiVideoTranscript, videoTimestamp, videoDisplayTitle } from './video-request.js';
 import { matchesVideoPage } from './video-navigation-request.js';
 import { navigateVideoTimestamp } from './video-navigation-client.js';
 
@@ -25,13 +25,15 @@ export function createVideoTimestampNavigation({ root, getConversation, getPlayb
     const id = link.closest('[data-message-id]')?.dataset.messageId;
     const message = conversation?.messages.find(item => item.id === id);
     const transcript = videoTranscriptForMessage(message, conversation?.messages);
-    const startMs = transcript ? videoTimeForLink(transcript, link.href, link.textContent) : null;
+    const multi = isMultiVideoTranscript(transcript);
+    const episodeMatch = multi ? videoEpisodeTimeForLink(transcript, link.href, link.textContent) : null;
+    const startMs = transcript ? (multi ? episodeMatch?.startMs ?? null : videoTimeForLink(transcript, link.href, link.textContent)) : null;
     const title = transcript && matchesVideoPage(link.href, transcript.video)
-      && [videoDisplayTitle(transcript.video), '原视频'].includes(link.textContent.trim());
+      && [videoDisplayTitle(transcript.video), transcript.video.title, '原视频'].includes(link.textContent.trim());
     if (startMs === null && !title) {
       // A missing old snapshot must not turn a time-control click into a link
       // navigation. Keep ordinary links and title links usable.
-      if (message?.videoNotesVersion === 1 && /^\[(?:\d{2,}:)?\d{2}:\d{2}\]$/.test(link.textContent)) {
+      if (message?.videoNotesVersion === 1 && /^\[(?:P\d+\s+)?(?:\d{2,}:)?\d{2}:\d{2}\]$/.test(link.textContent)) {
         event.preventDefault(); onNotice('这条笔记的字幕记录不可用，暂时无法控制播放进度。', 'error'); return true;
       }
       return false;
@@ -39,16 +41,21 @@ export function createVideoTimestampNavigation({ root, getConversation, getPlayb
     event.preventDefault(); sync();
     if (pending) return true;
     const action = title ? 'open' : 'seek';
-    const page = getPlaybackTarget();
-    const matchingPage = page && matchesVideoPage(page.url, transcript.video);
-    if (action === 'seek' && !matchingPage) {
-      onNotice('请先点击笔记标题，回到这个视频的第 ' + transcript.video.part + ' 集，再调整播放进度。'); return true;
+    let source = transcript;
+    if (multi) {
+      source = title ? transcript.episodes.find(ep => ep.video.part === transcript.video.part) : episodeMatch?.episode;
+      if (!source) { onNotice('这条笔记缺少对应分集的资料，暂时无法定位。', 'error'); return true; }
     }
-    const target = { ...(matchingPage ? page : transcript.target) };
+    const page = getPlaybackTarget();
+    const matchingPage = page && matchesVideoPage(page.url, source.video);
+    if (action === 'seek' && !matchingPage) {
+      onNotice((multi ? '请先打开原视频并切到第 ' : '请先点击笔记标题，回到这个视频的第 ') + source.video.part + ' 集，再调整播放进度。'); return true;
+    }
+    const target = { ...(matchingPage ? page : source.target) };
     const entry = { conversation, message, runId: message.runId, action, target, controller: new AbortController() };
     pending = entry;
     try {
-      const result = await navigate(connect, { version: 1, action, target, video: transcript.video,
+      const result = await navigate(connect, { version: 1, action, target, video: source.video,
         ...(action === 'seek' ? { startMs } : {}), conversationId: conversation.id, messageId: message.id, turnId: message.turnId }, { signal: entry.controller.signal });
       if (current(entry) && pending === entry) onNotice(action === 'seek' ? '已定位到 ' + videoTimestamp(startMs)
         : result.outcome === 'focused' ? '已切回对应视频，播放进度保持不变' : '已打开对应视频');

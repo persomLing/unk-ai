@@ -182,6 +182,10 @@
               <span class="composer-image-chip"><i data-icon="sparkles"></i><strong>生成图片</strong><button id="clear-image-mode" type="button" aria-label="退出生图模式" title="退出生图模式，保留提示词"><i data-icon="close"></i></button></span>
               <small id="composer-image-scope">只使用提示词和参考图</small>
             </div>
+            <div id="composer-video-mode" class="composer-image-mode composer-video-mode" hidden>
+              <span class="composer-image-chip"><i data-icon="video"></i><strong>视频笔记</strong><button id="clear-video-mode" type="button" aria-label="退出视频笔记模式" title="退出视频笔记模式，保留输入内容"><i data-icon="close"></i></button></span>
+              <small id="composer-video-scope"></small>
+            </div>
             <div id="fund-skill-chip" class="fund-skill-chip" hidden></div>
             <div id="article-quote-draft" hidden></div>
             <div id="selection-chip" class="selection-chip" hidden>
@@ -234,7 +238,7 @@
                   <div id="composer-modes" class="composer-add-section" role="group" aria-label="页面能力" hidden>
                     <button id="agent-toggle" type="button" role="menuitem" aria-label="页面操作" aria-pressed="false" title="在授权后点击、输入和导航"><i data-icon="globe"></i><span class="add-menu-name">页面操作</span><span class="add-menu-description">协助点击与填写</span><i class="add-menu-check" data-icon="check"></i></button>
                     <div class="add-menu-video-row">
-                      <button id="video-notes-button" type="button" role="menuitem" aria-label="视频笔记" title="请先选中当前页面" disabled><i data-icon="video"></i><span class="add-menu-name">视频笔记</span><span class="add-menu-description">读取字幕，中文整理</span></button>
+                      <button id="video-notes-button" type="button" role="menuitem" aria-label="视频笔记" title="请先选中当前页面" disabled><i data-icon="video"></i><span class="add-menu-name">视频笔记</span><span class="add-menu-description">合并≤5集、依次排队≤10集，支持贴链接</span></button>
                       <button id="video-illustration-mode" type="button" class="add-menu-mode" role="menuitem" aria-label="视频配图方式：关" title="视频配图方式：关（点击切换）">配图·关</button>
                     </div>
                   </div>

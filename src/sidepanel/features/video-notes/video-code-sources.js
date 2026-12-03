@@ -1,12 +1,14 @@
 import MarkdownIt from 'markdown-it';
-import { citedVideoCues } from './video-timestamps.js';
+import { isMultiVideoTranscript } from './video-request.js';
+import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.js';
 
 const markdown = new MarkdownIt({ html: false });
 const originalLabel = /^[ \t>*_-]*(?:(?:代码)?来源[ \t*_]*[:：][ \t*_]*)?((?:视频字幕|字幕|视频)原文)(?=\s|[*_[(（。！：:、]|$)/;
 const unverifiedLabel = '补充示例（字幕未核实）';
 const cueConnector = String.raw`(?:[ \t]*(?:[-–—]+|[~～、,，/]|至|到|和|与|to|and)[ \t]*|[ \t]+)`;
-const cueSequence = new RegExp(String.raw`[ \t]*\[\[c\d+\]\](?:${cueConnector}\[\[c\d+\]\])*`, 'gi');
-const firstCueSequence = new RegExp(String.raw`\[\[c\d+\]\](?:${cueConnector}\[\[c\d+\]\])*`, 'i');
+const cueIdPattern = String.raw`\[\[(?:p\d+_)?c\d+\]\]`;
+const cueSequence = new RegExp(String.raw`[ \t]*${cueIdPattern}(?:${cueConnector}${cueIdPattern})*`, 'gi');
+const firstCueSequence = new RegExp(String.raw`${cueIdPattern}(?:${cueConnector}${cueIdPattern})*`, 'i');
 const unverifiedTrailingConnector = /^([ \t>*_-]*(?:(?:代码)?来源[ \t*_]*[:：][ \t*_]*)?补充示例（字幕未核实）[*_]*)[ \t]*[-–—~～、,，/]+[ \t]*$/;
 
 function normalizeLineWrap(text) {
@@ -40,27 +42,50 @@ function matchesOriginal(code, transcript, cue) {
 }
 
 function verifiedFence(fence, label, lines, transcript) {
-  if (!fence || transcript.track.kind === 'visual' || fence.content.length > 12000) return null;
+  const multi = isMultiVideoTranscript(transcript);
+  if (!fence || (!multi && transcript.track.kind === 'visual') || fence.content.length > 12000) return null;
   const lastLine = lines[fence.map[1] - 1]?.trim().replace(/^(?:>\s*)+/, '');
   if (!lastLine?.startsWith(fence.markup) || lastLine.split(fence.markup[0]).join('').trim()) return null;
   const code = normalizeLineWrap(fence.content);
   if (!code) return null;
+  if (multi) {
+    const direct = [...label.matchAll(/\[\[p(\d+)_(c\d+)\]\]/g)].map(match => {
+      const ep = transcript.episodes.find(item => item.video.part === Number(match[1]));
+      const cue = ep?.cues[Number(match[2].slice(1)) - 1];
+      return cue?.id === match[2] && cue.startMs < ep.video.duration * 1000 ? { ep, cue } : null;
+    }).filter(Boolean);
+    if (direct.length) {
+      const found = direct.find(item => matchesOriginal(code, item.ep, item.cue));
+      return found ? { cueId: `p${found.ep.video.part}_${found.cue.id}` } : null;
+    }
+    if (!label.includes('&t=')) return null;
+    const cited = citedMultiVideoCues(label, transcript);
+    const matched = cited.find(item => matchesOriginal(code, item.episode, item.cue));
+    return matched ? { cueId: matched.cueId } : null;
+  }
   const direct = [...label.matchAll(/\[\[(c\d+)\]\]/g)].map(match => {
     const cue = transcript.cues[Number(match[1].slice(1)) - 1];
     return cue?.id === match[1] && cue.startMs < transcript.video.duration * 1000 ? cue : null;
   }).filter(Boolean);
   // Saved notes carry canonical video time links in place of raw cue IDs.
-  if (direct.length) return direct.find(cue => matchesOriginal(code, transcript, cue));
+  if (direct.length) {
+    const found = direct.find(cue => matchesOriginal(code, transcript, cue));
+    return found ? { cueId: found.id } : null;
+  }
   if (!label.includes('&t=')) return null;
   const seconds = new Set(citedVideoCues(label, transcript.cues, transcript.video).map(item => Math.floor(item.cue.startMs / 1000)));
-  return transcript.cues.find(cue => seconds.has(Math.floor(cue.startMs / 1000)) && matchesOriginal(code, transcript, cue));
+  const matched = transcript.cues.find(cue => seconds.has(Math.floor(cue.startMs / 1000)) && matchesOriginal(code, transcript, cue));
+  return matched ? { cueId: matched.id } : null;
 }
 
 export function verifyVideoCodeSources(content, transcript) {
   if (!/原文|字幕未核实/.test(content)) return content;
   const lines = content.split('\n');
   const tokens = markdown.parse(content, {});
-  const fences = new Map(tokens.filter(token => token.type === 'fence').map(token => [token.map[0], token]));
+  const fences = tokens.filter(token => token.type === 'fence');
+  const fencesByStart = new Map(fences.map(token => [token.map[0], token]));
+  const fencesByEnd = new Map(fences.map(token => [token.map[1] - 1, token]));
+  const claimedFences = new Set();
   for (const token of tokens) {
     if (token.type !== 'inline' || !token.map) continue;
     for (let index = token.map[0]; index < token.map[1]; index++) {
@@ -72,16 +97,24 @@ export function verifyVideoCodeSources(content, transcript) {
         }
         continue;
       }
-      let next = index + 1;
-      while (next < lines.length && /^(?:[ \t>]|\r)*$/.test(lines[next])) next++;
-      const fence = fences.get(next);
+      let prev = index - 1;
+      while (prev >= 0 && /^(?:[ \t>]|\r)*$/.test(lines[prev])) prev--;
+      const preceding = fencesByEnd.get(prev);
+      let fence = preceding && !claimedFences.has(preceding) ? preceding : null;
+      if (!fence) {
+        let next = index + 1;
+        while (next < lines.length && /^(?:[ \t>]|\r)*$/.test(lines[next])) next++;
+        const following = fencesByStart.get(next);
+        if (following && !claimedFences.has(following)) fence = following;
+      }
+      if (fence) claimedFences.add(fence);
       if (!fence && !label.includes('代码来源')) continue;
-      const cue = verifiedFence(fence, label, lines, transcript);
-      if (!cue) lines[index] = label.replace(match[1], unverifiedLabel).replace(cueSequence, '');
-      else if (/\[\[c\d+\]\]/.test(label)) {
+      const verified = verifiedFence(fence, label, lines, transcript);
+      if (!verified) lines[index] = label.replace(match[1], unverifiedLabel).replace(cueSequence, '');
+      else if (/\[\[(?:p\d+_)?c\d+\]\]/.test(label)) {
         // The note keeps one time link on this line. It must be the cue that
         // actually matched the block when the model supplied several IDs.
-        lines[index] = label.replace(firstCueSequence, `[[${cue.id}]]`);
+        lines[index] = label.replace(firstCueSequence, `[[${verified.cueId}]]`);
       }
     }
   }

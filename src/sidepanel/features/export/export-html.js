@@ -207,6 +207,7 @@ html, body {
 :root[data-theme="dark"] .export-paper .export-fund-markdown .fund-vis-card,
 :root[data-theme="dark"] .export-paper .export-fund-markdown .fund-steps-card,
 :root[data-theme="dark"] .export-paper .mermaid-vis-card,
+:root[data-theme="dark"] .export-paper .svg-vis-card,
 :root[data-theme="dark"] .export-paper .reading-steps-card,
 :root[data-theme="dark"] .export-paper .reading-interactive-card,
 :root[data-theme="dark"] .export-paper .reading-example-card,
@@ -251,6 +252,7 @@ html, body {
 :root[data-theme="dark"] .export-paper .reading-example-sub { color: #9aa3ad; }
 :root[data-theme="dark"] .export-paper .mermaid-vis-stage,
 :root[data-theme="dark"] .export-paper .reading-example-body { background: #1e2024; }
+:root[data-theme="dark"] .export-paper .svg-vis-stage { background: #f9fbf9; }
 :root[data-theme="dark"] .export-paper .unk-chart-footer,
 :root[data-theme="dark"] .export-paper .export-fund-markdown .fund-vis-footer {
   background: #23262b;
@@ -318,6 +320,8 @@ html, body {
   border-left-color: #6ec2a8;
   color: #dce3ea;
 }
+:root[data-theme="dark"] .export-paper .export-markdown .reading-code-source { color: #9ba5b0; }
+:root[data-theme="dark"] .export-paper .export-markdown .reading-code-source a { color: #6ec2a8; }
 :root[data-theme="dark"] .export-paper .reading-callout-head,
 :root[data-theme="dark"] .export-paper .reading-card-label,
 :root[data-theme="dark"] .export-paper .reading-reveal-summary { color: #6ec2a8; }
@@ -380,6 +384,7 @@ html, body {
   .export-paper .fund-kpi-card,
   .export-paper .fund-steps-card,
   .export-paper .mermaid-vis-card,
+  .export-paper .svg-vis-card,
   .export-paper .export-illustration {
     break-inside: avoid;
     page-break-inside: avoid;

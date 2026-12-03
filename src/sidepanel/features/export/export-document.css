@@ -217,7 +217,8 @@
 .export-paper .export-fund-markdown .fund-kpi-card,
 .export-paper .export-fund-markdown .fund-vis-card,
 .export-paper .export-fund-markdown .fund-steps-card,
-.export-paper .mermaid-vis-card {
+.export-paper .mermaid-vis-card,
+.export-paper .svg-vis-card {
   margin: 14px 0;
   border: 1px solid #d8e2da;
   border-radius: 10px;
@@ -327,10 +328,14 @@
 .export-paper .export-fund-markdown .fund-step-arrow { display: flex; align-items: center; justify-content: center; color: #69766e; flex-shrink: 0; padding-bottom: 16px; }
 .export-paper .mermaid-vis-header,
 .export-paper .mermaid-vis-source,
+.export-paper .svg-vis-header,
+.export-paper .svg-vis-source,
 .export-paper .unk-chart-actions,
 .export-paper .unk-chart-source { display: none !important; }
-.export-paper .mermaid-vis-stage { padding: 10px 12px; text-align: center; background: #fff; border-radius: 9px; }
-.export-paper .mermaid-vis-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.export-paper .mermaid-vis-stage,
+.export-paper .svg-vis-stage { padding: 10px 12px; text-align: center; background: #fff; border-radius: 9px; }
+.export-paper .mermaid-vis-svg,
+.export-paper .svg-vis-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
 .export-paper .unk-chart-card {
   margin: 14px 0;
   border: 1px solid #d8e2da;
@@ -390,6 +395,13 @@
 .export-paper .export-markdown blockquote.reading-callout.tone-warning .reading-callout-head { color: #94581d; }
 .export-paper .export-markdown blockquote.reading-callout.tone-caution { border-color: #e9c2be; border-left-color: #c04338; background: #fdf2f1; }
 .export-paper .export-markdown blockquote.reading-callout.tone-caution .reading-callout-head { color: #c04338; }
+
+.export-paper .export-markdown pre.has-code-source { margin-bottom: 5px; }
+.export-paper .export-markdown .reading-code-source { margin: 4px 0 12px; padding: 0 2px; font-size: 11px; line-height: 1.45; color: #69766e; text-align: left; }
+.export-paper .export-markdown pre.has-code-source + .reading-code-source { margin: 0 0 14px; }
+.export-paper .export-markdown .reading-code-source strong { font-weight: 500; color: inherit; }
+.export-paper .export-markdown .reading-code-source a { color: #20685d; text-decoration: none; font-weight: 500; }
+.export-paper .export-markdown .reading-code-source code { font-size: 0.95em; padding: 0 3px; }
 
 .export-paper .reading-steps-card,
 .export-paper .reading-interactive-card,

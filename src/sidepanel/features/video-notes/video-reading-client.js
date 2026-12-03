@@ -1,11 +1,14 @@
 import { VIDEO_READING_PORT, VIDEO_LIMITS, videoError, videoTarget } from './video-request.js';
 
 /** The port is the cancellation lease; closing the sidepanel also disconnects it. */
-export function readVideoTranscript(connect, target, { signal, deadlineAt, runId, conversationId, turnId } = {}) {
+export function readVideoTranscript(connect, target, { signal, deadlineAt, runId, conversationId, turnId, explicit = false, parts = null } = {}) {
   signal?.throwIfAborted();
   if (typeof connect !== 'function') throw videoError('VIDEO_READER_UNAVAILABLE', '视频字幕读取不可用，请重新打开扩展侧栏。');
   const requestId = 'video-' + crypto.randomUUID();
   const fixedTarget = videoTarget(target);
+  const timeoutCap = explicit && Array.isArray(parts) && parts.length > 1
+    ? VIDEO_LIMITS.timeoutMs * Math.min(3, parts.length) + 1000
+    : VIDEO_LIMITS.timeoutMs + 1000;
   return new Promise((resolve, reject) => {
     let port, timer, finished = false;
     const finish = (callback, value) => {
@@ -29,8 +32,18 @@ export function readVideoTranscript(connect, target, { signal, deadlineAt, runId
       signal?.addEventListener('abort', cancel, { once: true });
       if (signal?.aborted) { cancel(); return; }
       timer = setTimeout(() => finish(reject, new DOMException('视频字幕读取超时，请重试。', 'TimeoutError')),
-        Math.max(1, Math.min(VIDEO_LIMITS.timeoutMs + 1000, (deadlineAt || Infinity) - Date.now())));
-      port.postMessage({ type: 'read', requestId, runId, conversationId, turnId, target: fixedTarget, deadlineAt });
+        Math.max(1, Math.min(timeoutCap, (deadlineAt || Infinity) - Date.now())));
+      port.postMessage({
+        type: 'read',
+        requestId,
+        runId,
+        conversationId,
+        turnId,
+        target: fixedTarget,
+        deadlineAt,
+        ...(explicit ? { explicit: true } : {}),
+        ...(Array.isArray(parts) && parts.length ? { parts } : {}),
+      });
     } catch (error) { finish(reject, error); }
   });
 }

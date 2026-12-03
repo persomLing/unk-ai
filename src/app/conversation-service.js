@@ -108,8 +108,10 @@ export function createConversationService(deps) {
     state,
     isDisposed: () => disposed,
     isBusy: () => Boolean(state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy()),
-    isPageDisabled: item => item.pageContextEnabled && item.readingPolicy?.scope !== 'none' && state.disablePageContext,
+    isPageDisabled: item => item.pageContextEnabled && item.readingPolicy?.scope !== 'none'
+      && !item.pageCommand?.explicitTarget && state.disablePageContext,
     isModelUnavailable: item => !directImageForMessage(item)
+      && !item.pageCommand?.rejectionReason
       && !profileFor(item.modelId ?? state.selectedModelId, item.effort ?? state.selectedEffort),
     getConversationId: () => state.conversation?.id,
     send: (content, options) => sendMessage(content, options),
@@ -176,18 +178,19 @@ export function createConversationService(deps) {
         command.validateSubmission?.(commandRequest, { restored: Boolean(restoredCommand), attachments: state.attachments,
           profile: commandProfile });
       } catch (error) { toast(error.message, 'error'); return; }
-      if (state.disablePageContext && (!restoredCommand || command.needsRead({ attachments: state.attachments }))) {
+      if (state.disablePageContext && !commandRequest.explicitTarget && !commandRequest.rejectionReason
+        && (!restoredCommand || command.needsRead({ attachments: state.attachments }))) {
         toast('请先选中原视频页面并开启页面读取，再使用视频笔记。'); return;
       }
-      if (options.fromQueue || state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy()) {
+      if (agentSlot?.isBusy()) {
         toast('请等待当前任务完成或停止后，再整理视频笔记。'); return;
       }
     }
     // Menu commands preserve concurrent drafts; a restored command belongs to
     // the question being edited and consumes that draft through the same run.
-    const preserveDraft = Boolean((command && !restoredCommand) || options.preserveComposerDraft === true);
+    const preserveDraft = Boolean((command && !restoredCommand && !options.fromComposerVideoMode) || options.preserveComposerDraft === true);
     let content = command?.promptFor?.(submittedText, commandRequest) || command?.prompt || submittedText;
-    const displayContent = command ? submittedText || command.label : content;
+    const displayContent = options.displayContent || (command ? submittedText || command.label : content);
     const requestSource = command ? null : normalizeDraftSource(options.fromQueue || Object.hasOwn(options, 'requestSource')
       ? options.requestSource : state.draftSource);
     const independent = requestSource?.scope === 'independent';
@@ -252,7 +255,7 @@ export function createConversationService(deps) {
       return;
     }
 
-    const fingerprint = command ? JSON.stringify(commandRequest)
+    const fingerprint = command ? JSON.stringify({ cmd: commandRequest, text: submittedText })
       : sendFingerprint({ text: submittedText, selection, attachments, agentTask, pageContextEnabled, readingPolicy, readingOptions });
     if (!options.fromQueue && !replaceActiveReply && isDuplicateSend({
       fingerprint,
@@ -277,7 +280,13 @@ export function createConversationService(deps) {
         modelId, effort,
         conversationId: state.conversation?.id || null,
         submissionOwner: state.conversation ? null : state.submissionOwner,
-        content,
+        content: command ? submittedText : content,
+        ...(command ? {
+          displayContent,
+          pageCommand: structuredClone(commandRequest),
+          commandId: options.commandId || makeId(),
+          fromComposerVideoMode: Boolean(options.fromComposerVideoMode),
+        } : {}),
         attachments,
         selection,
         requestSource,
@@ -384,13 +393,15 @@ export function createConversationService(deps) {
 
     try {
       const intendedTab = command
-        ? commandRequest.target.documentId ? commandRequest.target : await waitForPreparation(capturePageTarget({
-          queryActiveTab: async () => ({ ...commandRequest.target, id: commandRequest.target.tabId }),
-          sendMessage: message => browser.sendMessage(message), signal: submissionController.signal,
-        }), '确认原视频页面超时，请重试。')
+        ? (commandRequest.rejectionReason || commandRequest.explicitTarget || commandRequest.target?.documentId)
+          ? (commandRequest.target || null)
+          : await waitForPreparation(capturePageTarget({
+            queryActiveTab: async () => ({ ...commandRequest.target, id: commandRequest.target.tabId }),
+            sendMessage: message => browser.sendMessage(message), signal: submissionController.signal,
+          }), '确认原视频页面超时，请重试。')
         : pageContextEnabled || agentTask ? await waitForPreparation(pageTargetPromise, '获取当前页面超时，请重试。') : null;
       assertSubmission();
-      if (command) commandRequest = command.capture({ ...commandRequest, target: intendedTab });
+      if (command) commandRequest = command.capture({ ...commandRequest, ...(intendedTab ? { target: intendedTab } : {}) });
       earlyConversation = await waitForPreparation(ensureConversation(submissionController.signal), '准备会话超时，输入已保留，请重试。');
       assertSubmission();
       // Queueing is also possible while the first conversation is being created.
@@ -717,7 +728,7 @@ export function createConversationService(deps) {
         conversation.messages.push(earlyUserMessage, earlyAssistantMessage);
         submissionOwner.bind({ conversation, user: earlyUserMessage, assistant: earlyAssistantMessage });
       }
-      if (firstMessage) conversation.title = conversationTitle(command?.label || content || selectionForMessage?.text || '', attachments);
+      if (firstMessage) conversation.title = conversationTitle(displayContent || command?.label || content || selectionForMessage?.text || '', attachments);
       if (selectionForMessage && selectionForMessage.source !== 'conversation' && !options.fromQueue) {
         setPageSelection(selectionForMessage);
       }

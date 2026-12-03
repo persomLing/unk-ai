@@ -163,6 +163,8 @@ function renderBlock(node) {
   if (node.type === 'blockquote') return replaceAlertMarkerPlainText(renderBlocks(node.children));
   if (node.type === 'fence' || node.type === 'code_block') {
     if (node.type === 'fence') {
+      const lang = String(node.token.info || '').trim().split(/\s+/)[0].toLowerCase();
+      if (lang === 'image-prompt') return '';
       const fundText = renderFundFencePlainText(node.token.info, node.token.content);
       if (fundText !== null) return fundText;
       const readingText = renderReadingFencePlainText(node.token.info, node.token.content);

@@ -4,11 +4,25 @@ import { showCopied } from './copy-feedback.js';
 
 const pending = new WeakSet();
 
+function nextAdjacentElement(node) {
+  const siblings = node?.parentNode?.childNodes;
+  if (!siblings) return node?.nextElementSibling || null;
+  const list = [...siblings];
+  const index = list.indexOf(node);
+  if (index < 0) return null;
+  for (let i = index + 1; i < list.length; i++) {
+    const child = list[i];
+    if (child.nodeType === 1) return child;
+    if (child.nodeType === 3 && /\S/.test(child.nodeValue ?? child.textContent ?? '')) return null;
+  }
+  return null;
+}
+
 export function decorateCodeBlocks(fragment) {
   for (const code of fragment.querySelectorAll('pre > code')) {
     if (!code.textContent) continue;
     const pre = code.parentElement;
-    if (pre.closest?.('.mermaid-vis-source, .unk-chart-source')) continue;
+    if (pre.closest?.('.mermaid-vis-source, .unk-chart-source, .svg-vis-source')) continue;
     const document = code.ownerDocument;
     const wrapper = document.createElement('div');
     wrapper.className = 'message-code-block';
@@ -21,6 +35,11 @@ export function decorateCodeBlocks(fragment) {
     button.innerHTML = icon('copy');
     pre.replaceWith(wrapper);
     wrapper.append(pre, button);
+    const next = nextAdjacentElement(wrapper);
+    if (next?.classList?.contains('reading-code-source')) {
+      pre.classList?.add('has-code-source');
+      wrapper.append(next);
+    }
   }
 }
 

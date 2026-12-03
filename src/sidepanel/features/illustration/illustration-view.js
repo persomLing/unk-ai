@@ -55,7 +55,19 @@ function readyFigure(item, index, total, allowImageReference) {
 }
 
 export function imageReplyPlaceholder(layout) {
-  return `<div class="generated-image-placeholder direct-image-placeholder" data-image-reply-placeholder style="${illustrationLayoutStyle(layout)}" aria-hidden="true"></div>`;
+  return `<div class="generated-image-placeholder direct-image-placeholder" data-image-reply-placeholder style="${illustrationLayoutStyle(layout)}" role="status" aria-label="正在生成图片">
+    <div class="direct-image-aurora" aria-hidden="true"></div>
+    <div class="direct-image-shimmer" aria-hidden="true"></div>
+    <div class="direct-image-loading-stage" aria-hidden="true">
+      <div class="direct-image-orb">
+        <span class="direct-image-ring"></span>
+        <span class="direct-image-icon">${icon('sparkles')}</span>
+      </div>
+      <span class="direct-image-loading-title">正在绘制画面</span>
+      <span class="direct-image-loading-sub">构图与细节渲染中，完成后将自动呈现</span>
+      <div class="direct-image-loading-bar"><i></i></div>
+    </div>
+  </div>`;
 }
 
 function pendingFigure(item, index, total) {

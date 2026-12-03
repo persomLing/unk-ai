@@ -172,7 +172,7 @@ function measurePagination(paper, signal) {
     }
     if (lines.length > 25_000) throw new Error('内容排版过长，请减少所选回合后导出。');
   }
-  for (const block of paper.querySelectorAll('tr, img, .katex-display, .export-heading, .unk-chart-card, .fund-vis-card, .fund-kpi-card, .fund-steps-card, .fund-callout, .mermaid-vis-card, .reading-callout, .reading-steps-card, .reading-interactive-card, .reading-example-card, h1, h2, h3, h4, h5, h6, .export-role')) {
+  for (const block of paper.querySelectorAll('tr, img, .katex-display, .export-heading, .unk-chart-card, .fund-vis-card, .fund-kpi-card, .fund-steps-card, .fund-callout, .mermaid-vis-card, .svg-vis-card, .reading-callout, .reading-steps-card, .reading-interactive-card, .reading-example-card, h1, h2, h3, h4, h5, h6, .export-role')) {
     const rect = block.getBoundingClientRect();
     let bottom = rect.bottom;
     if (block.matches('h1, h2, h3, h4, h5, h6, .export-role') && block.nextElementSibling) {

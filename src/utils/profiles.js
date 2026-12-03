@@ -66,7 +66,8 @@ export function credentialForModel(endpointUrl, apiKey) {
 /** Read models from either the new library or the previous single-model shape. */
 export function normalizeProviderConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
-  let profiles = Array.isArray(config.models)
+  const hasExplicitLibrary = Array.isArray(config.models) && config.models.length > 0;
+  let profiles = hasExplicitLibrary
     ? config.models.map(normalizeProfile).filter(Boolean)
     : [];
   if (!profiles.length && config.model) profiles = [normalizeProfile(config)];
@@ -86,8 +87,8 @@ export function normalizeProviderConfig(config) {
     webSearchEnabled: config.webSearchEnabled !== false,
     webFetchEnabled: config.webFetchEnabled !== false,
     temperature: config.temperature,
-    contextLength: Number(config.contextLength) || selected?.contextLength || null,
-    maxTokens: Number(config.maxTokens) || selected?.maxOutputTokens || null,
+    contextLength: hasExplicitLibrary ? (selected?.contextLength || null) : (Number(config.contextLength) || selected?.contextLength || null),
+    maxTokens: hasExplicitLibrary ? (selected?.maxOutputTokens || null) : (Number(config.maxTokens) || selected?.maxOutputTokens || null),
     selectedModelId: selected?.id || '',
     selectedModelName: String(config.selectedModelName || selected?.name || selected?.id || ''),
     selectedEffort: normalizeEffort(config.selectedEffort || selected?.reasoningDefaultEffort),
@@ -126,6 +127,9 @@ export function requestProfile(config, overrides = {}) {
     : null;
   const temperature = overrides.temperature ?? model.temperature ?? storedTemperature;
   const imageModel = normalized.models.find((item) => item.kind === 'image' && item.id === normalized.selectedImageModelId) || null;
+  const isSelected = model.id === normalized.selectedModelId;
+  const fallbackContextLength = isSelected ? normalized.contextLength : null;
+  const fallbackMaxTokens = isSelected ? normalized.maxTokens : null;
   return {
     endpointUrl: normalized.endpointUrl,
     apiKey: normalized.apiKey,
@@ -135,8 +139,8 @@ export function requestProfile(config, overrides = {}) {
     webFetchEnabled: normalized.webFetchEnabled,
     model: model.id,
     temperature,
-    contextLength: Number(overrides.contextLength) || Number(model.contextLength) || normalized.contextLength || 128000,
-    maxTokens: Number(overrides.maxTokens) || Number(model.maxOutputTokens) || normalized.maxTokens || undefined,
+    contextLength: Number(overrides.contextLength) || Number(model.contextLength) || fallbackContextLength || 128000,
+    maxTokens: Number(overrides.maxTokens) || Number(model.maxOutputTokens) || fallbackMaxTokens || undefined,
     reasoningEnabled,
     reasoningEffort: effort,
     reasoningEfforts: model.reasoningEfforts.slice(),

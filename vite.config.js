@@ -1,7 +1,37 @@
 import { defineConfig } from 'vite';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { build as esbuild } from 'esbuild';
+
+const mermaidRuntimeFile = 'assets/mermaid-runtime.js';
+const mermaidRequire = createRequire(import.meta.resolve('beautiful-mermaid'));
+
+function bundleMermaidRuntime() {
+  return {
+    name: 'bundle-mermaid-runtime',
+    async buildStart() {
+      this.addWatchFile(resolve(import.meta.dirname, 'package-lock.json'));
+      // The ELK layout engine is already bundled. Keep it out of Rollup's main graph.
+      const { outputFiles } = await esbuild({
+        stdin: {
+          contents: "export { renderMermaidSVG } from 'beautiful-mermaid';",
+          resolveDir: import.meta.dirname,
+          sourcefile: 'mermaid-runtime.js',
+        },
+        bundle: true,
+        format: 'esm',
+        platform: 'browser',
+        target: ['chrome120'],
+        minify: true,
+        legalComments: 'eof',
+        banner: { js: '/*! ELK: Copyright (c) 2017, 2021 Kiel University and others. SPDX-License-Identifier: EPL-2.0. See third-party/elkjs.LICENSE. */' },
+        write: false,
+      });
+      this.emitFile({ type: 'asset', fileName: mermaidRuntimeFile, source: outputFiles[0].contents });
+    },
+  };
+}
 
 function copyExtensionAssets() {
   return {
@@ -21,6 +51,8 @@ function copyExtensionAssets() {
         ['node_modules/echarts/LICENSE', 'third-party/echarts.LICENSE'],
         ['node_modules/echarts/NOTICE', 'third-party/echarts.NOTICE'],
         ['node_modules/beautiful-mermaid/LICENSE', 'third-party/beautiful-mermaid.LICENSE'],
+        [mermaidRequire.resolve('elkjs/LICENSE.md'), 'third-party/elkjs.LICENSE'],
+        [resolve(dirname(mermaidRequire.resolve('entities')), '../../LICENSE'), 'third-party/mermaid-entities.LICENSE'],
       ];
       for (const size of [16, 32, 48, 128]) {
         files.push([`icons/icon-${size}.png`, `icons/icon-${size}.png`]);
@@ -63,6 +95,8 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'chrome120',
     rollupOptions: {
+      plugins: [bundleMermaidRuntime()],
+      external: ['beautiful-mermaid'],
       input: {
         sidepanel: resolve(import.meta.dirname, 'src/sidepanel/index.html'),
         'sidepanel-theme-boot': resolve(import.meta.dirname, 'src/sidepanel/theme-boot.js'),
@@ -70,6 +104,7 @@ export default defineConfig({
         'service-worker': resolve(import.meta.dirname, 'src/background/service-worker.js'),
       },
       output: {
+        paths: { 'beautiful-mermaid': '/' + mermaidRuntimeFile },
         entryFileNames: (chunk) =>
           chunk.name === 'service-worker'
             ? 'service-worker.js'

@@ -67,9 +67,11 @@ function Get-StreamSha256Hex([IO.Stream]$stream) {
   finally { $algorithm.Dispose() }
 }
 $thirdPartyNotices = @('third-party/mp4box.LICENSE', 'third-party/fflate.LICENSE', 'third-party/echarts.LICENSE',
-  'third-party/echarts.NOTICE', 'third-party/beautiful-mermaid.LICENSE')
+  'third-party/echarts.NOTICE', 'third-party/beautiful-mermaid.LICENSE', 'third-party/elkjs.LICENSE',
+  'third-party/mermaid-entities.LICENSE')
 $required = @($distManifest.background.service_worker, $distManifest.side_panel.default_path, $distManifest.options_ui.page,
   'src/sidepanel/theme-boot.js', 'content/agent-scanner.js', 'pdfjs/LICENSE', 'assets/export-charts-runtime.js',
+  'assets/mermaid-runtime.js',
   "_locales/$($distManifest.default_locale)/messages.json") + $thirdPartyNotices
 $required += $distManifest.content_scripts | ForEach-Object { $_.js }
 $required += $distManifest.icons.PSObject.Properties.Value

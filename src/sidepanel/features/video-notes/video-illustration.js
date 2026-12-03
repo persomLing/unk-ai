@@ -1,6 +1,6 @@
 import { normalizeProviderConfig, requestProfile, selectedImageModel } from '../../../utils/profiles.js';
 import { awaitWithAbort } from '../../../utils/abortable.js';
-import { selectedVideoTranscript, videoTimestamp } from './video-request.js';
+import { isMultiVideoTranscript, selectedVideoTranscript, videoTimestamp } from './video-request.js';
 import { safeAttachmentDataUrl } from '../../../utils/attachments.js';
 import { safeDiagnostic } from '../../../utils/diagnostic-observer.js';
 import { IMAGE_TURN_TIMEOUT_MS } from '../../../utils/image-generation-command.js';
@@ -8,7 +8,7 @@ import { createIllustrationScope, illustrationFailure, illustrationKey, illustra
 import { createIllustrationPlacement } from '../illustration/illustration-placement.js';
 import { createIllustrationLayout, illustrationDimensions, illustrationGenerationPrompt,
   ILLUSTRATION_LAYOUT_INSTRUCTIONS } from '../illustration/illustration-layout.js';
-import { citedVideoCues } from './video-timestamps.js';
+import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.js';
 import { validateVideoStill, VIDEO_STILL_TIMEOUT_MS } from './video-scan-protocol.js';
 
 const PLAN_TIMEOUT_MS = 20000;
@@ -206,9 +206,19 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
       if (!profile?.model) throw new Error('未配置用于配图规划的对话模型。');
       const transcript = selectedVideoTranscript(initial.user.attachments);
       if (!transcript) throw new Error('本轮没有可核对的视频字幕，无法配图。');
-      const cues = transcript.cues.filter(cue => cue.startMs < transcript.video.duration * 1000);
+      const multi = isMultiVideoTranscript(transcript);
+      if (multi && mode === 'frame') { unavailable('multi-unsupported'); return; }
+      const cues = multi
+        ? transcript.episodes.flatMap(ep => ep.cues.filter(cue => cue.startMs < ep.video.duration * 1000)
+          .map(cue => ({ ...cue, id: `p${ep.video.part}_${cue.id}`, startMs: cue.startMs, duration: ep.video.duration })))
+        : transcript.cues.filter(cue => cue.startMs < transcript.video.duration * 1000);
       const notes = content.length > NOTES_CHARS ? `${content.slice(0, 4400)}\n[笔记中段已省略，以下保留结尾]\n${content.slice(-1400)}` : content;
-      const cited = citedVideoCues(content, cues, transcript.video);
+      const cited = multi
+        ? citedMultiVideoCues(content, transcript).map(item => ({
+          cue: { ...item.cue, id: item.cueId },
+          description: item.description,
+        }))
+        : citedVideoCues(content, cues, transcript.video);
       const citedById = new Map(cited.map(point => [point.cue.id, point]));
       const preferred = sampleEvenly(cited, 16).map(item => item.cue);
       const citedIds = new Set(preferred.map(cue => cue.id));

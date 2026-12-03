@@ -41,7 +41,7 @@ export function observeCompanionScroll({ view, messages, signal, enabled, onActi
     previousTop = view.scrollTop;
     if (!seeingLongAnswer()) { distance = 0; return; }
     distance += Math.abs(delta);
-    const nod = distance >= view.clientHeight * 0.75 && now - lastNod >= 3500;
+    const nod = distance >= view.clientHeight * 0.75 && now - lastNod >= 14000;
     if (nod) { distance = 0; lastNod = now; }
     onGlance(Math.sign(delta), nod);
   }
