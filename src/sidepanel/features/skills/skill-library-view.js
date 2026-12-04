@@ -43,7 +43,7 @@ export function createSkillLibraryView({ root, store, onApply,
         <details class="skills-source"><summary>查看原文</summary><p class="skills-source-name"></p><pre></pre></details>
       </section></div>
     </div>
-    <footer class="skills-footer" hidden><p id="${applyReasonId}" class="skills-apply-reason" role="status" hidden></p><button type="button" class="button skills-delete" data-skill-action="delete" disabled>删除技能</button><button type="button" class="button button-primary" data-skill-action="apply" aria-describedby="${applyReasonId}" disabled>用于本次提问</button></footer>`;
+    <footer class="skills-footer" hidden><p id="${applyReasonId}" class="skills-apply-reason" role="status" hidden></p><button type="button" class="button skills-delete" data-skill-action="delete" disabled>删除技能</button><button type="button" class="button button-primary" data-skill-action="apply" aria-describedby="${applyReasonId}" disabled>启用技能</button></footer>`;
   const node = selector => root.querySelector(selector);
   const list = node('.skills-list'), detail = node('.skills-detail'), feedback = node('.skills-feedback');
   const empty = node('.skills-empty'), layout = node('.skills-layout'), footer = node('.skills-footer');
@@ -70,13 +70,15 @@ export function createSkillLibraryView({ root, store, onApply,
     const record = selected();
     const compatibility = record && parseSkillMarkdown(record.raw, { fileName: record.sourceFileName }).compatibility;
     const compatible = compatibility?.status === 'compatible';
+    const isBuiltin = Boolean(record?.builtin);
     const blocked = getApplyBlockReason() || '';
     const reason = record ? blocked || (!compatible && (compatibility.issues[0]?.message || '请先核对这个技能的依赖。')) || '' : '';
     footer.hidden = !record;
     importButton.disabled = busy;
-    deleteButton.disabled = busy || !record;
+    deleteButton.hidden = isBuiltin;
+    deleteButton.disabled = busy || !record || isBuiltin;
     applyButton.disabled = busy || !compatible || Boolean(blocked);
-    applyButton.textContent = compatible ? '用于本次提问' : '暂不可用';
+    applyButton.textContent = compatible ? '启用技能' : '暂不可用';
     applyReason.textContent = reason;
     applyReason.hidden = !reason;
     for (const row of list.querySelectorAll('button')) row.disabled = busy;
@@ -105,7 +107,7 @@ export function createSkillLibraryView({ root, store, onApply,
       issues.append(item);
     }
     issues.hidden = !parsed.compatibility.issues.length;
-    node('.skills-source-name').textContent = record.sourceFileName;
+    node('.skills-source-name').textContent = record.builtin ? `${record.sourceFileName} · 系统内置（不可删除）` : record.sourceFileName;
     node('.skills-source pre').textContent = record.raw;
     stateControls();
   }
@@ -126,9 +128,17 @@ export function createSkillLibraryView({ root, store, onApply,
       button.type = 'button'; button.className = 'skills-item'; button.dataset.skillId = record.id;
       button.setAttribute('aria-pressed', String(record.id === selectedId));
       const name = document.createElement('span'); name.className = 'skills-item-name'; name.textContent = record.name;
+      const meta = document.createElement('span'); meta.className = 'skills-item-meta';
       const status = document.createElement('span'); status.className = 'skills-item-status'; status.textContent = skillCompatibilityLabel(parsed.compatibility.status);
       status.dataset.status = parsed.compatibility.status;
-      button.append(name, status); list.append(button);
+      meta.append(status);
+      if (record.builtin) {
+        const badge = document.createElement('span');
+        badge.className = 'skills-item-builtin';
+        badge.textContent = '内置';
+        meta.append(badge);
+      }
+      button.append(name, meta); list.append(button);
     }
     renderDetail();
   }
@@ -186,6 +196,7 @@ export function createSkillLibraryView({ root, store, onApply,
     const record = selected();
     if (!record) return;
     if (action === 'delete') {
+      if (record.builtin) { notice('系统内置技能不可删除。', 'info'); return; }
       void run(operation, async () => {
         const next = await store.remove(record.id, { signal: operation.signal });
         assertCurrent(operation); render(next);

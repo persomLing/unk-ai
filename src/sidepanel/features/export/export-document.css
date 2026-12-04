@@ -336,6 +336,35 @@
 .export-paper .svg-vis-stage { padding: 10px 12px; text-align: center; background: #fff; border-radius: 9px; }
 .export-paper .mermaid-vis-svg,
 .export-paper .svg-vis-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.export-paper .svg-vis-svg [data-say-state="past"] { opacity: 0.34; }
+.export-paper .svg-vis-svg [data-step-state="hidden"],
+.export-paper .svg-vis-svg [data-say-state="hidden"] { opacity: 0; visibility: hidden; pointer-events: none; }
+.export-paper:not(.export-mode-html) .svg-vis-stepper { display: none !important; }
+.export-paper.export-mode-html .svg-vis-stepper {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 10px;
+  padding: 8px 12px; background: #f2f6f3; border-top: 1px solid #dfe6df; border-radius: 0 0 9px 9px;
+}
+.export-paper.export-mode-html .svg-vis-step-nav,
+.export-paper.export-mode-html .svg-vis-step-meta { display: inline-flex; align-items: center; gap: 6px; }
+.export-paper.export-mode-html .svg-vis-step-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
+  border: 1px solid #cbd7ce; border-radius: 6px; background: #fff; color: #24332c;
+  font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.export-paper.export-mode-html .svg-vis-step-btn .icon { width: 12px; height: 12px; }
+.export-paper.export-mode-html .svg-vis-step-next { flex-direction: row-reverse; }
+.export-paper.export-mode-html .svg-vis-step-btn:hover:not(:disabled),
+.export-paper.export-mode-html .svg-vis-step-btn[aria-pressed="true"] {
+  border-color: #20685d; background: #e6f1ec; color: #20685d;
+}
+.export-paper.export-mode-html .svg-vis-step-btn:disabled { opacity: 0.42; cursor: default; }
+.export-paper.export-mode-html .svg-vis-step-dots { display: inline-flex; align-items: center; gap: 5px; padding: 0 2px; }
+.export-paper.export-mode-html .svg-vis-step-dot {
+  width: 7px; height: 7px; padding: 0; border: 0; border-radius: 999px; background: #cbd7ce; cursor: pointer;
+}
+.export-paper.export-mode-html .svg-vis-step-dot.is-done { background: #93b8ab; }
+.export-paper.export-mode-html .svg-vis-step-dot.is-active { width: 16px; background: #20685d; }
+.export-paper.export-mode-html .svg-vis-step-count { font-size: 11px; color: #69766e; white-space: nowrap; }
 .export-paper .unk-chart-card {
   margin: 14px 0;
   border: 1px solid #d8e2da;

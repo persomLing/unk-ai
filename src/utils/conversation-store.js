@@ -106,7 +106,7 @@ function entry(conversation) {
   };
 }
 
-export async function createTemporaryConversation(title = '新对话', { modelSelection } = {}) {
+export async function createTemporaryConversation(title = '新对话', { modelSelection, activeSkill } = {}) {
   const current = await getTemporaryConversation();
   if (current) await clearTemporaryConversation();
   const createdAt = timestamp();
@@ -119,6 +119,7 @@ export async function createTemporaryConversation(title = '新对话', { modelSe
     updatedAt: createdAt,
     messages: [],
     ...(modelSelection?.modelId ? { modelSelection } : {}),
+    ...(activeSkill ? { activeSkill: structuredClone(activeSkill) } : {}),
   };
   return saveTemporaryConversation(conversation);
 }

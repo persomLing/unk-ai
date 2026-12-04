@@ -53,7 +53,35 @@ export function createSkillLibrary({
   now = () => new Date().toISOString(),
   randomId = () => globalThis.crypto.randomUUID(),
   timeoutMs = 5000,
+  builtins = [],
 } = {}) {
+  const builtinIds = new Set();
+  const builtinNames = new Set();
+  const normalizedBuiltins = (Array.isArray(builtins) ? builtins : []).map(entry => {
+    const id = recordId(entry?.id);
+    const parsed = parseSkillMarkdown(entry?.raw, { fileName: entry?.sourceFileName || 'SKILL.md' });
+    const nameKey = comparableName(parsed.name);
+    if (builtinIds.has(id) || builtinNames.has(nameKey)) {
+      throw new Error(`内置技能“${parsed.name}”标识或名称重复。`);
+    }
+    builtinIds.add(id);
+    builtinNames.add(nameKey);
+    return Object.freeze({
+      id,
+      name: parsed.name,
+      raw: parsed.raw,
+      sourceFileName: parsed.sourceFileName,
+      importedAt: typeof entry?.importedAt === 'string' && Number.isFinite(Date.parse(entry.importedAt))
+        ? entry.importedAt
+        : '2026-12-04T00:00:00.000Z',
+      builtin: true,
+    });
+  });
+  const mergeWithBuiltins = snapshot => (
+    normalizedBuiltins.length
+      ? { ...snapshot, records: [...normalizedBuiltins.map(item => ({ ...item })), ...snapshot.records] }
+      : snapshot
+  );
   const lifetime = new AbortController();
   const listeners = new Set();
   let publishedRevision = -1;
@@ -116,10 +144,18 @@ export function createSkillLibrary({
     return next;
   }
   return Object.freeze({
-    list({ signal } = {}) { return command(async snapshot => ({ snapshot, value: snapshot }), signal); },
+    list({ signal } = {}) {
+      return command(async snapshot => {
+        const merged = mergeWithBuiltins(snapshot);
+        return { snapshot: merged, value: merged };
+      }, signal);
+    },
     importMarkdown(raw, { fileName = 'SKILL.md', signal } = {}) {
       let parsed;
       try { parsed = parseSkillMarkdown(raw, { fileName }); } catch (error) { return Promise.reject(error); }
+      if (builtinNames.has(comparableName(parsed.name))) {
+        return Promise.reject(new Error(`技能“${parsed.name}”为系统内置技能，不能同名覆盖。`));
+      }
       return command(async (snapshot, operationSignal) => {
         if (snapshot.records.length >= SKILL_LIBRARY_LIMITS.maxRecords) throw new Error('最多保存 20 个技能，请先移除不需要的技能。');
         if (snapshot.records.some(record => comparableName(record.name) === comparableName(parsed.name))) {
@@ -128,16 +164,21 @@ export function createSkillLibrary({
         const record = { id: recordId(randomId()), name: parsed.name, raw: parsed.raw,
           sourceFileName: parsed.sourceFileName, importedAt: now() };
         const next = await commit({ ...snapshot, revision: snapshot.revision + 1, records: [record, ...snapshot.records] }, operationSignal);
-        return { snapshot: next, value: record };
+        return { snapshot: mergeWithBuiltins(next), value: record };
       }, signal);
     },
     remove(id, { signal } = {}) {
       try { recordId(id); } catch (error) { return Promise.reject(error); }
+      if (builtinIds.has(id)) return Promise.reject(new Error('系统内置技能不可删除。'));
       return command(async (snapshot, operationSignal) => {
         const records = snapshot.records.filter(record => record.id !== id);
-        if (records.length === snapshot.records.length) return { snapshot, value: snapshot };
+        if (records.length === snapshot.records.length) {
+          const merged = mergeWithBuiltins(snapshot);
+          return { snapshot: merged, value: merged };
+        }
         const next = await commit({ ...snapshot, revision: snapshot.revision + 1, records }, operationSignal);
-        return { snapshot: next, value: next };
+        const merged = mergeWithBuiltins(next);
+        return { snapshot: merged, value: merged };
       }, signal);
     },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },

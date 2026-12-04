@@ -267,6 +267,25 @@ html, body {
 :root[data-theme="dark"] .export-paper .mermaid-vis-stage,
 :root[data-theme="dark"] .export-paper .reading-example-body { background: #1e2024; }
 :root[data-theme="dark"] .export-paper .svg-vis-stage { background: #f9fbf9; }
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-stepper {
+  background: #23262b;
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-btn {
+  background: #1b1d21;
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #dce3ea;
+}
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-btn:hover:not(:disabled),
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-btn[aria-pressed="true"] {
+  border-color: #6ec2a8;
+  background: rgba(110, 194, 168, 0.14);
+  color: #6ec2a8;
+}
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-dot { background: rgba(255, 255, 255, 0.22); }
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-dot.is-done { background: rgba(110, 194, 168, 0.52); }
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-dot.is-active { background: #6ec2a8; }
+:root[data-theme="dark"] .export-paper.export-mode-html .svg-vis-step-count { color: #9ba5b0; }
 :root[data-theme="dark"] .export-paper .unk-chart-footer,
 :root[data-theme="dark"] .export-paper .export-fund-markdown .fund-vis-footer {
   background: #23262b;
@@ -421,6 +440,9 @@ html, body {
     break-inside: avoid;
     page-break-inside: avoid;
   }
+  .export-paper .svg-vis-stepper {
+    display: none !important;
+  }
   .export-html-footer {
     margin-top: 10px;
   }
@@ -525,10 +547,144 @@ const EXPORT_BOOT_SCRIPT = `(function(){
     }
   }
 
+  function bindSvgSteppers(el) {
+    function parseRange(raw) {
+      var m = /^\\s*(\\d{1,2})\\s*(?:-\\s*(\\d{1,2})\\s*)?$/.exec(String(raw || ''));
+      if (!m) return null;
+      var s = Number(m[1]), hasEnd = m[2] !== undefined, e = hasEnd ? Number(m[2]) : Infinity;
+      if (s < 1 || s > 20 || (hasEnd && (e < s || e > 20))) return null;
+      return { start: s, end: e };
+    }
+    function parseTranslateY(text) {
+      var sum = 0;
+      var re = /translate\\(\\s*[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[\\s,]+([-+]?(?:\\d+\\.?\\d*|\\.\\d+)))?\\s*\\)/gi;
+      var m;
+      while ((m = re.exec(String(text || ''))) !== null) {
+        if (m[1] !== undefined) {
+          var v = Number(m[1]);
+          if (isFinite(v)) sum += v;
+        }
+      }
+      return sum;
+    }
+    function sayBand(el, rootSvg) {
+      var ys = [], texts = [];
+      if (String(el.tagName || '').toLowerCase() === 'text') texts.push(el);
+      if (el.querySelectorAll) {
+        var found = el.querySelectorAll('text');
+        for (var t = 0; t < found.length; t++) texts.push(found[t]);
+      }
+      for (var i = 0; i < texts.length; i++) {
+        var rawY = texts[i].getAttribute && texts[i].getAttribute('y');
+        if (rawY !== null && rawY !== undefined && rawY !== '') {
+          var firstY = Number(String(rawY).trim().split(/[\\s,]+/)[0]);
+          if (isFinite(firstY)) {
+            var off = 0, cur = texts[i];
+            while (cur && cur !== rootSvg) {
+              if (cur.getAttribute) off += parseTranslateY(cur.getAttribute('transform'));
+              cur = cur.parentElement;
+            }
+            var tspans = texts[i].querySelectorAll ? texts[i].querySelectorAll('tspan').length : 0;
+            ys.push(firstY + off, firstY + off + Math.max(0, tspans - 1) * 18);
+          }
+        }
+      }
+      return ys.length ? { minY: Math.min.apply(null, ys), maxY: Math.max.apply(null, ys) } : null;
+    }
+    function hasOverlappingSay(rootSvg, sayEls) {
+      var items = [];
+      for (var i = 0; i < sayEls.length; i++) {
+        var s = Number(sayEls[i].getAttribute('data-say') || 0);
+        if (s) items.push({ step: s, band: sayBand(sayEls[i], rootSvg), parent: sayEls[i].parentElement || rootSvg });
+      }
+      for (var a = 0; a < items.length; a++) {
+        for (var b = a + 1; b < items.length; b++) {
+          if (items[a].step === items[b].step) continue;
+          if (items[a].band && items[b].band) {
+            if (items[a].band.minY <= items[b].band.maxY + 24 && items[b].band.minY <= items[a].band.maxY + 24) return true;
+          } else if (!items[a].band && !items[b].band && items[a].parent === items[b].parent) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    function applyCardStep(card, mode) {
+      var svg = card.querySelector('.svg-vis-stage svg');
+      var total = Number(card.getAttribute('data-svg-total-steps') || 0);
+      if (!svg || total < 2) return;
+      var nextMode = mode === 'all' ? 'all' : Math.max(1, Math.min(total, Math.trunc(Number(mode) || 1)));
+      var stepEls = svg.querySelectorAll('[data-step]');
+      for (var i = 0; i < stepEls.length; i++) {
+        var r = parseRange(stepEls[i].getAttribute('data-step'));
+        if (!r) continue;
+        if (nextMode === 'all') stepEls[i].setAttribute('data-step-state', r.end < total ? 'hidden' : 'shown');
+        else if (nextMode < r.start || nextMode > r.end) stepEls[i].setAttribute('data-step-state', 'hidden');
+        else stepEls[i].setAttribute('data-step-state', nextMode === r.start ? 'enter' : 'shown');
+      }
+      var sayEls = svg.querySelectorAll('[data-say]');
+      var overlap = hasOverlappingSay(svg, sayEls);
+      var maxSay = 0;
+      for (var m = 0; m < sayEls.length; m++) {
+        var sv = Number(sayEls[m].getAttribute('data-say') || 0);
+        if (sv > maxSay) maxSay = sv;
+      }
+      for (var j = 0; j < sayEls.length; j++) {
+        var s = Number(sayEls[j].getAttribute('data-say') || 0);
+        if (!s) continue;
+        if (sayEls[j].getAttribute('data-step-state') === 'hidden') { sayEls[j].setAttribute('data-say-state', 'hidden'); continue; }
+        if (overlap) {
+          sayEls[j].setAttribute('data-say-state', nextMode === 'all' ? (s === maxSay ? 'shown' : 'hidden') : (nextMode === s ? 'active' : 'hidden'));
+          continue;
+        }
+        if (nextMode === 'all') sayEls[j].setAttribute('data-say-state', 'shown');
+        else if (nextMode < s) sayEls[j].setAttribute('data-say-state', 'hidden');
+        else sayEls[j].setAttribute('data-say-state', nextMode === s ? 'active' : 'past');
+      }
+      card.setAttribute('data-svg-step', String(nextMode));
+      var count = card.querySelector('.svg-vis-step-count');
+      if (count) count.textContent = nextMode === 'all' ? ('全图 · ' + total + ' 步') : (nextMode + ' / ' + total);
+      var prev = card.querySelector('[data-action="svg-step-prev"]');
+      if (prev) prev.disabled = nextMode === 1;
+      var next = card.querySelector('[data-action="svg-step-next"]');
+      if (next) {
+        next.disabled = nextMode !== 'all' && nextMode >= total;
+        var span = next.querySelector('span');
+        if (span) span.textContent = nextMode === 'all' ? '重看分步' : '下一步';
+      }
+      var allBtn = card.querySelector('[data-action="svg-step-all"]');
+      if (allBtn) allBtn.setAttribute('aria-pressed', nextMode === 'all' ? 'true' : 'false');
+      var dots = card.querySelectorAll('[data-action="svg-step-goto"]');
+      for (var k = 0; k < dots.length; k++) {
+        var idx = Number(dots[k].getAttribute('data-step-index'));
+        var isActive = nextMode !== 'all' && idx === nextMode;
+        var isDone = nextMode === 'all' || idx < nextMode;
+        dots[k].classList.toggle('is-active', isActive);
+        dots[k].classList.toggle('is-done', isDone);
+        if (isActive) dots[k].setAttribute('aria-current', 'step');
+        else dots[k].removeAttribute('aria-current');
+      }
+    }
+    var button = el && el.closest ? el.closest('[data-action^="svg-step-"]') : null;
+    if (!button || button.disabled || (button.closest && button.closest('[inert]'))) return false;
+    var card = button.closest('.svg-vis-card.is-stepped');
+    if (!card) return false;
+    var total = Number(card.getAttribute('data-svg-total-steps') || 0);
+    var curRaw = card.getAttribute('data-svg-step');
+    var cur = curRaw === 'all' ? 'all' : (Number(curRaw) || 1);
+    var act = button.getAttribute('data-action');
+    if (act === 'svg-step-prev') applyCardStep(card, cur === 'all' ? total : cur - 1);
+    else if (act === 'svg-step-next') applyCardStep(card, cur === 'all' ? 1 : cur + 1);
+    else if (act === 'svg-step-goto') applyCardStep(card, Number(button.getAttribute('data-step-index')));
+    else if (act === 'svg-step-all') applyCardStep(card, cur === 'all' ? total : 'all');
+    return true;
+  }
+
   function bindQuizzes() {
     document.addEventListener('click', function(event) {
       var target = event && event.target;
       var el = target && target.nodeType === 3 ? target.parentElement : target;
+      if (bindSvgSteppers(el)) return;
       var button = el && el.closest ? el.closest('[data-quiz-option]') : null;
       if (!button || (button.closest && button.closest('[inert]'))) return;
       var card = button.closest('.reading-quiz-card');

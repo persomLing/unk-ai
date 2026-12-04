@@ -113,10 +113,40 @@ function tryParseJson(rawText) {
   }
 }
 
-/** Parse global `steps` fenced JSON into normalized 2..5 horizontal stages. */
+function parseMarkdownStepsFallback(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const lines = rawText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const itemRe = /^(?:[-*•]|\d+[.、)])\s+(.+)$/;
+  const steps = [];
+  for (const line of lines) {
+    const match = itemRe.exec(line);
+    if (!match) return null;
+    if (steps.length >= MAX_STEPS) continue;
+    const cleaned = match[1]
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim();
+    if (!cleaned) continue;
+    const colonMatch = /^([^：:]{1,28}?)\s*[：:]\s*(.+)$/.exec(cleaned);
+    const title = colonMatch ? clampString(colonMatch[1], 28) : clampString(cleaned, 28);
+    const summary = colonMatch ? clampString(colonMatch[2], 52) : '';
+    if (!title) continue;
+    steps.push({
+      badge: String(steps.length + 1).padStart(2, '0'),
+      title,
+      summary,
+      meta: '',
+      tone: 'neutral',
+    });
+  }
+  return steps.length >= 2 ? { title: '', subtitle: '', steps } : null;
+}
+
+/** Parse global `steps` fenced JSON (or clean Markdown list fallback) into normalized 2..5 horizontal stages. */
 export function parseStepsSpec(rawText) {
   const parsed = typeof rawText === 'string' ? tryParseJson(rawText) : rawText;
-  if (!parsed || typeof parsed !== 'object') return null;
+  if (!parsed || typeof parsed !== 'object') return parseMarkdownStepsFallback(rawText);
   const rawSteps = Array.isArray(parsed) ? parsed : Array.isArray(parsed.steps) ? parsed.steps : null;
   if (!rawSteps || rawSteps.length < 2) return null;
 

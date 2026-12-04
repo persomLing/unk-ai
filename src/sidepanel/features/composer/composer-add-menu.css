@@ -22,6 +22,7 @@
 .add-menu-name { flex: 0 1 auto; min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .add-menu-description { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
 .add-menu-selected { flex: 0 0 auto; color: var(--teal); font-size: 10px; }
+.add-menu-builtin { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--line); color: var(--muted); font-size: 10px; line-height: 1.4; }
 .add-menu-check { width: 15px; height: 15px; margin-left: auto; opacity: 0; color: var(--teal); }
 #agent-toggle[aria-pressed="true"] .add-menu-check { opacity: 1; }
 .add-menu-video-row { display: flex; align-items: center; gap: 6px; }

@@ -77,7 +77,7 @@ import { exportConversationMarkdown } from '../utils/exporter.js';
 import { createMessageCopy } from './features/messages/message-copy.js';
 import { copyCodeBlock } from './features/messages/code-blocks.js';
 import { handleMermaidAction } from './features/messages/mermaid-blocks.js';
-import { handleSvgAction } from './features/messages/svg-blocks.js';
+import { handleSvgAction, isSvgAction } from './features/messages/svg-blocks.js';
 import { handleChartAction } from './features/charts/chart-blocks.js';
 import { openTablePreview } from './features/messages/table-blocks.js';
 import { createExportController } from './features/export/export-controller.js';
@@ -216,9 +216,19 @@ import { createSidepanelComposition } from './composition/composition-root.js';
 import { createSidepanelApplication } from './composition/application-root.js';
 import { createBackgroundReplyClient } from './features/background-reply/background-reply-client.js';
 import { createSkillLibrary } from './features/skills/skill-library.js';
+import { BUILTIN_SKILLS, isBuiltinSkillId } from './features/skills/builtin-skills.js';
 import { createSkillLibraryView } from './features/skills/skill-library-view.js';
 import { createSkillAttachment } from './features/skills/skill-context.js';
+import { parseSkillMarkdown } from './features/skills/skill-format.js';
+import {
+  createConversationSkillSnapshot,
+  effectiveTurnAttachments,
+  normalizeConversationSkill,
+  renderComposerSkillBar,
+} from './features/skills/conversation-skill.js';
+import { modeConflictReason } from './features/composer/mode-exclusivity.js';
 import './features/skills/skills.css';
+import './features/skills/conversation-skill.css';
 import { createModelGateway } from '../app/model-gateway.js';
 import { capturePageTarget } from './features/page-reading/page-target-capture.js';
 import { createPageReadState } from './features/page-reading/page-read-state.js';
@@ -263,6 +273,8 @@ let contextUsageRefreshTimer = null;
 let configRevision = 0;
 let draftModelSelection = null;
 let modelSelectionSave = null;
+let draftConversationSkill = null;
+let conversationSkillSave = null;
 const conversationOrganization = createConversationOrganizationStore();
 let selectionExplainActionReady = false;
 
@@ -287,6 +299,7 @@ const state = {
   rewoundCommand: null,
   videoDraft: null,
   attachments: [],
+  conversationSkill: null,
   preparingAttachments: false,
   autoVisualRunning: false,
   storageInfo: null,
@@ -682,6 +695,65 @@ function syncConversationModel() {
   state.selectedEffort = selection.effort;
 }
 
+function activeSkillBarState() {
+  if (state.attachments.some(item => item.type === 'skill')) {
+    return { mode: 'turn', activeSkill: null };
+  }
+  if (state.conversationSkill) {
+    return { mode: 'conversation', activeSkill: state.conversationSkill };
+  }
+  return { mode: '', activeSkill: null };
+}
+
+function composerModeSnapshot() {
+  const turnSkill = state.attachments.find(item => item.type === 'skill');
+  const skillName = turnSkill?.skill?.name || state.conversationSkill?.name || '';
+  const skillScope = turnSkill ? 'turn' : state.conversationSkill ? 'conversation' : '';
+  return {
+    skillName,
+    skillScope,
+    fundMode: Boolean(state.fundMode),
+    imageMode: Boolean(typeof pastedText !== 'undefined' && pastedText?.enabled),
+    agentMode: Boolean(typeof agentSlot !== 'undefined' && (agentSlot?.isMode() || agentSlot?.isBusy())),
+    videoMode: Boolean(state.videoDraft),
+  };
+}
+
+function composerModeBlockReason(target) {
+  return modeConflictReason(target, composerModeSnapshot());
+}
+
+function renderComposerSkill() {
+  const bar = $('#composer-skill-bar');
+  if (!bar) return;
+  const { mode, activeSkill } = activeSkillBarState();
+  renderComposerSkillBar({ root: bar, activeSkill, mode });
+}
+
+function syncConversationSkill() {
+  state.conversationSkill = state.conversation
+    ? normalizeConversationSkill(state.conversation.activeSkill)
+    : draftConversationSkill;
+  renderComposerSkill();
+  if (typeof composerAddMenu !== 'undefined') composerAddMenu?.sync?.();
+}
+
+function rememberConversationSkill(snapshot) {
+  const next = snapshot ? createConversationSkillSnapshot(snapshot) : null;
+  const conversation = state.conversation;
+  if (conversation) {
+    if (next) conversation.activeSkill = next;
+    else delete conversation.activeSkill;
+    const pending = conversationSaver.save(conversation, { touch: false });
+    conversationSkillSave = pending;
+    void pending.then(() => { if (conversationSkillSave === pending) conversationSkillSave = null; });
+  } else {
+    draftConversationSkill = next;
+  }
+  syncConversationSkill();
+  scheduleContextUsageRefresh();
+}
+
 function summarizeConversationForReturn(conversation) {
   if (!conversation?.id) return null;
   const msgs = Array.isArray(conversation.messages) ? conversation.messages : [];
@@ -737,17 +809,31 @@ function showConversation(conversation) {
   const prev = state.conversation;
   const prevHasMessages = Boolean(prev?.messages?.length);
   const nextHasMessages = Boolean(conversation?.messages?.length);
-  if (prev?.id && conversation?.id && prev.id !== conversation.id) {
+  const switchingConversation = Boolean(prev?.id && conversation?.id && prev.id !== conversation.id);
+  if (switchingConversation) {
     if (!prevHasMessages && !nextHasMessages) previousConversationSwitch = null;
     else previousConversationSwitch = summarizeConversationForReturn(prev);
   }
   draftModelSelection = null;
+  draftConversationSkill = null;
   toggleModelDropdown(false);
   state.conversation = conversation;
   state.videoDraft = null;
+  if (switchingConversation && normalizeConversationSkill(conversation?.activeSkill)) {
+    if (state.fundMode && typeof fundModeUi !== 'undefined') {
+      fundModeUi.setActive(false, { hasMessages: nextHasMessages });
+    }
+    if (typeof pastedText !== 'undefined' && pastedText?.enabled) {
+      pastedText.setImageMode(false);
+    }
+    if (typeof agentSlot !== 'undefined' && agentSlot?.isMode() && !agentSlot?.isBusy()) {
+      agentSlot.setMode(false, { silent: true });
+    }
+  }
   state.contextUsageScope = recentContextUsage()?.source === 'provider' ? 'request' : 'preview';
   if (state.ready) persistLastActiveConversation(conversation?.id || '');
   syncConversationModel();
+  syncConversationSkill();
   renderPreviousChatButton();
 }
 
@@ -979,6 +1065,7 @@ function clearPageSelection() {
 
 function renderAttachments() {
   renderAttachmentList(state.attachments);
+  renderComposerSkill();
   $('#attach-button').disabled = state.preparingAttachments;
   scheduleContextUsageRefresh();
 }
@@ -1288,8 +1375,12 @@ function currentContextUsage({ beforeAssistantId } = {}) {
   const effectiveSelection = state.pageSelection?.source === 'conversation' && webSel?.text
     ? { ...state.pageSelection, webpageSelection: webSel }
     : (state.pageSelection || webSel);
+  const allowConversationSkill = !pastedText.enabled && !state.fundMode
+    && !(typeof agentSlot !== 'undefined' && (agentSlot?.isMode() || agentSlot?.isBusy()));
   return estimateDraftContext({ conversation: state.conversation, beforeAssistantId,
-    draft: state.draft, attachments: state.attachments, selection: pastedText.enabled ? null : effectiveSelection,
+    draft: state.draft,
+    attachments: effectiveTurnAttachments(state.attachments, state.conversationSkill, { allowConversationSkill }),
+    selection: pastedText.enabled ? null : effectiveSelection,
     page: state.pendingPage || state.conversation?.pageContext, target: state.activePageSignal,
     pageEnabled: !pastedText.enabled && !state.disablePageContext,
     independent: Boolean(normalizeDraftSource(state.draftSource)) || Boolean(state.directModelRequest && state.directModelRequest === state.draft),
@@ -1732,12 +1823,15 @@ function updatePageToolbar() {
   const agentToggle = $('#agent-toggle');
   if (agentToggle) {
     const availability = composition.status('agent');
+    const agentMode = Boolean(agentSlot?.isMode());
+    const agentConflict = !agentMode && typeof composerModeBlockReason === 'function' ? composerModeBlockReason('agent') : '';
     agentToggle.disabled = !state.ready || Boolean(state.generatingId) || state.isSubmitting || state.compressing
       || Boolean(agentSlot?.isBusy()) || availability.status !== 'ready' || !control.available || !pageEnabled;
-    agentToggle.setAttribute('aria-pressed', String(Boolean(agentSlot?.isMode())));
-    $('#attach-button')?.classList.toggle('is-active', Boolean(agentSlot?.isMode()));
-    agentToggle.title = availability.status === 'ready' ? (agentSlot?.isMode() ? '关闭页面操作' : '页面操作')
-      : availability.status === 'initializing' ? '页面操作正在初始化' : '页面操作暂不可用，请重新打开侧栏';
+    agentToggle.setAttribute('aria-pressed', String(agentMode));
+    agentToggle.setAttribute('aria-disabled', String(Boolean(!agentToggle.disabled && agentConflict)));
+    $('#attach-button')?.classList.toggle('is-active', agentMode);
+    agentToggle.title = agentConflict || (availability.status === 'ready' ? (agentMode ? '关闭页面操作' : '页面操作')
+      : availability.status === 'initializing' ? '页面操作正在初始化' : '页面操作暂不可用，请重新打开侧栏');
   }
   const iconContainer = $('#composer-page-icon');
   const favicon = control.available ? pageFaviconUrl(active) : '';
@@ -1902,6 +1996,7 @@ function activePageTitle() {
 }
 
 function updateComposer() {
+  renderComposerSkill();
   scheduleContextUsageRefresh();
   const generating = Boolean(state.generatingId);
   const agentMode = Boolean(agentSlot?.isMode());
@@ -1953,8 +2048,24 @@ function updateComposer() {
   conversationExportMenu.sync(state.conversation?.id);
   $('#attach-button').disabled = !state.ready || state.preparingAttachments || historyMutationBusy || restartPending;
   $('#composer-image-mode').hidden = !imageMode;
-  $('#generate-image-button').querySelector('.add-menu-description').textContent = requestProfile(state.config)?.imageProfile?.model
+  const imageButton = $('#generate-image-button');
+  imageButton.querySelector('.add-menu-description').textContent = requestProfile(state.config)?.imageProfile?.model
     ? '添加生图指令' : '需在设置中选择生图模型';
+  const imageConflict = !imageMode ? composerModeBlockReason('image') : '';
+  imageButton.setAttribute('aria-disabled', String(Boolean(imageConflict)));
+  imageButton.title = imageConflict || '';
+  const fundButton = $('#fund-mode-toggle');
+  if (fundButton) {
+    const fundConflict = !state.fundMode ? composerModeBlockReason('fund') : '';
+    fundButton.setAttribute('aria-disabled', String(Boolean(fundConflict)));
+    fundButton.title = fundConflict || '盈米 MCP 专业基金数据';
+  }
+  const compareButton = $('#multi-tab-compare-button');
+  if (compareButton) {
+    const compareConflict = composerModeBlockReason('compare');
+    compareButton.setAttribute('aria-disabled', String(Boolean(compareConflict)));
+    compareButton.title = compareConflict || '';
+  }
   if (imageMode) input.setAttribute('aria-describedby', 'composer-image-scope');
   else if (videoMode) input.setAttribute('aria-describedby', 'composer-video-scope');
   else input.removeAttribute('aria-describedby');
@@ -2127,11 +2238,17 @@ async function ensureConversation(signal) {
     if (!current.messages.length && !Object.hasOwn(current, 'modelSelection') && choice.modelId) {
       current.modelSelection = choice;
     }
+    if (!current.messages.length && !Object.hasOwn(current, 'activeSkill') && draftConversationSkill) {
+      current.activeSkill = structuredClone(draftConversationSkill);
+    }
     return current;
   }
   const storageInfo = await getDirectoryInfo();
   signal?.throwIfAborted();
-  const conversation = await createTemporaryConversation('新对话', { modelSelection: choice });
+  const conversation = await createTemporaryConversation('新对话', {
+    modelSelection: choice,
+    ...(draftConversationSkill ? { activeSkill: draftConversationSkill } : {}),
+  });
   signal?.throwIfAborted();
   state.storageInfo = storageInfo;
   showConversation(conversation);
@@ -2426,6 +2543,7 @@ const composition = createSidepanelComposition({
     getDiagnosticContext: taskId => agentTurnCallbacks.getDiagnosticContext(taskId),
     getPageModeEnabled: () => !state.disablePageContext && !normalizeDraftSource(state.draftSource)
       && isReadablePageUrl(state.activePageSignal?.url),
+    getModeBlockReason: () => composerModeBlockReason('agent'),
     sendMessage: (message) => chrome.runtime.sendMessage(message),
     queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
     getProfile: chatRequestProfile,
@@ -2503,7 +2621,7 @@ const disposeNextExploration = chrome.storage?.local && chrome.storage?.onChange
     onChange: applyNextExploration, onError: () => applyNextExploration(false) }) : () => {};
 const replyClock = createReplyClock({ root: messagesElement, getConversation: () => state.conversation,
   getRun: application.runner.active });
-const skillLibrary = createSkillLibrary({ storage: chrome.storage.local, locks: navigator.locks });
+const skillLibrary = createSkillLibrary({ storage: chrome.storage.local, locks: navigator.locks, builtins: BUILTIN_SKILLS });
 videoNotesEntry = createVideoNotesEntry({
   button: $('#video-notes-button'),
   modeButton: $('#video-illustration-mode'),
@@ -2512,6 +2630,7 @@ videoNotesEntry = createVideoNotesEntry({
     imageGenerationAvailable: Boolean(requestProfile(state.config)?.imageProfile?.model),
     busy: Boolean(state.generatingId || state.isSubmitting || state.compressing || state.preparingAttachments
       || historyMutationBusy || agentTaskRestart.isPending() || agentSlot?.isBusy()) }),
+  getModeBlockReason: () => composerModeBlockReason('video'),
   submit: (text, options) => application.conversations.sendMessage(text, options),
   onActivate: activateVideoDraft,
   closeMenu: () => composerAddMenu?.close({ restoreFocus: true }),
@@ -2546,19 +2665,65 @@ const pageCitationNavigator = createPageCitationNavigator({
 });
 function skillApplyBlockReason() {
   if (!state.ready || state.preparingAttachments || historyMutationBusy || state.compressing || agentTaskRestart.isPending()) return '请等待当前准备完成后选择技能。';
-  if (agentSlot?.isMode() || agentSlot?.isBusy()) return '技能用于普通提问，请先关闭页面操作。';
-  if (pastedText.enabled) return '生成图片不能添加技能，请先退出生图模式。';
+  const modeBlocked = composerModeBlockReason('skill');
+  if (modeBlocked) return modeBlocked;
   if (state.attachments.filter(item => item.type !== 'skill').length >= 6) return '每次最多 6 个附件，请先移除一个。';
   return '';
 }
 function applySkill(record) {
   const blocked = skillApplyBlockReason();
   if (blocked) throw new Error(blocked);
-  const snapshot = createSkillAttachment(record);
-  state.attachments = [...state.attachments.filter(item => item.type !== 'skill'), snapshot];
+  const snapshot = createConversationSkillSnapshot(record);
+  state.attachments = state.attachments.filter(item => item.type !== 'skill');
+  rememberConversationSkill(snapshot);
   readingCompanion.receive(state.conversation?.id);
   renderAttachments(); updateComposer(); input.focus();
 }
+$('#composer-skill-bar')?.addEventListener('click', (event) => {
+  const action = event.target.closest('[data-skill-bar-action]')?.dataset.skillBarAction;
+  if (!action) return;
+  if (action === 'clear') {
+    state.attachments = state.attachments.filter(item => item.type !== 'skill');
+    rememberConversationSkill(null);
+    renderAttachments(); updateComposer(); input.focus();
+    return;
+  }
+  if (action === 'toggle-scope') {
+    if (state.attachments.some(item => item.type === 'skill')) {
+      const turnSkill = state.attachments.find(item => item.type === 'skill');
+      if (!turnSkill?.skill) return;
+      try {
+        const snapshot = createConversationSkillSnapshot({
+          id: turnSkill.skill.id,
+          raw: turnSkill.skill.raw,
+          sourceFileName: turnSkill.skill.sourceFileName,
+          importedAt: turnSkill.skill.importedAt,
+          builtin: isBuiltinSkillId(turnSkill.skill.id),
+        });
+        state.attachments = state.attachments.filter(item => item.type !== 'skill');
+        rememberConversationSkill(snapshot);
+      } catch (error) {
+        toast(error.message || '无法设为本对话常驻技能。', 'error');
+        return;
+      }
+    } else if (state.conversationSkill) {
+      try {
+        const turnAttachment = createSkillAttachment(state.conversationSkill);
+        state.attachments = [...state.attachments.filter(item => item.type !== 'skill'), turnAttachment];
+        rememberConversationSkill(null);
+      } catch (error) {
+        toast(error.message || '无法切换为仅本轮技能。', 'error');
+        return;
+      }
+    }
+    renderAttachments(); updateComposer(); input.focus();
+    return;
+  }
+  if (action === 'inspect') {
+    const activeId = activeSkillBarState().activeSkill?.id;
+    void skillLibraryView.open(activeId ? { recordId: activeId } : {});
+  }
+});
 const skillLibraryView = createSkillLibraryView({
   root: $('#skills-dialog'), store: skillLibrary,
   getContextKey: () => state.conversation?.id || '',
@@ -2569,7 +2734,7 @@ composerAddMenu = createComposerAddMenu({
   root: $('#attach-menu'), trigger: $('#attach-button'), store: skillLibrary,
   getContextKey: () => state.conversation?.id || '',
   getSkillBlockReason: skillApplyBlockReason,
-  getSelectedSkillId: () => state.attachments.find(item => item.type === 'skill')?.skill?.id || '',
+  getSelectedSkillId: () => state.attachments.find(item => item.type === 'skill')?.skill?.id || state.conversationSkill?.id || '',
   onApplySkill: applySkill, onOpenSkills: options => { void skillLibraryView.open(options); },
   onNotice: (message, kind) => toast(message, kind),
 });
@@ -3024,9 +3189,12 @@ stopButton.addEventListener('click', (event) => {
 let handoffFlashTimer = null;
 function activateImageDraft(reference, { prompt = '', focusComposer = false } = {}) {
   if (!state.ready || input.readOnly || state.preparingAttachments) return;
+  if (!pastedText.enabled) {
+    const blocked = composerModeBlockReason('image');
+    if (blocked) { toast(blocked, 'info'); return; }
+  }
   try {
     if (!requestProfile(state.config)?.imageProfile?.model) throw new Error(IMAGE_MODEL_REQUIRED);
-    if (agentSlot?.isMode() || agentSlot?.isBusy()) throw new Error('请先退出页面操作，再使用聊天生图。');
     if (reference && !state.attachments.some(item => item.type === 'image' && item.dataUrl === reference.dataUrl)) {
       imageReferenceForGeneration([...state.attachments, reference]);
       state.attachments = [...state.attachments, reference];
@@ -3070,6 +3238,10 @@ function activateImageDraft(reference, { prompt = '', focusComposer = false } = 
 }
 function activateVideoDraft({ target, illustration = 'off' } = {}) {
   if (!state.ready || input.readOnly || state.preparingAttachments) return;
+  if (!state.videoDraft) {
+    const blocked = composerModeBlockReason('video');
+    if (blocked) { toast(blocked, 'info'); return; }
+  }
   if (pastedText.enabled) pastedText.setImageMode(false);
   if (agentSlot?.isMode()) agentSlot.setMode(false);
   state.draft = pastedText.getValue();
@@ -3104,10 +3276,15 @@ const multiTabCompare = createMultiTabCompare({
     input.focus();
   },
 });
+function openMultiTabCompare() {
+  if (state.generatingId || state.preparingAttachments || agentSlot?.isBusy()) return;
+  const blocked = composerModeBlockReason('compare');
+  if (blocked) { toast(blocked, 'info'); return; }
+  void multiTabCompare.open();
+}
 $('#multi-tab-compare-button')?.addEventListener('click', () => {
   toggleAttachMenu(false);
-  if (state.generatingId || state.preparingAttachments || agentSlot?.isBusy()) return;
-  void multiTabCompare.open();
+  openMultiTabCompare();
 });
 function applyFundScenario(scenario) {
   if (!scenario) return;
@@ -3161,11 +3338,18 @@ const fundModeUi = createFundModeController({
   },
   onQuickPrompt: applyFundScenario,
 });
-$('#fund-mode-toggle')?.addEventListener('click', () => {
-  toggleAttachMenu(false);
+function toggleFundMode() {
   if (state.generatingId || state.preparingAttachments || agentSlot?.isBusy()) return;
+  if (!state.fundMode) {
+    const blocked = composerModeBlockReason('fund');
+    if (blocked) { toast(blocked, 'info'); return; }
+  }
   const hasMessages = Boolean(state.conversation?.messages?.length);
   fundModeUi.toggle({ hasMessages });
+}
+$('#fund-mode-toggle')?.addEventListener('click', () => {
+  toggleAttachMenu(false);
+  toggleFundMode();
 });
 $('#fund-menu-section')?.addEventListener('click', (event) => {
   const btn = event.target.closest?.('[data-fund-workflow]');
@@ -3207,13 +3391,27 @@ const slashCommands = createSlashCommandPalette({
     ];
   },
   onExecute: item => {
+    const slashConflictTarget = item.id === 'fund' && !state.fundMode ? 'fund'
+      : item.id === 'compare' ? 'compare'
+        : item.id === 'img' && !pastedText.enabled ? 'image'
+          : item.id === 'video' && !state.videoDraft ? 'video'
+            : '';
+    const slashBlocked = slashConflictTarget ? composerModeBlockReason(slashConflictTarget) : '';
+    if (slashBlocked) {
+      pastedText.setValue(pastedText.enabled ? IMAGE_DRAFT_PREFIX : '');
+      state.draft = pastedText.getValue();
+      resizeInput();
+      updateComposer();
+      toast(slashBlocked, 'info');
+      return;
+    }
     pastedText.setValue('');
     state.draft = '';
     resizeInput();
     updateComposer();
     if (item.fundScenario) { applyFundScenario(item.fundScenario); return; }
-    if (item.id === 'fund') { fundModeUi.toggle({ hasMessages: Boolean(state.conversation?.messages?.length) }); return; }
-    if (item.id === 'compare') { void multiTabCompare.open(); return; }
+    if (item.id === 'fund') { toggleFundMode(); return; }
+    if (item.id === 'compare') { openMultiTabCompare(); return; }
     if (item.id === 'img') { activateImageDraft(); return; }
     if (item.id === 'video') { void videoNotesEntry?.activate(); return; }
     if (item.id === 'new') { $('#new-chat')?.click(); return; }
@@ -3236,7 +3434,7 @@ const slashCommands = createSlashCommandPalette({
 const tabMention = createTabMentionPalette({
   input,
   container: $('#composer'),
-  canOpen: () => !slashCommands.isOpen() && !state.generatingId && !state.isSubmitting && !state.preparingAttachments && !agentSlot?.isBusy() && !pastedText.enabled,
+  canOpen: () => !slashCommands.isOpen() && !state.generatingId && !state.isSubmitting && !state.preparingAttachments && !agentSlot?.isBusy() && !composerModeBlockReason('compare'),
   loadTabs: async () => {
     const response = await chrome.runtime.sendMessage({ type: 'LIST_READABLE_TABS' });
     if (response?.error) throw new Error(response.error);
@@ -3316,6 +3514,28 @@ $('#document-input').addEventListener('change', (event) => {
   event.target.value = '';
 });
 $('#attachment-list').addEventListener('click', (event) => {
+  const pinButton = event.target.closest('[data-pin-skill-id]');
+  if (pinButton) {
+    const turnSkill = state.attachments.find(
+      attachment => attachment.type === 'skill' && attachment.id === pinButton.dataset.pinSkillId,
+    );
+    if (!turnSkill?.skill) return;
+    try {
+      const snapshot = createConversationSkillSnapshot({
+        id: turnSkill.skill.id,
+        raw: turnSkill.skill.raw,
+        sourceFileName: turnSkill.skill.sourceFileName,
+        importedAt: turnSkill.skill.importedAt,
+        builtin: isBuiltinSkillId(turnSkill.skill.id),
+      });
+      state.attachments = state.attachments.filter(attachment => attachment.type !== 'skill');
+      rememberConversationSkill(snapshot);
+      renderAttachments(); updateComposer(); input.focus();
+    } catch (error) {
+      toast(error.message || '无法设为本对话常驻技能。', 'error');
+    }
+    return;
+  }
   const button = event.target.closest('[data-attachment-id]');
   if (!button) return;
   state.attachments = state.attachments.filter((attachment) => attachment.id !== button.dataset.attachmentId);
@@ -3822,7 +4042,7 @@ messagesElement.addEventListener('click', async (event) => {
     await handleMermaidAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
     return;
   }
-  if (['toggle-svg-source', 'copy-svg-source', 'download-svg', 'expand-svg'].includes(button.dataset.action)) {
+  if (isSvgAction(button.dataset.action)) {
     await handleSvgAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
     return;
   }

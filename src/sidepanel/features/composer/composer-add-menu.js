@@ -46,6 +46,7 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
       const description = document.createElement('span'); description.className = 'add-menu-description';
       description.textContent = supported ? parsed.description : '需适配 · 查看原因';
       button.append(glyph, name, description);
+      if (record.builtin) { const builtinBadge = document.createElement('span'); builtinBadge.className = 'add-menu-builtin'; builtinBadge.textContent = '内置'; button.append(builtinBadge); }
       if (selected) { const mark = document.createElement('span'); mark.className = 'add-menu-selected'; mark.textContent = '已选'; button.append(mark); }
       list.append(button);
       if (focusedId === record.id) button.focus();

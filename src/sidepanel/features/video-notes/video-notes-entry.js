@@ -16,7 +16,7 @@ export function videoNotesBlockReason({ ready, pageEnabled, target, busy } = {})
 /** The menu only captures intent; the existing application owns the entire run.
  * The row-end mode button is a user opt-in for illustration; it never submits. */
 export function createVideoNotesEntry({ button, modeButton, getState, submit, onActivate = null, leaveAgent = () => {},
-  closeMenu = () => {}, onNotice = () => {}, createId = () => crypto.randomUUID() }) {
+  getModeBlockReason = () => '', closeMenu = () => {}, onNotice = () => {}, createId = () => crypto.randomUUID() }) {
   let disposed = false, pending = null, mode = 'off';
   function syncMode(state) {
     if (mode === 'generate' && !state.imageGenerationAvailable) mode = 'off';
@@ -30,14 +30,18 @@ export function createVideoNotesEntry({ button, modeButton, getState, submit, on
   function sync() {
     if (disposed) return;
     const state = getState(), reason = videoNotesBlockReason(state);
+    const modeBlocked = !reason && !pending ? getModeBlockReason() : '';
     button.disabled = Boolean(reason || pending);
-    button.title = reason || '读取当前视频字幕，用中文整理笔记';
+    button.setAttribute?.('aria-disabled', String(Boolean(modeBlocked)));
+    button.title = reason || modeBlocked || '读取当前视频字幕，用中文整理笔记';
     syncMode(state);
   }
   async function activate() {
     if (disposed || pending) return;
     const state = getState(), reason = videoNotesBlockReason(state);
     if (reason) { onNotice(reason, 'info'); sync(); return; }
+    const modeBlocked = getModeBlockReason();
+    if (modeBlocked) { onNotice(modeBlocked, 'info'); sync(); return; }
     if (mode === 'generate' && !state.imageGenerationAvailable) {
       syncMode(state);
       onNotice(IMAGE_MODEL_REQUIRED, 'error');

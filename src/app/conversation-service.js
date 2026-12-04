@@ -18,6 +18,7 @@ import { assertPageTarget } from '../utils/page-target.js';
 import { captureReadingHistory, readingOptionsAtSubmission } from '../utils/reading-options.js';
 import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.js';
 import { selectedSkill } from '../sidepanel/features/skills/skill-context.js';
+import { effectiveTurnAttachments } from '../sidepanel/features/skills/conversation-skill.js';
 import { selectedVideoTranscript } from '../sidepanel/features/video-notes/video-request.js';
 import { rewoundCommandForDraft } from '../sidepanel/features/messages/rewound-command.js';
 import { assertImageCommand, directImageForMessage, IMAGE_TURN_TIMEOUT_MS } from '../utils/image-generation-command.js';
@@ -29,6 +30,14 @@ import { mentionsPageVisual, shouldAutoCaptureViewport } from '../utils/visual-i
 /** Application command service. The state object is a compatibility projection
  * consumed by the existing presenters; browser/storage are injected ports.
  * There is no DOM or model transport in this module. */
+const boundTurnAttachments = items => {
+  const list = Array.isArray(items) ? items : [];
+  return [
+    ...list.filter(item => item?.type !== 'skill').slice(0, 6),
+    ...list.filter(item => item?.type === 'skill').slice(0, 1),
+  ];
+};
+
 export function createConversationService(deps) {
   const { state, browser, runner, repository, modelGateway, replyService,
     ensureConversation, ensureConfigured, saveCurrent, scheduleSave,
@@ -233,7 +242,17 @@ export function createConversationService(deps) {
       ? options.requestSource : state.draftSource);
     const independent = requestSource?.scope === 'independent';
     let directModelRequest = !command && (independent || (options.directModelRequest ?? (state.directModelRequest === content)));
-    let attachments = preserveDraft ? [] : structuredClone(options.fromQueue ? options.attachments || [] : state.attachments);
+    const agentTask = !command && !independent && Boolean(options.agentTask ?? agentSlot?.isMode());
+    const fundModeForSkill = Boolean(options.fundMode ?? (state.fundMode && !agentTask && !command));
+    let attachments = preserveDraft
+      ? []
+      : structuredClone(
+        options.fromQueue
+          ? options.attachments || []
+          : effectiveTurnAttachments(state.attachments, state.conversationSkill, {
+            allowConversationSkill: !command && !imageCommand && !agentTask && !fundModeForSkill,
+          }),
+      );
     const capturedSelection = command || independent || imageCommand ? null
       : Object.hasOwn(options, 'selection') ? options.selection : options.fromQueue ? options.selection : state.pageSelection;
     const selection = capturedSelection ? structuredClone(capturedSelection) : null;
@@ -243,7 +262,6 @@ export function createConversationService(deps) {
         setPageSelection(capturedSelection.webpageSelection || null);
       }
     };
-    const agentTask = !command && !independent && Boolean(options.agentTask ?? agentSlot?.isMode());
     const pageContextEnabled = !command && !imageCommand && !agentTask && (options.pageContextEnabled ?? !state.disablePageContext) && !directModelRequest;
     let readingPolicy = (!independent && options.readingPolicy) || readingPolicyForTurn({ question: submittedText, pageContextEnabled,
       directModelRequest, selection, attachments, mode: agentTask ? 'agent' : 'chat', pageTitle: state.activePageSignal?.title });
@@ -408,7 +426,11 @@ export function createConversationService(deps) {
         state.rewoundCommand = restoredCommand ? structuredClone(restoredCommand) : null;
       }
       state.draft = draft.value;
-      state.attachments = [...state.attachments, ...attachments.filter(item => !isAutoVisualAttachment(item) && !state.attachments.some(existing => existing.id === item.id))];
+      const persistentSkillId = state.conversationSkill?.id ? `skill:${state.conversationSkill.id}` : '';
+      state.attachments = [...state.attachments, ...attachments.filter(item =>
+        !isAutoVisualAttachment(item)
+        && !(persistentSkillId && item.type === 'skill' && item.id === persistentSkillId)
+        && !state.attachments.some(existing => existing.id === item.id))];
       if (selection && (!state.pageSelection || (selection.source === 'conversation' && state.pageSelection.source !== 'conversation'))) {
         setPageSelection(selection);
       }
@@ -448,6 +470,7 @@ export function createConversationService(deps) {
         conversationQueue.bindConversation(submissionOwner, earlyConversation.id);
       }
       const fundSkillId = fundMode ? String(options.fundSkillId ?? state.fundSkillId ?? '').trim() : '';
+      const turnAttachments = boundTurnAttachments(attachments);
       if (earlyConversation && content && !agentTask) {
         earlyUserMessage = {
           id: makeId(),
@@ -466,7 +489,7 @@ export function createConversationService(deps) {
           selection: selection || null,
           status: 'complete',
           createdAt: now(),
-          ...(attachments.length ? { attachments: attachments.slice(0, 6) } : {}),
+          ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
           optimistic: true,
         };
         earlyAssistantMessage = {
@@ -739,8 +762,9 @@ export function createConversationService(deps) {
         if (command) earlyUserMessage.pageCommand = structuredClone(commandRequest);
         earlyUserMessage.selection = selectionForMessage;
         earlyUserMessage.includeVisual = includeVisual;
-        earlyUserMessage.attachments = attachments.slice(0, 6);
+        earlyUserMessage.attachments = boundTurnAttachments(attachments);
       } else {
+        const finalAttachments = boundTurnAttachments(attachments);
         earlyUserMessage = {
             id: makeId(),
             role: 'user',
@@ -759,7 +783,7 @@ export function createConversationService(deps) {
             status: 'complete',
             createdAt: now(),
             ...(includeVisual ? { includeVisual: true } : {}),
-            ...(attachments.length ? { attachments: attachments.slice(0, 6) } : {}),
+            ...(finalAttachments.length ? { attachments: finalAttachments } : {}),
           };
         earlyAssistantMessage = { id: makeId(), role: 'assistant', content: '', status: 'streaming', createdAt: now(), model: modelId ?? activeChatProfile()?.id ?? '', modelId: modelId ?? activeChatProfile()?.id ?? '', reasoningEffort: effort, selectionUsed: selectionForMessage, ...(fundMode ? { fundMode: true, ...(fundSkillId ? { fundSkillId } : {}) } : {}) };
         Object.assign(earlyAssistantMessage, command?.assistantFields);
@@ -991,7 +1015,7 @@ export function createConversationService(deps) {
             for (const item of automatic) {
               if (isAutoVisualAttachment(item) && item.id) attachedAutoVisualIds.add(item.id);
             }
-            retained.user.attachments = [...retryAttachments, ...automatic].slice(0, 6);
+            retained.user.attachments = boundTurnAttachments([...retryAttachments, ...automatic]);
             retained.user.includeVisual = profiles.get(submissionOwner.runId)?.supportsVision === true || hasVision();
             if (conversation.pageContext) conversation.pageContext.visualCapturedAt = now();
           }

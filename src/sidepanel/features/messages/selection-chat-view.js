@@ -9,7 +9,7 @@ import { copyCodeBlock } from './code-blocks.js';
 import { openTablePreview } from './table-blocks.js';
 import { disposeChartsIn, handleChartAction } from '../charts/chart-blocks.js';
 import { handleMermaidAction } from './mermaid-blocks.js';
-import { handleSvgAction } from './svg-blocks.js';
+import { handleSvgAction, isSvgAction } from './svg-blocks.js';
 
 /** A separate presenter for the existing conversation runtime. */
 export function createSelectionChatView({ document = globalThis.document, runtime, selection, anchorRect,
@@ -283,7 +283,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
       openTablePreview(button, { writeText: text => view.navigator.clipboard.writeText(text), notify: notice });
     } else if (['toggle-mermaid-source', 'copy-mermaid-source', 'expand-mermaid'].includes(action)) {
       void handleMermaidAction(button, { writeText: text => view.navigator.clipboard.writeText(text), notify: notice });
-    } else if (['toggle-svg-source', 'copy-svg-source', 'download-svg', 'expand-svg'].includes(action)) {
+    } else if (isSvgAction(action)) {
       void handleSvgAction(button, { writeText: text => view.navigator.clipboard.writeText(text), notify: notice });
     } else if (['toggle-chart-source', 'copy-chart-source', 'expand-chart'].includes(action)) {
       void handleChartAction(button, { writeText: text => view.navigator.clipboard.writeText(text), notify: notice });

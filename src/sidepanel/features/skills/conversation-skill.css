@@ -1,0 +1,353 @@
+/* Per-Theme High-Contrast Alert Tokens for Conversation-Persistent Skill */
+:root {
+  --skill-alert-bg-start: #fcebc8;
+  --skill-alert-bg-mid: #fef4de;
+  --skill-alert-bg-end: #fdf2d8;
+  --skill-alert-border: rgba(184, 98, 20, 0.28);
+  --skill-alert-ring-border: rgba(184, 98, 20, 0.56);
+  --skill-alert-ring-glow: rgba(217, 134, 38, 0.14);
+  --skill-alert-ink: #6b3a0c;
+  --skill-alert-hint: rgba(107, 58, 12, 0.78);
+  --skill-alert-pill-bg: #b86214;
+  --skill-alert-pill-fg: #ffffff;
+  --skill-alert-pulse: #fff7e6;
+  --skill-alert-pulse-glow: rgba(255, 247, 230, 0.72);
+  --skill-alert-chip-bg: rgba(255, 255, 255, 0.76);
+  --skill-alert-chip-border: rgba(184, 98, 20, 0.36);
+  --skill-alert-chip-fg: #8c4709;
+  --skill-alert-hover: rgba(184, 98, 20, 0.12);
+}
+
+:root[data-theme="dark"] {
+  --skill-alert-bg-start: rgba(226, 150, 56, 0.22);
+  --skill-alert-bg-mid: rgba(226, 150, 56, 0.12);
+  --skill-alert-bg-end: rgba(226, 150, 56, 0.16);
+  --skill-alert-border: rgba(235, 162, 70, 0.34);
+  --skill-alert-ring-border: rgba(235, 162, 70, 0.56);
+  --skill-alert-ring-glow: rgba(235, 162, 70, 0.16);
+  --skill-alert-ink: #f7cfa0;
+  --skill-alert-hint: rgba(247, 207, 160, 0.8);
+  --skill-alert-pill-bg: #e09132;
+  --skill-alert-pill-fg: #1d1408;
+  --skill-alert-pulse: #1d1408;
+  --skill-alert-pulse-glow: rgba(29, 20, 8, 0.45);
+  --skill-alert-chip-bg: rgba(29, 20, 8, 0.42);
+  --skill-alert-chip-border: rgba(235, 162, 70, 0.42);
+  --skill-alert-chip-fg: #f5c273;
+  --skill-alert-hover: rgba(235, 162, 70, 0.18);
+}
+
+/* Parchment (warm cream/amber paper) uses Vermilion seal-red so it never blends into paper */
+:root:not([data-theme="dark"])[data-accent="parchment"] {
+  --skill-alert-bg-start: #fde3de;
+  --skill-alert-bg-mid: #fff0ed;
+  --skill-alert-bg-end: #feeae6;
+  --skill-alert-border: rgba(185, 56, 44, 0.28);
+  --skill-alert-ring-border: rgba(185, 56, 44, 0.54);
+  --skill-alert-ring-glow: rgba(185, 56, 44, 0.13);
+  --skill-alert-ink: #722019;
+  --skill-alert-hint: rgba(114, 32, 25, 0.78);
+  --skill-alert-pill-bg: #b9382c;
+  --skill-alert-pill-fg: #ffffff;
+  --skill-alert-pulse: #fff2f0;
+  --skill-alert-pulse-glow: rgba(255, 242, 240, 0.72);
+  --skill-alert-chip-bg: rgba(255, 255, 255, 0.78);
+  --skill-alert-chip-border: rgba(185, 56, 44, 0.34);
+  --skill-alert-chip-fg: #92281e;
+  --skill-alert-hover: rgba(185, 56, 44, 0.11);
+}
+
+:root[data-theme="dark"][data-accent="parchment"] {
+  --skill-alert-bg-start: rgba(232, 114, 102, 0.23);
+  --skill-alert-bg-mid: rgba(232, 114, 102, 0.12);
+  --skill-alert-bg-end: rgba(232, 114, 102, 0.17);
+  --skill-alert-border: rgba(238, 123, 112, 0.35);
+  --skill-alert-ring-border: rgba(238, 123, 112, 0.56);
+  --skill-alert-ring-glow: rgba(238, 123, 112, 0.17);
+  --skill-alert-ink: #ffd1cc;
+  --skill-alert-hint: rgba(255, 209, 204, 0.8);
+  --skill-alert-pill-bg: #ee7b70;
+  --skill-alert-pill-fg: #260e0c;
+  --skill-alert-pulse: #260e0c;
+  --skill-alert-pulse-glow: rgba(38, 14, 12, 0.45);
+  --skill-alert-chip-bg: rgba(38, 14, 12, 0.44);
+  --skill-alert-chip-border: rgba(238, 123, 112, 0.42);
+  --skill-alert-chip-fg: #ffbfb8;
+  --skill-alert-hover: rgba(238, 123, 112, 0.18);
+}
+
+/* Wine (crimson/rose paper) uses Bright Golden-Amber for sharp contrast against wine-red */
+:root:not([data-theme="dark"])[data-accent="wine"] {
+  --skill-alert-bg-start: #fdf0cd;
+  --skill-alert-bg-mid: #fef7e3;
+  --skill-alert-bg-end: #fdf3d7;
+  --skill-alert-border: rgba(168, 91, 10, 0.3);
+  --skill-alert-ring-border: rgba(168, 91, 10, 0.56);
+  --skill-alert-ring-glow: rgba(186, 112, 18, 0.15);
+  --skill-alert-ink: #633404;
+  --skill-alert-hint: rgba(99, 52, 4, 0.78);
+  --skill-alert-pill-bg: #a85b0a;
+  --skill-alert-pill-fg: #ffffff;
+  --skill-alert-pulse: #fff8e6;
+  --skill-alert-pulse-glow: rgba(255, 248, 230, 0.72);
+  --skill-alert-chip-bg: rgba(255, 255, 255, 0.82);
+  --skill-alert-chip-border: rgba(168, 91, 10, 0.36);
+  --skill-alert-chip-fg: #824405;
+  --skill-alert-hover: rgba(168, 91, 10, 0.11);
+}
+
+:root[data-theme="dark"][data-accent="wine"] {
+  --skill-alert-bg-start: rgba(235, 177, 77, 0.23);
+  --skill-alert-bg-mid: rgba(235, 177, 77, 0.12);
+  --skill-alert-bg-end: rgba(235, 177, 77, 0.17);
+  --skill-alert-border: rgba(235, 177, 77, 0.36);
+  --skill-alert-ring-border: rgba(235, 177, 77, 0.58);
+  --skill-alert-ring-glow: rgba(235, 177, 77, 0.17);
+  --skill-alert-ink: #fae0a8;
+  --skill-alert-hint: rgba(250, 224, 168, 0.8);
+  --skill-alert-pill-bg: #ebb14d;
+  --skill-alert-pill-fg: #241704;
+  --skill-alert-pulse: #241704;
+  --skill-alert-pulse-glow: rgba(36, 23, 4, 0.45);
+  --skill-alert-chip-bg: rgba(36, 23, 4, 0.44);
+  --skill-alert-chip-border: rgba(235, 177, 77, 0.44);
+  --skill-alert-chip-fg: #f8d486;
+  --skill-alert-hover: rgba(235, 177, 77, 0.18);
+}
+
+/* Alert Banner Layout */
+.composer-skill-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: calc(-10px * var(--density-factor)) calc(-12px * var(--density-factor)) calc(8px * var(--density-factor));
+  padding: 7px 10px 7px 11px;
+  border-bottom: 1px solid var(--skill-alert-border);
+  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+  background: linear-gradient(90deg, var(--skill-alert-bg-start) 0%, var(--skill-alert-bg-mid) 62%, var(--skill-alert-bg-end) 100%);
+  color: var(--skill-alert-ink);
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.composer-skill-bar[hidden] {
+  display: none;
+}
+
+.composer:has(.composer-skill-bar:not([hidden])[data-skill-mode="conversation"]) {
+  border-color: var(--skill-alert-ring-border);
+  box-shadow: 0 0 0 2.5px var(--skill-alert-ring-glow), var(--shadow-sm);
+}
+
+.composer-skill-bar[data-skill-mode="paused"] {
+  border-bottom-color: var(--line);
+  background: var(--surface-alt);
+  color: var(--ink-secondary);
+}
+
+.composer-skill-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--skill-alert-pill-bg);
+  color: var(--skill-alert-pill-fg);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.composer-skill-alert-pill.is-paused {
+  background: var(--surface-card);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.composer-skill-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--skill-alert-pulse);
+  box-shadow: 0 0 0 0 var(--skill-alert-pulse-glow);
+  animation: composer-skill-pulse-ring 2.2s ease-out infinite;
+}
+
+@keyframes composer-skill-pulse-ring {
+  0% { box-shadow: 0 0 0 0 var(--skill-alert-pulse-glow); }
+  70% { box-shadow: 0 0 0 5px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-skill-pulse {
+    animation: none;
+  }
+}
+
+.composer-skill-info {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms ease;
+}
+
+.composer-skill-info:hover {
+  background: var(--skill-alert-hover);
+}
+
+.composer-skill-bar[data-skill-mode="paused"] .composer-skill-info:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.composer-skill-info:focus-visible,
+.composer-skill-scope:focus-visible,
+.composer-skill-clear:focus-visible {
+  outline: 2px solid var(--skill-alert-pill-bg);
+  outline-offset: 1px;
+}
+
+.composer-skill-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.composer-skill-title strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: inherit;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skill-builtin {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--skill-alert-chip-border);
+  background: var(--skill-alert-chip-bg);
+  color: var(--skill-alert-chip-fg);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.composer-skill-bar[data-skill-mode="paused"] .composer-skill-builtin {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.composer-skill-hint {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--skill-alert-hint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skill-bar[data-skill-mode="paused"] .composer-skill-hint {
+  color: var(--muted);
+}
+
+.composer-skill-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.composer-skill-scope {
+  display: inline-flex;
+  align-items: center;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--skill-alert-chip-border);
+  background: var(--skill-alert-chip-bg);
+  color: var(--skill-alert-chip-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.composer-skill-scope:hover {
+  background: var(--surface);
+  border-color: var(--skill-alert-pill-bg);
+}
+
+[data-theme="dark"] .composer-skill-scope:hover {
+  background: var(--skill-alert-hover);
+}
+
+.composer-skill-bar[data-skill-mode="paused"] .composer-skill-scope {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+}
+
+.composer-skill-clear {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--skill-alert-hint);
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.composer-skill-clear:hover {
+  background: var(--skill-alert-hover);
+  color: var(--skill-alert-ink);
+}
+
+.composer-skill-bar[data-skill-mode="paused"] .composer-skill-clear {
+  color: var(--muted);
+}
+
+.composer-skill-clear .icon {
+  width: 13px;
+  height: 13px;
+}
+
+@media (max-width: 410px) {
+  .composer-skill-hint {
+    display: none;
+  }
+  .composer-skill-bar {
+    gap: 6px;
+    padding: 6px 8px 6px 9px;
+  }
+}
+
+@media (pointer: coarse) {
+  .composer-skill-scope {
+    min-height: 28px;
+  }
+  .composer-skill-clear {
+    width: 28px;
+    height: 28px;
+  }
+}

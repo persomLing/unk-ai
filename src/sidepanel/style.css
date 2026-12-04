@@ -4507,6 +4507,26 @@ button.generated-image-badge.is-frame-seek:active {
   color: var(--warm);
 }
 
+.attachment-skill-pin {
+  flex: 0 0 auto;
+  align-self: center;
+  margin: 0;
+  padding: 2px 7px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 0;
+  border-radius: 999px;
+  color: var(--chip-tone);
+  background: color-mix(in srgb, var(--chip-tone) 13%, var(--surface));
+  cursor: pointer;
+}
+
+.attachment-skill-pin:hover {
+  background: var(--chip-tone);
+  color: #fff;
+}
+
 .attachment-item.tab-ref {
   --chip-tone: var(--teal);
   border: 1px dashed color-mix(in srgb, var(--chip-tone) 36%, var(--line));

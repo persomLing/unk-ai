@@ -24,7 +24,8 @@ export function estimateDraftContext({ conversation = { messages: [] }, beforeAs
   const requestPage = canUsePage && sameTarget ? page : null;
   const selected = independent ? null : selection;
   const pendingUser = { role: 'user', content: messageWithSelection(draft, selected), displayContent: draft,
-    attachments: attachments.slice(0, 6), selection: selected, includeVisual: profile.supportsVision === true,
+    attachments: [...attachments.filter(item => item?.type !== 'skill').slice(0, 6), ...attachments.filter(item => item?.type === 'skill').slice(0, 1)],
+    selection: selected, includeVisual: profile.supportsVision === true,
     pageContextEnabled: Boolean(requestPage), pageSource: pageSourceFor(requestPage), readingPolicy };
   const extraMessages = [];
   let incomplete = false;

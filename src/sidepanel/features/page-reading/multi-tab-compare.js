@@ -156,7 +156,6 @@ export function createMultiTabCompare({ document = globalThis.document, sendMess
       const img = document.createElement('img');
       img.className = 'multi-tab-favicon-img';
       img.alt = '';
-      img.loading = 'lazy';
       img.decoding = 'async';
       img.referrerPolicy = 'no-referrer';
       img.hidden = true;

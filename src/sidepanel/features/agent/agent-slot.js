@@ -104,7 +104,7 @@ export function createAgentSlot({
   sendMessage,
   queryActiveTab,
   getProfile,
-  getPageModeEnabled = () => false,
+  getPageModeEnabled = () => false, getModeBlockReason = () => '',
   restoreTurn = null,
   beginTurn = null,
   updateTurn = null,
@@ -333,6 +333,7 @@ export function createAgentSlot({
 
   function setMode(value, { silent = false } = {}) {
     assertActive();
+    if (value) { const blocked = getModeBlockReason(); if (blocked) { toast(blocked, 'info'); return false; } }
     if (value && !getPageModeEnabled()) { toast(PAGE_MODE_REQUIRED); return false; }
     if (value && taskBusy()) return false;
     if (!value && state.task && isBusyStatus(state.task.status)) return false;

@@ -47,10 +47,12 @@
 .skills-item:hover:not(:disabled) { background: var(--surface-alt); }
 .skills-item[aria-pressed="true"] { border-color: var(--teal-soft); background: var(--teal-soft); }
 .skills-item-name { max-width: 100%; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.skills-item-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
 .skills-item-status { display: flex; align-items: center; gap: 5px; font-size: 10px; line-height: 1.5; color: var(--muted); }
 .skills-item-status::before { content: ''; width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--teal); }
 .skills-item-status[data-status="unsupported"]::before { background: var(--danger, #b54732); }
 .skills-item-status[data-status="needs-review"]::before { background: var(--warm); }
+.skills-item-builtin { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; background: var(--teal-soft); color: var(--teal); font-size: 10px; font-weight: 600; line-height: 1.4; }
 .skills-detail { min-width: 0; padding: 8px 0 0 20px; border-left: 1px solid var(--line); }
 .skills-detail h3 { margin: 0 0 8px; font-size: 15px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
 .skills-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 0 0 14px; font-size: 12px; line-height: 1.7; color: var(--ink-secondary); overflow-wrap: anywhere; }
@@ -78,7 +80,8 @@
   .skills-list { max-height: 174px; }
   .skills-item { flex-direction: row; justify-content: space-between; align-items: center; gap: 10px; min-height: 42px; padding: 9px 10px; }
   .skills-item-name { flex: 1; min-width: 0; }
-  .skills-item-status { flex: 0 0 auto; max-width: 42%; font-size: 10px; }
+  .skills-item-meta { flex: 0 0 auto; justify-content: flex-end; max-width: 48%; }
+  .skills-item-status { font-size: 10px; }
   .skills-detail { padding: 14px 0 0; border-left: 0; border-top: 1px solid var(--line); }
   .skills-footer { padding: 12px 16px; }
 }
