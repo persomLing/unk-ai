@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.7-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.8-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.7**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.8**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -53,8 +53,8 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 ### 快捷交互与资料整理
 - **快捷输入、选区定位与右键直达**：输入框键入 `/` 可选快捷指令、键入 `@` 可按次引用可读标签页；网页选区卡片支持点击「定位」滚回高亮原文，右键菜单可直接解释、中英互译或提炼核心要点。
 - **图片、文档与生图**：支持上传与粘贴资料；图片可滚轮缩放、拖动查看、单击关闭预览，长文本可预览和编辑；支持聊天生图与参考图引用生图。
-- **引用追问与 Skill 指南**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；可导入单文件 `SKILL.md`，检查兼容性后用于本次提问。
-- **图表与流程图**：在回答中查看 ECharts、Mermaid 和 SVG 图形，可放大或复制源码，也可下载 SVG 文件。
+- **引用追问与 Skill 指南**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；内置不可删除的「专注学习」技能，也支持导入单文件 `SKILL.md` 并一键设为「常驻本对话」或「仅本轮」，与基金、生图、页面操作、视频笔记等专属模式严格互斥。
+- **图表、分步 SVG 与流程图**：在回答中查看 ECharts、Mermaid 和支持渐进翻页的 SVG 分步示意图，可放大、逐步推演或复制源码，也可下载静态 `.svg` 文件或导出离线交互 HTML。
 
 ### 视觉体验与本地会话管理
 - **界面外观**：可调整主题色、纹理、字号和间距。输入框搭子小笺支持动态陪读、静态插画和关闭。
@@ -65,7 +65,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.7.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.8.zip`。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。
