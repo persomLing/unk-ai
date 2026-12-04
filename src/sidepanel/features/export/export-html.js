@@ -22,6 +22,20 @@ export function tableExportDensity(columnCount) {
   return '';
 }
 
+/** Collapse quiz reference answers before standalone HTML serialization when selectable options exist. */
+export function prepareStandaloneHtmlQuizzes(paper) {
+  if (!paper?.querySelectorAll) return paper;
+  for (const quiz of paper.querySelectorAll('.reading-quiz-card')) {
+    if (!quiz.querySelector?.('[data-quiz-option]')) continue;
+    const reveal = quiz.querySelector?.('.reading-reveal');
+    if (reveal) {
+      reveal.open = false;
+      reveal.removeAttribute?.('open');
+    }
+  }
+  return paper;
+}
+
 export const STANDALONE_HTML_CSS = `
 html, body {
   margin: 0;
@@ -296,6 +310,24 @@ html, body {
   border-color: rgba(255, 255, 255, 0.15);
   color: #eceff2;
 }
+:root[data-theme="dark"] .export-paper.export-mode-html .reading-quiz-option:hover {
+  border-color: #6ec2a8;
+  background: rgba(110, 194, 168, 0.12);
+}
+:root[data-theme="dark"] .export-paper .reading-quiz-option.is-correct,
+:root[data-theme="dark"] .export-paper.export-mode-html .reading-quiz-option.is-correct:hover {
+  border-color: #5cc993;
+  background: rgba(92, 201, 147, 0.18);
+  color: #75d0a8;
+}
+:root[data-theme="dark"] .export-paper .reading-quiz-option.is-wrong,
+:root[data-theme="dark"] .export-paper.export-mode-html .reading-quiz-option.is-wrong:hover {
+  border-color: #f07c73;
+  background: rgba(240, 124, 115, 0.16);
+  color: #f4978f;
+}
+:root[data-theme="dark"] .export-paper .reading-quiz-feedback.is-correct { color: #75d0a8; }
+:root[data-theme="dark"] .export-paper .reading-quiz-feedback.is-wrong { color: #f4978f; }
 :root[data-theme="dark"] .export-paper .export-fund-markdown .fund-step-box.tone-accent,
 :root[data-theme="dark"] .export-paper .reading-step-box.tone-accent {
   background: #6ec2a8;
@@ -493,6 +525,39 @@ const EXPORT_BOOT_SCRIPT = `(function(){
     }
   }
 
+  function bindQuizzes() {
+    document.addEventListener('click', function(event) {
+      var target = event && event.target;
+      var el = target && target.nodeType === 3 ? target.parentElement : target;
+      var button = el && el.closest ? el.closest('[data-quiz-option]') : null;
+      if (!button || (button.closest && button.closest('[inert]'))) return;
+      var card = button.closest('.reading-quiz-card');
+      if (!card) return;
+      var options = card.querySelectorAll('[data-quiz-option]');
+      for (var i = 0; i < options.length; i++) {
+        options[i].classList.remove('is-selected', 'is-correct', 'is-wrong');
+        options[i].setAttribute('aria-pressed', 'false');
+      }
+      button.classList.add('is-selected');
+      button.setAttribute('aria-pressed', 'true');
+      var isCorrect = button.getAttribute('data-quiz-correct') === 'true';
+      button.classList.add(isCorrect ? 'is-correct' : 'is-wrong');
+      var feedback = card.querySelector('.reading-quiz-feedback');
+      if (feedback) {
+        feedback.hidden = false;
+        feedback.classList.toggle('is-correct', isCorrect);
+        feedback.classList.toggle('is-wrong', !isCorrect);
+        feedback.textContent = isCorrect ? '回答正确，直觉很准！' : '差一点，可重新选择或展开下方解析查看：';
+      }
+      var reveal = card.querySelector('.reading-reveal');
+      if (reveal && isCorrect) {
+        reveal.open = true;
+        reveal.setAttribute('open', '');
+      }
+    });
+  }
+
+  bindQuizzes();
   syncThemeUi(readSavedTheme());
   if (toggleBtn) {
     toggleBtn.addEventListener('click', function() {

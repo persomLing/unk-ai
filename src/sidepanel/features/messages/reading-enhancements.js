@@ -148,17 +148,26 @@ export function parseQuizSpec(rawText) {
   const parsed = typeof rawText === 'string' ? tryParseJson(rawText) : rawText;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const question = clampString(parsed.question ?? parsed.prompt, 240);
-  const answer = clampString(parsed.answer, 140);
-  if (!question || !answer) return null;
+  const answerText = clampString(parsed.answer ?? parsed.correctIndex ?? parsed.answerIndex, 140);
+  if (!question || !answerText) return null;
   const options = Array.isArray(parsed.options)
     ? parsed.options.map(item => clampString(item, 96)).filter(Boolean).slice(0, MAX_OPTIONS)
     : [];
+  const correctIndex = options.length >= 2 ? resolveQuizCorrectIndex(options, answerText) : -1;
+  let answer = answerText;
+  if (options.length >= 2 && correctIndex >= 0 && /^\d+$/.test(answerText)) {
+    const matched = options[correctIndex];
+    const letter = String.fromCharCode(65 + correctIndex);
+    answer = /^(?:[A-Za-z]|\d+)\s*[.、)）\s]/.test(matched) ? matched : `${letter}. ${matched}`;
+  }
   return {
     title: clampString(parsed.title, 56) || '思考小测',
     question,
     hint: clampString(parsed.hint, 120),
     options,
     answer,
+    rawAnswer: answerText,
+    correctIndex,
     explanation: clampString(parsed.explanation ?? parsed.explain ?? parsed.analysis, 360),
   };
 }
@@ -193,19 +202,82 @@ export function classifyCallout(firstParagraphText) {
   return null;
 }
 
-export function optionMatchesAnswer(option, index, answer) {
+const stripOptionLabel = text => String(text || '').trim().toLowerCase().replace(/^(?:[a-z]|\d+)\s*[.、)）\s]+/i, '').trim();
+
+/** Resolve the zero-based matching option index for letters, text, ordinals, or numeric indices. */
+export function resolveQuizCorrectIndex(options, answer) {
+  if (!Array.isArray(options) || !options.length) return -1;
+  const ansNorm = String(answer ?? '').trim().toLowerCase();
+  if (!ansNorm) return -1;
+
+  const normalized = options.map(opt => String(opt || '').trim().toLowerCase());
+  const exactIdx = normalized.findIndex(opt => opt === ansNorm);
+  if (exactIdx >= 0) return exactIdx;
+
+  const bareLetterMatch = ansNorm.match(/^(?:(?:选项|答案)\s*[：:]?\s*)?([a-z])(?:\s*[.、)）])?$/);
+  const prefixedLetterMatch = ansNorm.match(/^(?:(?:选项|答案)\s*[：:]?\s*)?([a-z])(?:\s*[.、)）]|\s)/);
+  const ansLetter = bareLetterMatch?.[1] || prefixedLetterMatch?.[1];
+  if (ansLetter) {
+    const labelledIdx = normalized.findIndex(opt => opt.match(/^([a-z])(?:\s*[.、)）]|\s)/)?.[1] === ansLetter);
+    if (labelledIdx >= 0) return labelledIdx;
+    if (bareLetterMatch) {
+      const idx = ansLetter.charCodeAt(0) - 97;
+      if (idx >= 0 && idx < options.length) return idx;
+    }
+  }
+
+  const strippedAns = stripOptionLabel(ansNorm);
+  if (strippedAns) {
+    const strippedIdx = normalized.findIndex(opt => stripOptionLabel(opt) === strippedAns);
+    if (strippedIdx >= 0) return strippedIdx;
+  }
+
+  const ordinalMatch = ansNorm.match(/^(?:第\s*(\d+)\s*[项个]|(?:选项|答案)\s*[：:]?\s*(\d+)|(\d+)\s*[.、)）])$/);
+  if (ordinalMatch) {
+    const oneBased = Number(ordinalMatch[1] || ordinalMatch[2] || ordinalMatch[3]);
+    if (Number.isInteger(oneBased) && oneBased >= 1 && oneBased <= options.length) return oneBased - 1;
+  }
+
+  if (/^\d+$/.test(ansNorm)) {
+    const num = Number(ansNorm);
+    const hasNumericPrefix = /^\d+\s*[.、)）\s]/.test(normalized[0] || '');
+    if (hasNumericPrefix) {
+      if (num >= 1 && num <= options.length) return num - 1;
+    } else if (num === options.length) {
+      return options.length - 1;
+    } else if (num >= 0 && num < options.length) {
+      return num;
+    }
+  }
+
+  return -1;
+}
+
+export function optionMatchesAnswer(option, index, answer, options = null) {
+  if (Array.isArray(options) && options.length) {
+    return resolveQuizCorrectIndex(options, answer) === index;
+  }
   const optNorm = String(option || '').trim().toLowerCase();
-  const ansNorm = String(answer || '').trim().toLowerCase();
+  const ansNorm = String(answer ?? '').trim().toLowerCase();
   if (!optNorm || !ansNorm) return false;
   if (optNorm === ansNorm) return true;
   const letter = String.fromCharCode(97 + index);
-  if (ansNorm === letter || new RegExp(`^${letter}[.、)）]?$`).test(ansNorm)) return true;
+  if (ansNorm === letter || new RegExp(`^(?:(?:选项|答案)\\s*[：:]?\\s*)?${letter}[.、)）]?$`).test(ansNorm)) return true;
   const optLetter = optNorm.match(/^([a-z])(?:[.、)）]|\s)/)?.[1];
-  const ansLetter = ansNorm.match(/^([a-z])(?:[.、)）]|\s|$)/)?.[1];
+  const ansLetter = ansNorm.match(/^(?:(?:选项|答案)\s*[：:]?\s*)?([a-z])(?:[.、)）]|\s|$)/)?.[1];
   if (optLetter && ansLetter && optLetter === ansLetter) return true;
-  const stripLabel = s => s.replace(/^[a-z0-9]+[.、)）\s]+/, '').trim();
-  const strippedOpt = stripLabel(optNorm);
-  return Boolean(strippedOpt) && strippedOpt === stripLabel(ansNorm);
+  const ordinalMatch = ansNorm.match(/^(?:第\s*(\d+)\s*[项个]|(?:选项|答案)\s*[：:]?\s*(\d+)|(\d+)\s*[.、)）])$/);
+  if (ordinalMatch) {
+    const oneBased = Number(ordinalMatch[1] || ordinalMatch[2] || ordinalMatch[3]);
+    if (oneBased - 1 === index) return true;
+  }
+  if (/^\d+$/.test(ansNorm)) {
+    const num = Number(ansNorm);
+    if (/^\d+\s*[.、)）\s]/.test(optNorm)) return optNorm.match(/^(\d+)/)?.[1] === String(num);
+    if (num === index) return true;
+  }
+  const strippedOpt = stripOptionLabel(optNorm);
+  return Boolean(strippedOpt) && strippedOpt === stripOptionLabel(ansNorm);
 }
 
 function el(doc, tag, className, text) {
@@ -281,7 +353,11 @@ function buildQuizElement(doc, spec, { exportMode = false } = {}) {
       const btn = el(doc, 'button', 'reading-quiz-option', optionText);
       btn.type = 'button';
       btn.dataset.quizOption = String(idx);
-      btn.dataset.quizCorrect = optionMatchesAnswer(optionText, idx, spec.answer) ? 'true' : 'false';
+      const matched = spec.correctIndex >= 0
+        ? idx === spec.correctIndex
+        : optionMatchesAnswer(optionText, idx, spec.answer, spec.options);
+      btn.dataset.quizCorrect = matched ? 'true' : 'false';
+      btn.setAttribute('aria-pressed', 'false');
       list.append(btn);
     });
     body.append(list);
@@ -444,22 +520,23 @@ export function bindReadingInteractions(container) {
     const options = [...card.querySelectorAll('[data-quiz-option]')];
     for (const opt of options) {
       opt.classList.remove('is-selected', 'is-correct', 'is-wrong');
-      if (opt.dataset.quizCorrect === 'true') opt.classList.add('is-correct');
+      opt.setAttribute('aria-pressed', 'false');
     }
     button.classList.add('is-selected');
+    button.setAttribute('aria-pressed', 'true');
     const isCorrect = button.dataset.quizCorrect === 'true';
-    if (!isCorrect) button.classList.add('is-wrong');
+    button.classList.add(isCorrect ? 'is-correct' : 'is-wrong');
 
     const feedback = card.querySelector('.reading-quiz-feedback');
     if (feedback) {
       feedback.hidden = false;
       feedback.classList.toggle('is-correct', isCorrect);
       feedback.classList.toggle('is-wrong', !isCorrect);
-      feedback.textContent = isCorrect ? '回答正确，直觉很准！' : '差一点，参考下方解析对比一下：';
+      feedback.textContent = isCorrect ? '回答正确，直觉很准！' : '差一点，可重新选择或展开下方解析查看：';
     }
 
     const reveal = card.querySelector('.reading-reveal');
-    if (reveal) {
+    if (reveal && isCorrect) {
       reveal.open = true;
       reveal.setAttribute('open', '');
     }

@@ -1774,6 +1774,23 @@ img[data-image-preview]:focus-visible {
   color: var(--teal);
   font-size: 10px;
 }
+button.generated-image-badge.is-frame-seek {
+  display: inline-flex;
+  align-items: center;
+  font-family: inherit;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 80ms ease;
+}
+button.generated-image-badge.is-frame-seek:hover,
+button.generated-image-badge.is-frame-seek:focus-visible {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  outline: none;
+}
+button.generated-image-badge.is-frame-seek:active {
+  transform: translateY(0.5px);
+}
 .generated-image-caption { overflow-wrap: anywhere; }
 .generated-image-reference {
   display: inline-flex; align-items: center; gap: 4px; margin-inline-start: auto; padding: 4px 7px;

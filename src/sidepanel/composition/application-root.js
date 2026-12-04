@@ -20,6 +20,7 @@ import { settleInterruptedIllustrations } from '../features/illustration/illustr
 import { createImageReply } from '../features/illustration/image-reply.js';
 import { createConversationAutoTitle } from '../features/history/conversation-auto-title.js';
 import { directImageForMessage } from '../../utils/image-generation-command.js';
+import { ASSISTANT_SYNC_FIELDS } from '../../utils/background-reply-protocol.js';
 
 export function readingDiagnosticEvidence(page) {
   return { hasPageContext: Boolean(page?.text?.trim()), textChars: page?.text?.length || 0,
@@ -31,6 +32,7 @@ export function readingDiagnosticEvidence(page) {
  * descriptors; they never need to change submit/retry or the model stream. */
 export function createSidepanelApplication({ state, conversationSaver, browser, agentSlot,
   modelGateway = createModelGateway(), contextProviders = [],
+  backgroundReply = null,
   textOnly = false, suggestionsEnabled = () => true,
   autoTitleEnabled = () => false, loadConversation = null, writeConversation = null,
   isManuallyRenamed = () => false, onAutoTitleUpdated = () => {},
@@ -42,8 +44,15 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   const publicResearch = createPublicResearchTransport(researchOptions);
   const listeners = new Set();
   const emit = event => { for (const listener of listeners) { try { listener(event); } catch {} } };
+  const delegatedSaver = backgroundReply && conversationSaver ? {
+    ...conversationSaver,
+    schedule(conversation, options) {
+      if (backgroundReply.isDelegated?.(options?.message?.runId)) return null;
+      return conversationSaver.schedule(conversation, options);
+    },
+  } : conversationSaver;
   const repository = createConversationRepository({ getConversation: () => state.conversation,
-    saver: conversationSaver, createId: ports.makeId, now: ports.now,
+    saver: delegatedSaver, createId: ports.makeId, now: ports.now,
     onChange: event => {
       if (event.kind === 'decorate' && state.conversation?.id === event.ref.conversationId) emit({ type: 'conversation' });
     } });
@@ -79,8 +88,20 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
         summarize: result => ({ resultCount: result?.sources?.length || (result?.source ? 1 : 0) }) }) };
     } : null });
   const generateImage = createImageReply({ repository, getProfile: () => ports.profileFor(undefined, undefined, { allowDefaultModel: true }), makeId: ports.makeId });
-  const replyService = { generate: options => !textOnly && directImageForMessage(repository.get(options.run.ref)?.user)
-    ? generateImage(options) : chatService.generate(options) };
+  const replyService = { generate: options => {
+    const isImage = !textOnly && directImageForMessage(repository.get(options.run.ref)?.user);
+    if (backgroundReply && !textOnly) {
+      const conversationId = options.run.ref?.conversationId;
+      return backgroundReply.execute({
+        ...options,
+        kind: isImage ? 'image' : 'chat',
+        suggestionsEnabled: Boolean(suggestionsEnabled()),
+        autoTitleEnabled: !textOnly && Boolean(autoTitleEnabled()),
+        isManuallyRenamed: Boolean(isManuallyRenamed(conversationId)),
+      });
+    }
+    return isImage ? generateImage(options) : chatService.generate(options);
+  } };
   const conversationService = createConversationService({ state, browser, agentSlot, runner, repository,
     modelGateway, replyService, ...observedPorts, pageCommands });
   conversationService.subscribe(emit);
@@ -118,11 +139,65 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     const typed = { ...event, type: `run:${event.type}` };
     if (!textOnly) {
       try { videoIllustration.handle(typed); } catch { /* Optional decoration cannot affect the run. */ }
-      try { conversationAutoTitle.handleRunEvent(typed); } catch { /* Optional auto-title cannot affect the run. */ }
+      if (!backgroundReply?.wasDelegated?.(event.runId)) {
+        try { conversationAutoTitle.handleRunEvent(typed); } catch { /* Optional auto-title cannot affect the run. */ }
+      }
     }
     emit(typed); });
+  function syncAssistantSnapshot(target, snapshot) {
+    if (!target || !snapshot) return;
+    for (const field of ASSISTANT_SYNC_FIELDS) {
+      if (!Object.hasOwn(snapshot, field)) continue;
+      if (snapshot[field] === undefined) delete target[field];
+      else target[field] = structuredClone(snapshot[field]);
+    }
+  }
+  function reconcileBackgroundRun(conversation) {
+    if (!backgroundReply || !conversation?.id || !Array.isArray(conversation.messages)) return null;
+    const activeRun = backgroundReply.getActiveRun?.(conversation.id);
+    if (activeRun && runner.active()?.ref?.runId !== activeRun.ref?.runId) {
+      const assistant = conversation.messages.find(item => item.id === activeRun.ref.assistantId && item.role === 'assistant');
+      const user = conversation.messages.find(item => item.id === activeRun.ref.userId && item.role === 'user')
+        || (assistant ? conversation.messages.slice(0, conversation.messages.indexOf(assistant)).findLast(item => item.role === 'user') : null);
+      if (assistant && user) {
+        syncAssistantSnapshot(assistant, activeRun.assistant);
+        assistant.status = 'streaming';
+        if (activeRun.contextSummary) conversation.contextSummary = structuredClone(activeRun.contextSummary);
+        void conversations.attachBackgroundRun({
+          conversation,
+          user,
+          assistant,
+          activeRun,
+          observe: options => backgroundReply.observe({ ...options, activeRun }),
+        });
+        return { status: 'active', ref: activeRun.ref };
+      }
+    }
+    const recentRun = backgroundReply.getRecentRun?.(conversation.id);
+    if (recentRun?.ref?.assistantId && recentRun.assistant) {
+      const assistant = conversation.messages.find(item => item.id === recentRun.ref.assistantId && item.role === 'assistant');
+      if (assistant && (
+        assistant.status === 'streaming'
+        || assistant.status === 'stopped'
+        || (assistant.runRevision || 0) < (recentRun.assistant.runRevision || 0)
+        || assistant.terminalRunId !== recentRun.assistant.terminalRunId
+      )) {
+        syncAssistantSnapshot(assistant, recentRun.assistant);
+        if (recentRun.contextSummary) conversation.contextSummary = structuredClone(recentRun.contextSummary);
+        if (recentRun.title && !isManuallyRenamed(conversation.id) && conversation.titleSource !== 'manual') {
+          conversation.title = recentRun.title;
+        }
+        if (recentRun.autoTitle) conversation.autoTitle = structuredClone(recentRun.autoTitle);
+        return { status: 'settled', ref: recentRun.ref };
+      }
+    }
+    return null;
+  }
   return Object.freeze({ conversations, runner, repository, contextService, contextAssembler, modelGateway,
     cancelIllustrations, cancelSuggestions: chatService.cancelSuggestions, videoFrameRecovery: videoNotes.recovery,
+    syncBackgroundRuns: () => (backgroundReply?.sync ? backgroundReply.sync() : Promise.resolve(null)),
+    hasActiveBackgroundRun: conversationId => Boolean(backgroundReply?.hasActiveRun?.(conversationId)),
+    reconcileBackgroundRun,
     onConversationLeave: conversation => conversationAutoTitle.onConversationLeave(conversation),
     cancelAutoTitle: id => conversationAutoTitle.cancel(id),
     reconcileIllustrations(conversation) {
@@ -131,6 +206,18 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
       return changed;
     },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    dispose() { conversations.dispose(); runner.dispose(); videoNotes.dispose(); videoIllustration.dispose(); conversationAutoTitle.dispose(); diagnostics.dispose(); chatService.dispose(); contextService.dispose(); void contextAssembler.dispose(); listeners.clear(); },
+    dispose({ preserveBackground = false } = {}) {
+      const keepBackground = Boolean(preserveBackground && backgroundReply?.hasActiveRun?.());
+      if (keepBackground) {
+        runner.dispose({ detach: true });
+        conversations.dispose({ preserveBackground: true });
+        backgroundReply.detach?.();
+      } else {
+        backgroundReply?.dispose?.({ preserveBackground: false });
+        conversations.dispose();
+        runner.dispose();
+      }
+      videoNotes.dispose(); videoIllustration.dispose(); conversationAutoTitle.dispose(); diagnostics.dispose(); chatService.dispose(); contextService.dispose(); void contextAssembler.dispose(); listeners.clear();
+    },
   });
 }

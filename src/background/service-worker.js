@@ -15,6 +15,7 @@ import {
 import { mergeFramePages } from '../utils/page-merge.js';
 import { handleAgentMessage, pauseAgentTask } from './agent-service.js';
 import { handleMcpProxyMessage } from './mcp-proxy.js';
+import { createBackgroundReplyService } from './background-reply-service.js';
 import { createNetworkReadingService, withPageDebugger } from './network-reading-service.js';
 import { createVideoReadingService } from './video-reading-service.js';
 import { createVideoNavigationService } from './video-navigation-service.js';
@@ -44,6 +45,7 @@ const agentTakeoverTabs = new Map();
 const networkReadingService = chrome.runtime.onConnect ? createNetworkReadingService({ chrome }) : null;
 const videoReadingService = chrome.runtime.onConnect ? createVideoReadingService({ chrome }) : null;
 const videoNavigationService = chrome.runtime.onConnect ? createVideoNavigationService({ chrome }) : null;
+const backgroundReplyService = chrome.runtime.onConnect ? createBackgroundReplyService({ chrome }) : null;
 if (chrome.runtime.onConnect && chrome.tabs.connect) {
   createVideoScanService({ chrome, decoderFile: videoFrameDecoderBundle.replace(/^\//, '') });
 }
@@ -1416,8 +1418,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           id: tab.id,
           title: String(tab.title || tab.url || '').slice(0, 200),
           url: String(tab.url || '').slice(0, 2000),
+          favIconUrl: typeof tab.favIconUrl === 'string' && tab.favIconUrl.length <= 16384 ? tab.favIconUrl : '',
           active: Boolean(tab.active),
         }));
+      readable.sort((a, b) => Number(b.active) - Number(a.active));
       sendResponse({ tabs: readable });
     }).catch(error => sendResponse({ error: error?.message || '读取标签页列表失败。' }));
     return true;

@@ -3,7 +3,7 @@ import { placeIllustrationNodes } from '../illustration/illustration-placement.j
 import { illustrationLayoutStyle } from '../illustration/illustration-layout.js';
 import { awaitWithTimeout } from '../../../utils/abortable.js';
 import { EXPORT_LIMITS, assertExportActive, exportCanvasSize, paginateHeight } from './pagination.js';
-import { STANDALONE_HTML_CSS, assembleStandaloneHtml, tableExportDensity } from './export-html.js';
+import { STANDALONE_HTML_CSS, assembleStandaloneHtml, prepareStandaloneHtmlQuizzes, tableExportDensity } from './export-html.js';
 import { renderEChartSvgString } from '../charts/echarts-runtime.js';
 import paperCss from './export-document.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
@@ -337,6 +337,7 @@ export function buildStandaloneHtml(snapshot, {
   validateSnapshot(snapshot, includeQuestions);
   const paper = buildExportDocument(snapshot, { document: targetDocument, includeQuestions });
   paper.classList.add('export-mode-html');
+  prepareStandaloneHtmlQuizzes(paper);
   assertExportActive(signal);
   const hasCharts = Boolean(paper.querySelector?.('[data-chart-stage="true"]'));
   return assembleStandaloneHtml({

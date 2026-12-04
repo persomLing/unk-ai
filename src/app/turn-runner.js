@@ -15,6 +15,7 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
   const listeners = new Set();
   let active = null;
   let disposed = false;
+  let activeDetach = null;
 
   function notify(event) {
     const snapshot = Object.freeze(event);
@@ -23,13 +24,11 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
     }
   }
 
-  function begin({ commandId = createId(), mode = 'chat', timeoutMs = 240000 } = {}) {
+  function begin({ commandId = createId(), mode = 'chat', timeoutMs = 240000, runId = createId(), startedAt = now() } = {}) {
     if (disposed) throw new DOMException('本次会话运行环境已关闭。', 'AbortError');
     if (commands.has(commandId)) return commands.get(commandId);
     if (active) throw new Error('当前回合尚未结束，请先停止或排队。');
-    const runId = createId();
     const controller = new AbortController();
-    const startedAt = now();
     let status = 'preparing', phase = 'preparing', ref = null, sequence = 0;
     let phaseStartedAt = startedAt, phaseDetail;
     let execution = null, timer = null;
@@ -47,8 +46,11 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
       const messageStatus = nextStatus === 'completed' ? 'complete' : nextStatus === 'cancelled' ? 'stopped' : 'error';
       try {
         if (ref) {
+          const replyTiming = fields.replyTiming?.version === 1 && Number.isSafeInteger(fields.replyTiming.durationMs)
+            ? fields.replyTiming
+            : { version: 1, durationMs: Math.max(0, now() - startedAt) };
           const committed = repository.finish(ref, { ...fields, status: messageStatus,
-            replyTiming: { version: 1, durationMs: Math.max(0, now() - startedAt) },
+            replyTiming,
             reasoningStartedAt: undefined, reasoningFinishedAt: undefined });
           if (!committed) {
             status = 'cancelled';
@@ -71,6 +73,7 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
 
     const run = Object.freeze({
       commandId, runId, signal: controller.signal,
+      get startedAt() { return startedAt; },
       get ref() { return ref; },
       get status() { return status; },
       get phaseName() { return phase; },
@@ -157,7 +160,14 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
         return execution;
       },
     });
+    const detachRun = () => {
+      if (TERMINAL.has(status)) return;
+      status = 'cancelled';
+      phase = 'idle';
+      clearTimer(timer);
+    };
     active = run;
+    activeDetach = detachRun;
     commands.set(commandId, run);
     while (commands.size > historyLimit) {
       const [key, oldest] = commands.entries().next().value;
@@ -172,6 +182,18 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
   return Object.freeze({ begin, active: () => active,
     cancel: reason => active?.cancel(reason) || false,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    dispose() { disposed = true; active?.cancel(); commands.clear(); listeners.clear(); },
+    dispose({ detach = false } = {}) {
+      disposed = true;
+      if (detach) {
+        const detachFn = activeDetach;
+        active = null;
+        activeDetach = null;
+        detachFn?.();
+      } else {
+        active?.cancel();
+      }
+      commands.clear();
+      listeners.clear();
+    },
   });
 }

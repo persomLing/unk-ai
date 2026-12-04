@@ -143,6 +143,44 @@ export function createConversationService(deps) {
       }
     }
   }
+  async function attachBackgroundRun({ conversation, user, assistant, activeRun, observe }) {
+    if (disposed || typeof observe !== 'function') return null;
+    if (runner.active()?.ref?.runId === activeRun?.ref?.runId) return null;
+    const run = runner.begin({
+      commandId: activeRun.commandId || assistant.id,
+      mode: 'chat',
+      runId: activeRun.ref.runId,
+      startedAt: activeRun.startedAt,
+      timeoutMs: Math.max(1000, activeRun.remainingTimeoutMs || 240000),
+    });
+    run.bind({ conversation, user, assistant });
+    if (activeRun.phase) run.phase(activeRun.phase, activeRun.phaseDetail);
+    state.controller = { signal: run.signal, abort: reason => run.cancel(reason) };
+    state.replyOwner = run;
+    state.generatingId = run.ref.conversationId;
+    state.activeAssistantId = assistant.id;
+    updateComposer();
+    emit('reply-started', { assistantId: assistant.id });
+    try {
+      return await observe({
+        conversation,
+        assistant,
+        run,
+        assertOwner: () => {
+          if (disposed || state.replyOwner !== run || state.conversation?.id !== run.ref.conversationId) {
+            throw new DOMException('本轮所属会话已切换或执行已被替换。', 'AbortError');
+          }
+        },
+      });
+    } finally {
+      if (state.replyOwner === run) {
+        state.controller = null; state.replyOwner = null; state.generatingId = null; state.activeAssistantId = null;
+        emit('reply-ended', { assistantId: assistant.id, selectionUsed: assistant.selectionUsed });
+        updateComposer();
+        processQueue();
+      }
+    }
+  }
   async function processQueue() {
     conversationQueue.process();
   }
@@ -1009,9 +1047,14 @@ export function createConversationService(deps) {
   }
 
 
-  return Object.freeze({ sendMessage, regenerate, stopActiveReply, cancelPagePreparation, processQueue,
+  return Object.freeze({ sendMessage, regenerate, attachBackgroundRun, stopActiveReply, cancelPagePreparation, processQueue,
     validateRetryPageTarget: retryPagePreparation.validateRetryPageTarget,
     refreshPageForRetry: retryPagePreparation.refreshPageForRetry,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    dispose() { disposed = true; runner.cancel(); for (const connection of connections.values()) connection.dispose(); connections.clear(); profiles.clear(); listeners.clear(); } });
+    dispose({ preserveBackground = false } = {}) {
+      disposed = true;
+      if (!preserveBackground) runner.cancel();
+      for (const connection of connections.values()) connection.dispose();
+      connections.clear(); profiles.clear(); listeners.clear();
+    } });
 }

@@ -4,6 +4,8 @@ import { isMultiVideoTranscript, videoTimestamp, videoDisplayTitle } from './vid
 import { matchesVideoPage } from './video-navigation-request.js';
 import { navigateVideoTimestamp } from './video-navigation-client.js';
 
+const TRANSCRIPT_UNAVAILABLE = '这条笔记的字幕记录不可用，暂时无法控制播放进度。';
+
 /** Owns user clicks only, never conversation generation or persistence. */
 export function createVideoTimestampNavigation({ root, getConversation, getPlaybackTarget = () => null, connect,
   onNotice = () => {}, navigate = navigateVideoTimestamp }) {
@@ -20,23 +22,37 @@ export function createVideoTimestampNavigation({ root, getConversation, getPlayb
   async function click(event) {
     if (disposed || event.defaultPrevented || event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return false;
     const link = event.target.closest('a');
-    if (!link || !root.contains(link) || !link.closest('[data-message-content], .video-notes-source-details')) return false;
+    const control = link || event.target.closest('[data-action="seek-video-frame"]');
+    if (!control || !root.contains(control) || (link && !link.closest('[data-message-content], .video-notes-source-details'))) return false;
     const conversation = getConversation();
-    const id = link.closest('[data-message-id]')?.dataset.messageId;
+    const id = control.closest('[data-message-id]')?.dataset.messageId;
     const message = conversation?.messages.find(item => item.id === id);
     const transcript = videoTranscriptForMessage(message, conversation?.messages);
     const multi = isMultiVideoTranscript(transcript);
-    const episodeMatch = multi ? videoEpisodeTimeForLink(transcript, link.href, link.textContent) : null;
-    const startMs = transcript ? (multi ? episodeMatch?.startMs ?? null : videoTimeForLink(transcript, link.href, link.textContent)) : null;
-    const title = transcript && matchesVideoPage(link.href, transcript.video)
-      && [videoDisplayTitle(transcript.video), transcript.video.title, '原视频'].includes(link.textContent.trim());
-    if (startMs === null && !title) {
-      // A missing old snapshot must not turn a time-control click into a link
-      // navigation. Keep ordinary links and title links usable.
-      if (message?.videoNotesVersion === 1 && /^\[(?:P\d+\s+)?(?:\d{2,}:)?\d{2}:\d{2}\]$/.test(link.textContent)) {
-        event.preventDefault(); onNotice('这条笔记的字幕记录不可用，暂时无法控制播放进度。', 'error'); return true;
+    let episodeMatch, startMs, title = false;
+    if (link) {
+      episodeMatch = multi ? videoEpisodeTimeForLink(transcript, link.href, link.textContent) : null;
+      startMs = transcript ? (multi ? episodeMatch?.startMs ?? null : videoTimeForLink(transcript, link.href, link.textContent)) : null;
+      title = transcript && matchesVideoPage(link.href, transcript.video)
+        && [videoDisplayTitle(transcript.video), transcript.video.title, '原视频'].includes(link.textContent.trim());
+      if (startMs === null && !title) {
+        // A missing old snapshot must not turn a time-control click into a link
+        // navigation. Keep ordinary links and title links usable.
+        if (message?.videoNotesVersion === 1 && /^\[(?:P\d+\s+)?(?:\d{2,}:)?\d{2}:\d{2}\]$/.test(link.textContent)) {
+          event.preventDefault(); onNotice(TRANSCRIPT_UNAVAILABLE, 'error'); return true;
+        }
+        return false;
       }
-      return false;
+    } else {
+      const illustrationId = control.closest('[data-illustration-id]')?.dataset.illustrationId;
+      if (!id || !illustrationId || !Array.isArray(message?.attachments)) return false;
+      const attachment = message.attachments.find(item => item?.id === illustrationId && item.type === 'image' && item.videoFrame);
+      if (!attachment) return false;
+      const { time } = attachment.videoFrame;
+      startMs = Number.isFinite(time) && time >= 0 ? Math.round(time * 1000) : null;
+      if (!transcript || multi || startMs === null || startMs >= transcript.video.duration * 1000) {
+        event.preventDefault(); onNotice(TRANSCRIPT_UNAVAILABLE, 'error'); return true;
+      }
     }
     event.preventDefault(); sync();
     if (pending) return true;

@@ -1,8 +1,36 @@
 import { icon } from '../../icons.js';
+import { pageFaviconUrl } from './page-control-state.js';
 
 export const MULTI_TAB_MIN = 1;
 export const MULTI_TAB_MAX = 4;
 export const MULTI_TAB_PAGE_BUDGET = 12000;
+
+/** Sort readable tabs with active tab(s) pinned first while keeping relative order. */
+export function orderReadableTabs(tabs) {
+  if (!Array.isArray(tabs)) return [];
+  const active = [];
+  const others = [];
+  for (const tab of tabs) {
+    if (!tab) continue;
+    if (tab.active) active.push(tab);
+    else others.push(tab);
+  }
+  return [...active, ...others];
+}
+
+/** Return a clean page name without exposing full URLs. */
+export function tabDisplayName(tab) {
+  const title = String(tab?.title || '').trim();
+  if (title && !/^https?:\/\//i.test(title)) return title;
+  const rawUrl = String(tab?.url || title || '').trim();
+  if (rawUrl) {
+    try {
+      const host = new URL(rawUrl).host.replace(/^www\./i, '');
+      if (host) return host;
+    } catch {}
+  }
+  return '未命名标签页';
+}
 
 function safeTitleSlug(value) {
   return String(value || '')
@@ -55,8 +83,11 @@ export function createMultiTabCompare({ document = globalThis.document, sendMess
     <div><span class="multi-tab-eyebrow">按次标签页引用</span><h2 id="multi-tab-dialog-title">选择要引用的标签页</h2></div>
     <button type="button" class="icon-button" data-mt-close aria-label="关闭">${icon('close')}</button>
   </header>
-  <p class="multi-tab-hint">勾选当前窗口中的 ${MULTI_TAB_MIN}–${MULTI_TAB_MAX} 个普通网页标签，仅作为本次提问资料（发完即释）。</p>
-  <div class="multi-tab-list" role="group" aria-label="可读标签页列表"></div>
+  <p class="multi-tab-hint">点击选择当前窗口中的 ${MULTI_TAB_MIN}–${MULTI_TAB_MAX} 个网页标签，仅作为本次提问资料（发完即释）。</p>
+  <div class="multi-tab-body" role="group" aria-label="可读标签页列表">
+    <div class="multi-tab-pinned" hidden></div>
+    <div class="multi-tab-list"></div>
+  </div>
   <p class="multi-tab-status" role="status" aria-live="polite" hidden></p>
   <footer class="multi-tab-footer">
     <span class="multi-tab-count" data-mt-count>已选 0 / ${MULTI_TAB_MAX}</span>
@@ -67,7 +98,9 @@ export function createMultiTabCompare({ document = globalThis.document, sendMess
   </footer>`;
   document.body.append(dialog);
 
-  const list = dialog.querySelector('.multi-tab-list');
+  const bodyEl = dialog.querySelector('.multi-tab-body');
+  const pinnedEl = dialog.querySelector('.multi-tab-pinned');
+  const listEl = dialog.querySelector('.multi-tab-list');
   const statusEl = dialog.querySelector('.multi-tab-status');
   const countEl = dialog.querySelector('[data-mt-count]');
   const confirmBtn = dialog.querySelector('[data-mt-confirm]');
@@ -95,47 +128,98 @@ export function createMultiTabCompare({ document = globalThis.document, sendMess
         : selected.size >= 2
           ? '引用并对比'
           : '引用标签页';
-    for (const input of list.querySelectorAll('input[type="checkbox"]')) {
-      const id = Number(input.value);
-      input.checked = selected.has(id);
-      input.disabled = busy || (!selected.has(id) && selected.size >= MULTI_TAB_MAX);
+    for (const item of bodyEl.querySelectorAll('.multi-tab-item[data-tab-id]')) {
+      const id = Number(item.dataset.tabId);
+      const isSelected = selected.has(id);
+      item.classList.toggle('is-selected', isSelected);
+      item.setAttribute('aria-pressed', String(isSelected));
+      item.disabled = busy || (!isSelected && selected.size >= MULTI_TAB_MAX);
     }
   }
 
+  function createTabItem(tab) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = tab.active ? 'multi-tab-item is-current' : 'multi-tab-item';
+    button.dataset.tabId = String(tab.id);
+    button.setAttribute('aria-pressed', String(selected.has(tab.id)));
+    const name = tabDisplayName(tab);
+    button.title = name;
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'multi-tab-favicon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.innerHTML = icon('globe');
+    const faviconUrl = pageFaviconUrl(tab);
+    if (faviconUrl) {
+      const fallback = iconWrap.firstElementChild;
+      const img = document.createElement('img');
+      img.className = 'multi-tab-favicon-img';
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.hidden = true;
+      img.addEventListener('load', () => {
+        if (img.naturalWidth > 0) {
+          img.hidden = false;
+          fallback?.setAttribute?.('hidden', '');
+        } else {
+          img.remove();
+        }
+      }, { once: true });
+      img.addEventListener('error', () => img.remove(), { once: true });
+      img.src = faviconUrl;
+      iconWrap.append(img);
+    }
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'multi-tab-title';
+    titleEl.textContent = name;
+
+    const checkEl = document.createElement('span');
+    checkEl.className = 'multi-tab-check';
+    checkEl.setAttribute('aria-hidden', 'true');
+    checkEl.innerHTML = icon('check');
+
+    if (tab.active) {
+      const badge = document.createElement('span');
+      badge.className = 'multi-tab-badge';
+      badge.textContent = '当前页';
+      button.append(iconWrap, titleEl, badge, checkEl);
+    } else {
+      button.append(iconWrap, titleEl, checkEl);
+    }
+    return button;
+  }
+
   function renderTabs() {
-    list.replaceChildren();
+    pinnedEl.replaceChildren();
+    listEl.replaceChildren();
     if (!tabs.length) {
+      pinnedEl.hidden = true;
+      pinnedEl.classList.remove('has-others');
+      listEl.hidden = false;
       const empty = document.createElement('div');
       empty.className = 'ui-empty';
       empty.innerHTML = `<strong>暂无可引用的标签页</strong><p>请先在当前窗口打开至少 ${MULTI_TAB_MIN} 个普通网页标签（http/https）。</p>`;
-      list.append(empty);
+      listEl.append(empty);
       updateFooter();
       return;
     }
-    for (const tab of tabs) {
-      const label = document.createElement('label');
-      label.className = 'multi-tab-item';
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.value = String(tab.id);
-      checkbox.checked = selected.has(tab.id);
-      const copy = document.createElement('span');
-      copy.className = 'multi-tab-copy';
-      const title = document.createElement('strong');
-      title.textContent = tab.title || tab.url;
-      const url = document.createElement('small');
-      url.textContent = tab.url;
-      copy.append(title, url);
-      if (tab.active) {
-        const badge = document.createElement('span');
-        badge.className = 'multi-tab-badge';
-        badge.textContent = '当前页';
-        label.append(checkbox, copy, badge);
-      } else {
-        label.append(checkbox, copy);
-      }
-      list.append(label);
+    const activeTabs = tabs.filter(tab => Boolean(tab.active));
+    const otherTabs = tabs.filter(tab => !tab.active);
+
+    for (const tab of activeTabs) {
+      pinnedEl.append(createTabItem(tab));
     }
+    pinnedEl.hidden = !activeTabs.length;
+    pinnedEl.classList.toggle('has-others', activeTabs.length > 0 && otherTabs.length > 0);
+
+    for (const tab of otherTabs) {
+      listEl.append(createTabItem(tab));
+    }
+    listEl.hidden = !otherTabs.length;
     updateFooter();
   }
 
@@ -146,14 +230,18 @@ export function createMultiTabCompare({ document = globalThis.document, sendMess
     selected = new Set();
     busy = false;
     setStatus('正在读取当前窗口标签页…');
-    list.replaceChildren();
+    pinnedEl.replaceChildren();
+    pinnedEl.hidden = true;
+    pinnedEl.classList.remove('has-others');
+    listEl.replaceChildren();
+    listEl.hidden = false;
     updateFooter();
     if (!dialog.open) dialog.showModal();
     try {
       const response = await sendMessage({ type: 'LIST_READABLE_TABS' });
       if (disposed || token !== openToken || !dialog.open) return;
       if (response?.error) throw new Error(response.error);
-      tabs = Array.isArray(response?.tabs) ? response.tabs : [];
+      tabs = orderReadableTabs(response?.tabs);
       setStatus(tabs.length < MULTI_TAB_MIN ? `当前窗口暂无可读网页（需打开至少 ${MULTI_TAB_MIN} 个 http/https 标签页）。` : '');
       renderTabs();
     } catch (error) {
@@ -169,14 +257,14 @@ export function createMultiTabCompare({ document = globalThis.document, sendMess
     if (dialog.open) dialog.close();
   }
 
-  list.addEventListener('change', event => {
-    const input = event.target.closest('input[type="checkbox"]');
-    if (!input || busy) return;
-    const id = Number(input.value);
-    if (input.checked) {
-      if (selected.size < MULTI_TAB_MAX) selected.add(id);
-    } else {
+  bodyEl.addEventListener('click', event => {
+    const item = event.target.closest('.multi-tab-item[data-tab-id]');
+    if (!item || busy || item.disabled) return;
+    const id = Number(item.dataset.tabId);
+    if (selected.has(id)) {
       selected.delete(id);
+    } else if (selected.size < MULTI_TAB_MAX) {
+      selected.add(id);
     }
     setStatus('');
     updateFooter();

@@ -214,6 +214,7 @@ import {
 } from './features/page-reading/page-reader-slot.js';
 import { createSidepanelComposition } from './composition/composition-root.js';
 import { createSidepanelApplication } from './composition/application-root.js';
+import { createBackgroundReplyClient } from './features/background-reply/background-reply-client.js';
 import { createSkillLibrary } from './features/skills/skill-library.js';
 import { createSkillLibraryView } from './features/skills/skill-library-view.js';
 import { createSkillAttachment } from './features/skills/skill-context.js';
@@ -2044,6 +2045,7 @@ async function selectConversation(id) {
       agentTurnCallbacks.reconcile(conversation);
       application.repository.reconcile(conversation);
       application.reconcileIllustrations(conversation);
+      application.reconcileBackgroundRun?.(conversation);
       state.pendingPage = null;
       setHistoryOpen(false);
       renderConversation({ scroll: true });
@@ -2172,6 +2174,9 @@ const historyNavigation = createHistoryNavigation({
 });
 
 function historyDeletionBlocked(ids) {
+  if (typeof application !== 'undefined' && ids.some(id => application.hasActiveBackgroundRun?.(id))) {
+    return '所选对话仍有后台任务正在运行，请先打开并停止后再删除。';
+  }
   if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy()) return '请先停止当前任务，再删除对话。';
   if (typeof selectionChats !== 'undefined' && [...selectionChats].some(chat => ids.includes(chat.conversationId))) {
     return '请先关闭所选对话的追问窗口，再删除对话。';
@@ -2341,6 +2346,57 @@ const modelGateway = createModelGateway({ onEvent: event => {
   observeModelDiagnostic(recordDiagnostic, event);
   contextUsageTracker.observe(event);
 } });
+const backgroundReplyClient = typeof chrome !== 'undefined' && chrome.runtime?.connect
+  ? createBackgroundReplyClient({
+    connect: options => chrome.runtime.connect(options),
+    onModelEvent: event => {
+      observeModelDiagnostic(recordDiagnostic, event);
+      contextUsageTracker.observe(event);
+    },
+    onDecorated: ({ ref, assistant }) => {
+      if (!ref || !assistant || state.conversation?.id !== ref.conversationId) return;
+      const target = state.conversation.messages.find(item => item.id === ref.assistantId && item.role === 'assistant');
+      if (!target) return;
+      if (Array.isArray(assistant.suggestions)) target.suggestions = structuredClone(assistant.suggestions);
+      if (assistant.illustration) target.illustration = structuredClone(assistant.illustration);
+      if (assistant.videoIllustration) target.videoIllustration = structuredClone(assistant.videoIllustration);
+      if (Array.isArray(assistant.attachments)) target.attachments = structuredClone(assistant.attachments);
+      renderConversation();
+    },
+    onContextSummary: ({ conversationId, contextSummary }) => {
+      if (state.conversation?.id === conversationId && contextSummary) {
+        state.conversation.contextSummary = structuredClone(contextSummary);
+        refreshContextUsage();
+      }
+    },
+    onAutoTitleUpdated: ({ conversationId, title, autoTitle }) => {
+      if (historyOrganization?.titles?.[conversationId]) return;
+      if (state.conversation?.id === conversationId) {
+        state.conversation.title = title;
+        state.conversation.autoTitle = autoTitle;
+        renderConversation();
+      }
+      const existing = Array.isArray(state.conversations)
+        ? state.conversations.find(item => item.id === conversationId)
+        : null;
+      if (existing) {
+        existing.title = title;
+        renderHistoryList();
+      } else {
+        void refreshHistory().catch(() => {});
+      }
+    },
+    onSaved: ({ conversationId, syncStatus, syncError, syncDirectoryName }) => {
+      if (state.conversation?.id === conversationId) {
+        state.conversation.syncStatus = syncStatus || 'synced';
+        state.conversation.syncError = syncError || '';
+        state.conversation.syncDirectoryName = syncDirectoryName || '';
+        renderStorageBadge();
+      }
+      void refreshHistory().catch(() => {});
+    },
+  })
+  : null;
 const composition = createSidepanelComposition({
   reading: {
   sendMessage: (message) => chrome.runtime.sendMessage(message),
@@ -2404,6 +2460,7 @@ void composition.ready.then(() => updateComposer());
 let nextExplorationEnabled = false;
 const application = createSidepanelApplication({
   state, conversationSaver, agentSlot, modelGateway, recordDiagnostic,
+  backgroundReply: backgroundReplyClient,
   suggestionsEnabled: () => nextExplorationEnabled,
   autoTitleEnabled: () => true,
   loadConversation,
@@ -2572,6 +2629,7 @@ async function replaceWithSelectionChat(runtime, { signal, isCurrent }) {
       agentTurnCallbacks.reconcile(conversation);
       application.repository.reconcile(conversation);
       application.reconcileIllustrations(conversation);
+      application.reconcileBackgroundRun?.(conversation);
       state.pendingPage = null;
       state.pageSelection = state.webpageSelection || null;
       state.draftSource = null;
@@ -3989,16 +4047,19 @@ window.addEventListener('pagehide', () => {
   if (typeof visualPreparation !== 'undefined') visualPreparation.cancel();
   if (typeof cancelPendingWindowLoad === 'function') cancelPendingWindowLoad();
   startupController.abort();
-  application.dispose();
+  const preserveBackground = typeof application?.hasActiveBackgroundRun === 'function' && application.hasActiveBackgroundRun();
+  application.dispose(preserveBackground ? { preserveBackground: true } : undefined);
   void composition.dispose();
-  state.controller?.abort();
-  state.submissionController?.abort();
-  state.compressionController?.abort();
+  if (!preserveBackground) {
+    state.controller?.abort();
+    state.submissionController?.abort();
+    state.compressionController?.abort();
+  }
   clearInterval(state.selectionPoll);
   replyClock.stop();
   conversationSaver.flush();
   if (typeof turnNavigator !== 'undefined') turnNavigator.dispose();
-  if (state.conversation && state.activeAssistantId) {
+  if (!preserveBackground && state.conversation && state.activeAssistantId) {
     const streaming = find(state.conversation.messages, (message) => message.id === state.activeAssistantId);
     if (streaming?.status === 'streaming') streaming.status = 'stopped';
     state.conversation.updatedAt = now();
@@ -4032,6 +4093,9 @@ async function initialize() {
     state.disablePageContext = true;
     if (composerPageToggle) composerPageToggle.checked = false;
     await waitStartup(initializeConversationSync({ pruneImages: false }), '初始化会话同步');
+    if (typeof application?.syncBackgroundRuns === 'function') {
+      await waitStartup(application.syncBackgroundRuns().catch(() => null), '同步后台任务');
+    }
     const revision = configRevision;
     const [session, storageInfo, config, accountSession, temporary] = await Promise.all([
       waitStartup(chrome.storage.session.get(['pageSelection', PAGE_SELECTION_ACTION_KEY]), '读取选区'),
@@ -4052,9 +4116,11 @@ async function initialize() {
     const themePromise = initTheme(startupController.signal);
     themePromise.catch(() => {});
     showConversation(temporary);
-    if (state.conversation?.messages?.some((message) => message.status === 'streaming')) {
+    const temporaryBg = typeof application?.reconcileBackgroundRun === 'function'
+      ? application.reconcileBackgroundRun(state.conversation) : null;
+    if (state.conversation?.messages?.some((message) => message.status === 'streaming' && message.id !== temporaryBg?.ref?.assistantId)) {
       state.conversation.messages.forEach((message) => {
-        settleInterruptedReply(message, { aborted: true });
+        if (message.id !== temporaryBg?.ref?.assistantId) settleInterruptedReply(message, { aborted: true });
       });
       await waitStartup(saveCurrent(), '保存恢复后的会话');
     }
@@ -4090,9 +4156,11 @@ async function initialize() {
       }
       if (restoredConversation) {
         showConversation(restoredConversation);
-        if (state.conversation?.messages.some((message) => message.status === 'streaming')) {
+        const restoredBg = typeof application?.reconcileBackgroundRun === 'function'
+          ? application.reconcileBackgroundRun(state.conversation) : null;
+        if (state.conversation?.messages.some((message) => message.status === 'streaming' && message.id !== restoredBg?.ref?.assistantId)) {
           state.conversation.messages.forEach((message) => {
-            settleInterruptedReply(message, { aborted: true });
+            if (message.id !== restoredBg?.ref?.assistantId) settleInterruptedReply(message, { aborted: true });
           });
           await waitStartup(saveCurrent(), '保存恢复后的会话');
         }

@@ -5,6 +5,8 @@ import { illustrationDimensions, illustrationLayoutStyle } from './illustration-
 import { icon } from '../../icons.js';
 
 const ownedIllustrations = new WeakMap();
+const MAX_VIDEO_ILLUSTRATION_ITEMS = 8;
+const MAX_CHAT_ILLUSTRATION_ITEMS = 3;
 const GENERATION_FAILURES = new Set(['generate-failed', 'generate-timeout', 'rate-limit', 'access-denied']);
 
 const REASONS = Object.freeze({
@@ -48,9 +50,12 @@ function readyFigure(item, index, total, allowImageReference) {
     const error = imageAttachmentLoadError(item) || '图片暂不可用。';
     return `<figure class="generated-image is-unavailable" ${attributes}><figcaption>${caption}</figcaption><small class="message-file-error">${escapeHtml(error)}</small></figure>`;
   }
+  const badgeMarkup = item.videoFrame
+    ? `<button type="button" class="generated-image-badge is-frame-seek" data-action="seek-video-frame" title="点击定位到原视频 ${escapeHtml(timestamp(item.videoFrame.time))}">${escapeHtml(badge(item))}</button>`
+    : `<span class="generated-image-badge">${escapeHtml(badge(item))}</span>`;
   return `<figure class="generated-image${item.videoFrame ? ' is-frame' : ''}" ${attributes}>
     <div class="generated-image-media"><img class="message-image" data-image-preview tabindex="0" role="button" aria-haspopup="dialog" aria-label="查看图片 ${caption}" title="点击放大" src="${src}" alt="${caption}"${intrinsicSize} /></div>
-    <figcaption><span class="generated-image-badge">${escapeHtml(badge(item))}</span><span class="generated-image-caption">${caption}</span>${allowImageReference ? `<button class="generated-image-reference" type="button" data-action="reference-image" data-image-id="${escapeHtml(item.id || '')}" title="把这张图片加入输入框作为参考图">${icon('sparkles')}引用生图</button>` : ''}</figcaption>
+    <figcaption>${badgeMarkup}<span class="generated-image-caption">${caption}</span>${allowImageReference ? `<button class="generated-image-reference" type="button" data-action="reference-image" data-image-id="${escapeHtml(item.id || '')}" title="把这张图片加入输入框作为参考图">${icon('sparkles')}引用生图</button>` : ''}</figcaption>
   </figure>`;
 }
 
@@ -86,7 +91,8 @@ export function generatedImagesMarkup(message, { allowImageReference = false } =
   const files = (Array.isArray(message.attachments) ? message.attachments : [])
     .filter(item => item?.type === 'image' && (item.generated || item.videoFrame));
   const info = message.videoIllustration || message.illustration || {};
-  const items = (Array.isArray(info.items) ? info.items : []).slice(0, 3).filter(item => typeof item?.id === 'string');
+  const maxItems = message.videoIllustration ? MAX_VIDEO_ILLUSTRATION_ITEMS : MAX_CHAT_ILLUSTRATION_ITEMS;
+  const items = (Array.isArray(info.items) ? info.items : []).slice(0, maxItems).filter(item => typeof item?.id === 'string');
   const byId = new Map(files.map(file => [file.id, file]));
   const seen = new Set();
   const extra = files.filter(file => !items.some(item => item.id === file.id));
