@@ -13,7 +13,6 @@ type VideoHeadingSource = { video: (VideoMetadata | BundleMetadata) & { parts?: 
 import MarkdownIt from 'markdown-it';
 import { VIDEO_PROVIDER_ID, VIDEO_CONTEXT_MAX_CHARS, selectedVideoTranscript, isMultiVideoTranscript,
   videoTimestamp, videoError, videoDisplayTitle, videoCaptionTitle, videoPageUrl } from './video-request.js';
-import { escapeHtml } from '../../core/dom.js';
 import { linkVideoReferences } from './video-timestamps.js';
 import { verifyVideoCodeSources } from './video-code-sources.js';
 
@@ -200,13 +199,6 @@ export function videoNotesScope(transcript: VideoTranscript, { structured, evide
   }
   if (evidenceLimited) lines.push('成稿请求按容量选取各章证据，原始资料完整保留在本回合。');
   return { lines, url: videoPageUrl(video) };
-}
-
-export function videoNotesDetailsMarkup(scope: VideoNotesScope | null | undefined) {
-  if (!scope) return '';
-  return `<details class="video-notes-source-details"><summary>资料与范围</summary>
-    ${scope.lines.map(line => `<p>${escapeHtml(line)}</p>`).join('')}
-    <p><a href="${escapeHtml(scope.url)}" target="_blank" rel="noopener noreferrer">原视频</a></p></details>`;
 }
 
 export function appendVideoNotesScope(content: string, scope: VideoNotesScope) {

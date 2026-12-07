@@ -2,7 +2,7 @@ import type { Conversation, RequestProfile } from '../../../types/domain.ts';
 import type { SidepanelApplicationOptions } from '../../composition/application-root.ts';
 
 type SelectionInput = Parameters<typeof normalizeConversationSelection>[0];
-export type SelectionChatReference = Extract<NonNullable<ReturnType<typeof normalizeConversationSelection>>, { sourceVersion: 1 }>;
+export type SelectionChatReference = NonNullable<ReturnType<typeof normalizeConversationSelection>>;
 type SelectionChatProfile = RequestProfile & { id?: string };
 type ApplicationEvent = Parameters<Parameters<ReturnType<typeof createSidepanelApplication>['subscribe']>[0]>[0];
 type SelectionChatEvent = ApplicationEvent & { kind?: string; message?: string; selection?: SelectionChatReference | null };

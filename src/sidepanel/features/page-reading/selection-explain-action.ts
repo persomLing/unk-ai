@@ -6,7 +6,7 @@ type ActionStorage = { get(key: string): Promise<Partial<Record<typeof PAGE_SELE
 type ActionPorts = {
   storage: ActionStorage;
   getTab(id: number): Promise<ReadableTab | null | undefined>;
-  captureTarget(action: Action, tab: ReadableTab): Promise<PageTarget>;
+  captureTarget(action: Action, tab: ReadableTab): Promise<PageTarget | null>;
   isReady?: () => boolean;
   send(input: { action: Action; selection: Action['selection']; target: PageTarget }): Promise<unknown> | unknown;
   notify?: (message: string, kind?: string) => void;
@@ -49,13 +49,13 @@ export function createSelectionExplainAction({
           return;
         }
         const target = await captureTarget(action, tab!);
-        assertPageTarget(action, target);
+        assertPageTarget(action, target!);
         const latest = normalizePageSelectionAction((await storage.get(PAGE_SELECTION_ACTION_KEY))?.[PAGE_SELECTION_ACTION_KEY]);
         if (latest?.requestId !== action.requestId) return;
         await storage.set({ [PAGE_SELECTION_ACTION_KEY]: null });
         handled.add(action.requestId);
         if (pending?.requestId === action.requestId) pending = null;
-        await send({ action, selection: action.selection, target });
+        await send({ action, selection: action.selection, target: target! });
       } catch (error) {
         if (pending?.requestId === action.requestId) pending = null;
         handled.add(action.requestId);

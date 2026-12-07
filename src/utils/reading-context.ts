@@ -7,6 +7,7 @@ type FormField = { label?: unknown; name?: unknown; type?: string; role?: string
 type Form = { label?: unknown; name?: unknown; fields?: FormField[]; truncated?: boolean };
 type DeepReading = { source?: string; available?: boolean; axIncludedNodeCount?: number; domNodeCount?: number; frameCount?: number; truncated?: boolean };
 type Structure = {
+  github?: unknown;
   research?: Parameters<typeof normalizeResearch>[0];
   landmarks?: unknown; headings?: unknown; semanticTree?: unknown; tables?: unknown; figures?: unknown; links?: unknown;
   deepReading?: DeepReading | null; forms?: Form[]; pdf?: { pageCount?: number; pagesRead?: number; truncated?: boolean };

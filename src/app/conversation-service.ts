@@ -52,7 +52,7 @@ type PageSelection = Exclude<Selection, { source: 'conversation' }>;
 type ConversationSelection = Extract<Selection, { source: 'conversation' }>;
 type StoredDraftCommand = { version: number; conversationId: string; pageCommand: CommandRequest };
 type ConversationSkill = NonNullable<Conversation['activeSkill']>;
-type StorageInfo = { granted: boolean; name?: string };
+type StorageInfo = { granted?: boolean; name?: string };
 
 export interface SubmissionOptions {
   agentTask?: boolean;
@@ -162,7 +162,7 @@ export interface ConversationDependencies {
   saveCurrent(options?: { required?: boolean }): Awaitable<unknown>;
   scheduleSave(): void;
   getDirectoryInfo(): Awaitable<StorageInfo>;
-  promoteTemporaryConversation(conversation: Conversation, options?: { signal?: AbortSignal }): Awaitable<Conversation>;
+  promoteTemporaryConversation(conversation: Conversation, options?: { signal?: AbortSignal }): Awaitable<Conversation | null>;
   readCurrentPageForRequest(question: string, options?: ReadingCall): Awaitable<PageContext | null>;
   enhancePageReading?(question: string, options: SupplementalReading): Awaitable<PageContext>;
   autoVisualAttachments(question: string, page: PageContext, signal?: AbortSignal, modelRun?: ModelRun): Awaitable<ImageAttachment[]>;

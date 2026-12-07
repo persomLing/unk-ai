@@ -70,12 +70,12 @@ const paths = {
   maximize: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
 };
 
-export function icon(name) {
-  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.message}</svg>`;
+export function icon(name: string | null | undefined) {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name as keyof typeof paths] || paths.message}</svg>`;
 }
 
-export function hydrateIcons(root = document) {
-  root.querySelectorAll('[data-icon]').forEach((element) => {
+export function hydrateIcons(root: ParentNode = document) {
+  root.querySelectorAll<HTMLElement | SVGElement>('[data-icon]').forEach((element) => {
     element.innerHTML = icon(element.dataset.icon);
   });
 }

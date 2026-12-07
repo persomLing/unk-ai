@@ -76,7 +76,7 @@ export interface PageContext extends PageTarget {
     rechecked: boolean; addedEvidence: boolean; attempted: 'deep'[]; gaps: string[];
     visualRecommended: boolean; networkRecommended: boolean; note: string } | null;
   readingPolicy?: ReadingPolicy | null;
-  networkReading?: { status: string; note: string; records: unknown[] } | null;
+  networkReading?: { status: string; note: string; records: { sourceUrl: string; text?: string; statusCode?: number; mimeType?: string; capturedAt?: string; truncated?: boolean; redactions?: number }[] } | null;
   videoPlayer?: Record<string, unknown>;
   viewportSlice?: Record<string, unknown>;
   pageComments?: Record<string, unknown>;
@@ -108,6 +108,8 @@ export interface ImageAttachment extends Omit<AttachmentBase, 'size'> {
   type: 'image';
   size?: number;
   mime?: string;
+  label?: string;
+  ephemeralScope?: 'turn-tab-reference';
   generated?: boolean;
   videoGenerated?: boolean;
   videoFrame?: { time: number; cueId?: string; verified?: boolean };
@@ -164,6 +166,9 @@ interface DocumentAttachment extends AttachmentBase {
 interface SkillSnapshot {
   version: 1;
   id: string;
+  name?: string;
+  description?: string;
+  builtin?: boolean;
   raw: string;
   sourceFileName: string;
   importedAt: string;

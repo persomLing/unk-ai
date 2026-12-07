@@ -28,8 +28,8 @@ export function createSendMotion({ send, stop }: { send: HTMLButtonElement; stop
     const expand = playMotion(glyph, 'send-glyph-expand', [{ opacity: 0, scale: 0.22 }, { opacity: 1, scale: 1 }],
       { delay: 102, duration: 118, fill: 'backwards' });
     const remove = () => { previous.remove(); dot.remove(); };
-    expand.finished.then(remove, remove);
-    transition = () => { for (const animation of [press, shrink, midpoint, expand]) animation.cancel(); remove(); };
+    expand!.finished.then(remove, remove);
+    transition = () => { for (const animation of [press, shrink, midpoint, expand]) animation!.cancel(); remove(); };
   }
 
   function accepted() {
@@ -41,8 +41,8 @@ export function createSendMotion({ send, stop }: { send: HTMLButtonElement; stop
     ring.setAttribute('aria-hidden', 'true');
     controls.append(ring);
     const animation = playMotion(ring, 'send-accepted', [{ opacity: 0.4, scale: 0.98 }, { opacity: 0, scale: 1.2 }], { duration: 340 });
-    animation.finished.then(() => ring.remove(), () => ring.remove());
-    halo = () => { animation.cancel(); ring.remove(); };
+    animation!.finished.then(() => ring.remove(), () => ring.remove());
+    halo = () => { animation!.cancel(); ring.remove(); };
   }
 
   return { sync, accepted, dispose: () => { transition?.(); halo?.(); } };

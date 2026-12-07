@@ -8,7 +8,7 @@ type CompressionPage = Parameters<typeof contextUsageFor>[2];
 type CompressionState = {
   compressing?: boolean;
   compressionController?: AbortController | null;
-  config?: { contextLength?: number | null };
+  config?: { contextLength?: number | null } | null;
 };
 type CompressionOptions = {
   manual?: boolean;

@@ -1,17 +1,17 @@
 import { escape, isNil, trim } from 'lodash-es';
 import { icon } from '../icons.js';
 
-export const $ = (selector) => document.querySelector(selector);
+export const $ = <ElementType extends Element = HTMLElement>(selector: string): ElementType | null => document.querySelector<ElementType>(selector);
 
-export function text(value) {
+export function text(value: unknown) {
   return isNil(value) ? '' : trim(String(value));
 }
 
-export function escapeHtml(value) {
+export function escapeHtml(value: unknown) {
   return escape(text(value));
 }
 
-export function toast(message, kind = '') {
+export function toast(message: unknown, kind = '') {
   const region = $('#toast-region');
   if (!region) return;
   const label = text(message);
@@ -26,6 +26,6 @@ export function toast(message, kind = '') {
   setTimeout(() => element.remove?.(), kind === 'error' ? 5500 : 2800);
 }
 
-export function renderIcon(container, name = 'file') {
+export function renderIcon(container: Pick<Element, 'innerHTML'> | null | undefined, name = 'file') {
   if (container) container.innerHTML = icon(name);
 }

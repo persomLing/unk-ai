@@ -10,7 +10,7 @@ interface RestartOptions {
   queryActiveTab(): Awaitable<RestartTab | undefined>;
   getTab(id: number): Awaitable<RestartTab | undefined>;
   activateTab(id: number): unknown;
-  captureTarget(signal: AbortSignal): Awaitable<PageTarget>;
+  captureTarget(signal: AbortSignal): Awaitable<PageTarget | null>;
   onTarget?(tab: RestartTab): unknown;
   setMode(enabled: boolean): unknown;
   submit(goal: string, options: RestartSubmission): unknown;
@@ -108,12 +108,12 @@ export function createAgentTaskRestart({ getConversation, getBlockReason = () =>
       assertCurrent(operation);
       const target = await wait(captureTarget(operation.controller.signal));
       assertCurrent(operation);
-      try { assertPageTarget({ tabId: tab!.id, url: source.url }, target); }
+      try { assertPageTarget({ tabId: tab!.id, url: source.url }, target!); }
       catch { throw fail('准备期间页面已切换，任务未重新开始；原提问和图片已保留。'); }
       if (setMode(true) === false) throw fail('当前页面未开启页面操作，请核对页面开关后重试。');
       assertCurrent(operation);
       await awaitWithAbort(submit(goal, { fromQueue: true, attachments, selection: null,
-        agentTask: true, pageContextEnabled: false, pageTargetPromise: Promise.resolve(target) }), operation.controller.signal);
+        agentTask: true, pageContextEnabled: false, pageTargetPromise: Promise.resolve(target!) }), operation.controller.signal);
       return current(operation);
     } catch (error) {
       if (error.name !== 'AbortError') notifyCurrent(operation, error.message || '重新开始失败，原提问和图片已保留。');

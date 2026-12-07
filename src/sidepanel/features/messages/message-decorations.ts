@@ -95,7 +95,7 @@ export function messageModeBadgeMarkup(message: Message | null | undefined) {
   return `<div class="message-mode"><details class="message-reading-note"><summary>${escapeHtml(label)}${reading.networkCount ? ` · ${Math.min(6, Number(reading.networkCount) || 0)} 个接口响应` : ''}</summary><small>${escapeHtml(details || '本轮按所选方式读取了页面。')}</small></details></div>`;
 }
 
-export function assistantRetryActionsMarkup(message: Message | null | undefined, { frameActions }: { frameActions?: MessageFrameActions } = {}) {
+export function assistantRetryActionsMarkup(message: Message | null | undefined, { frameActions }: { frameActions?: MessageFrameActions | null } = {}) {
   if (message?.agent) {
     return ['failed', 'cancelled'].includes(message.agent.status)
       ? `<button class="action-text" data-action="restart-agent" type="button">${icon('regenerate')}重新开始任务</button>`

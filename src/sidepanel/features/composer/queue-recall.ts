@@ -1,6 +1,6 @@
 import type { Attachment, PageCommandRequest, SelectionSource } from '../../../types/domain.ts';
 
-type QueueCommand = PageCommandRequest & { illustration?: string };
+type QueueCommand = PageCommandRequest & { illustration?: import('../video-notes/video-request.js').VideoIllustrationMode };
 type DraftSourceInput = Parameters<typeof normalizeDraftSource>[0];
 type QueueItem = {
   content?: string;
@@ -19,7 +19,7 @@ interface RecallState {
   draft?: string;
   draftSource?: ReturnType<typeof normalizeDraftSource>;
   rewoundCommand?: unknown;
-  videoDraft?: { target: QueueCommand['target']; illustration: string } | null;
+  videoDraft?: { target: QueueCommand['target'] | null | undefined; illustration: NonNullable<QueueCommand['illustration']> } | null;
   suppressedWebSelection?: unknown;
 }
 

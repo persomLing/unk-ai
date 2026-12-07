@@ -1,7 +1,9 @@
 import type { ReadableTab } from './page-control-state.ts';
 
+type PageReadTarget = ReadableTab & { conversationId?: string };
+
 type PageReadStatus = 'reading' | 'read' | 'failed' | 'stopped';
-export type PageReadActivity = { target: ReadableTab; status: PageReadStatus };
+export type PageReadActivity = { target: PageReadTarget; status: PageReadStatus };
 
 import { awaitWithAbort } from '../../../utils/abortable.js';
 
@@ -16,7 +18,7 @@ export function createPageReadState({ onChange = () => {} }: { onChange?: (activ
         onChange(null);
       }
     },
-    async run<T>(target: ReadableTab | null | undefined, signal: AbortSignal | null | undefined, operation: () => T): Promise<Awaited<T>> {
+    async run<T>(target: PageReadTarget | null | undefined, signal: AbortSignal | null | undefined, operation: () => T): Promise<Awaited<T>> {
       signal?.throwIfAborted();
       const activity: PageReadActivity = { target: { ...target }, status: 'reading' };
       current = activity;

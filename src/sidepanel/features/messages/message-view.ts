@@ -26,7 +26,7 @@ interface MessageContentOptions {
 
 interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'citationContext' | 'hasImageModel'> {
   showSuggestions?: boolean;
-  frameActions?: MessageFrameActions & { buttons?: readonly { action: string; label: string }[] };
+  frameActions?: (MessageFrameActions & { buttons?: readonly { action: string; label: string }[] }) | null;
   allowImageReference?: boolean;
   live?: boolean;
   imageLayout?: IllustrationLayout | null;
@@ -84,7 +84,7 @@ import { parseSuggestionResponse, suggestedReadingQuestions, suggestedVideoQuest
 import { articleQuotes } from './article-quote-draft.js';
 import { shouldCollapseMessageText } from './text-preview.js';
 import { videoAttachmentName } from '../video-notes/video-notes-presentation.js';
-import { videoNotesDetailsMarkup } from '../video-notes/transcript-context.js';
+import { videoNotesDetailsMarkup } from '../video-notes/video-notes-details.js';
 import { directImageForMessage } from '../../../utils/image-generation-command.js';
 import { decorateCodeBlocks } from './code-blocks.js';
 import { decorateChartBlocks, disposeChartsIn, disposeReplacedCharts, mountChartBlocks, preserveMountedCharts } from '../charts/chart-blocks.js';

@@ -7,7 +7,7 @@ import type { Selection } from '../../../utils/selection.ts';
 
 type ContextArgs = Parameters<typeof contextUsageFor>;
 type PreviewPage = NonNullable<ContextArgs[2]> & NonNullable<Conversation['pageContext']>;
-type PreviewProfile = Partial<RequestProfile> & { name?: string };
+type PreviewProfile = Partial<Omit<RequestProfile, 'contextLength'>> & { name?: string; contextLength?: number | null };
 type PreviewTarget = PageTarget & { id?: number; title?: string };
 type PreviewOptions = {
   conversation?: ContextArgs[0];

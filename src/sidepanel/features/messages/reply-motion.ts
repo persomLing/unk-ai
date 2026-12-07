@@ -17,7 +17,7 @@ export function transitionReplyPhase(previous: HTMLElement, next: Element): void
       { translate: '0 0' }, { translate: '0 -4px' },
     ], { duration: 120 });
     const leaving = playMotion(snapshot, 'phase-exit', [{ opacity: 0.8 }, { opacity: 0 }], { duration: 125 });
-    leaving.finished.then(() => snapshot.remove(), () => snapshot.remove());
+    leaving!.finished.then(() => snapshot.remove(), () => snapshot.remove());
   }
   previous.replaceWith(next);
   reveal(next.querySelector('[data-progress-text]'), 'phase-label-enter', { distance: 4, duration: 155 });
@@ -35,7 +35,7 @@ export function finishReplyMotion(article: Element, hadCursor: boolean): void {
   cursor.setAttribute('aria-hidden', 'true');
   content!.append(cursor);
   const leaving = playMotion(cursor, 'reply-cursor-exit', [{ opacity: 0.76 }, { opacity: 0 }], { duration: 145 });
-  leaving.finished.then(() => cursor.remove(), () => cursor.remove());
+  leaving!.finished.then(() => cursor.remove(), () => cursor.remove());
 }
 
 export function revealSuggestions(node: Element | null | undefined, delay: number): void {

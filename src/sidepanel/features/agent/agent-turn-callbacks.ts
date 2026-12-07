@@ -148,7 +148,7 @@ export function createAgentTurnCallbacks({
     return message;
   }
 
-  async function restore(turn: AgentTurnUpdate, { signal }: SignalOptions = {}) {
+  async function restore(turn: Pick<AgentTurnUpdate, 'taskId'>, { signal }: SignalOptions = {}) {
     signal?.throwIfAborted();
     const owner = resolve(turn?.taskId);
     // Old checkpoints contain no conversationId. Only an actual matching

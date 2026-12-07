@@ -141,7 +141,7 @@ type RestoreTurnPort = (turn: Pick<AgentTurn, 'taskId' | 'goal' | 'startedAt'>,
 type DiagnosticReporter = NonNullable<Parameters<typeof createAgentDiagnosticReporter>[0]>;
 interface AgentSlotOptions {
   sendMessage(message: { type: string } & Record<string, unknown>): Promise<Reply>;
-  queryActiveTab(): Promise<LatePage | null>;
+  queryActiveTab(): Promise<LatePage | null | undefined>;
   getProfile?: () => AgentProfile | null | undefined;
   getPageModeEnabled?: () => boolean;
   getModeBlockReason?: () => string;

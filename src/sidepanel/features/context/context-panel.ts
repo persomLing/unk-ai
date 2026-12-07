@@ -1,0 +1,84 @@
+import type { Conversation, PageContext } from '../../../types/domain.ts';
+
+import { normalizePageContext, pageContextStats } from '../../../utils/reading-context.js';
+import { formatTokenCount } from '../../../utils/context.js';
+import { renderContextUsageView } from './context-usage-view.js';
+
+type MeterUsage = Parameters<typeof renderContextUsageView>[0]['usage'];
+type ExtendedPageStats = { pdfPages?: number; pdfPagesRead?: number; deepReading?: boolean; axNodes?: number; domNodes?: number };
+type ContextUsageOptions = { beforeAssistantId?: string };
+type ContextPanelState = {
+  contextClosed: boolean;
+  contextUsage?: MeterUsage | null;
+  conversation?: Pick<Conversation, 'contextSummary' | 'pageContext'> | null;
+  pendingPage?: PageContext | null;
+};
+type ContextPanelPorts = {
+  state: ContextPanelState;
+  find(selector: string): HTMLElement | null | undefined;
+  currentContextUsage(options?: ContextUsageOptions): MeterUsage;
+  recentContextUsage(): Partial<Pick<MeterUsage, 'source' | 'scope'>> | null | undefined;
+  activeChatProfile(): unknown;
+  formatDate(value: string): string;
+};
+
+export function createContextPanel({ state, find: $, currentContextUsage, recentContextUsage, activeChatProfile,
+  formatDate }: ContextPanelPorts) {
+  function setContextPanel(open: boolean) {
+    state.contextClosed = !open;
+    const popover = $('#context-popover');
+    popover!.hidden = !open;
+    $('#context-meter-button')!.setAttribute('aria-expanded', String(open));
+    if (open) renderContextUsage();
+  }
+
+  function renderContextUsage(options?: ContextUsageOptions) {
+    const usage = currentContextUsage(options);
+    state.contextUsage = usage;
+    const recent = recentContextUsage();
+    renderContextUsageView({ find: $, usage, hasModel: Boolean(activeChatProfile()),
+      hasRequest: Boolean(recent), hasRealRequest: recent?.source === 'provider' });
+    const summary = state.conversation?.contextSummary;
+    const summaryRow = $('#context-summary-row');
+    if (summaryRow) {
+      summaryRow.hidden = !summary?.text;
+      if (summary?.text) {
+        $('#context-summary-time')!.textContent = summary.compressedAt ? formatDate(summary.compressedAt) : '';
+        $('#context-summary-count')!.textContent = summary.originalMessageCount
+          ? ` · ${summary.originalMessageCount} 条较早消息`
+          : '';
+        $('#context-summary-preview')!.textContent = summary.text;
+      }
+    }
+    const page = normalizePageContext((state.pendingPage || state.conversation?.pageContext) as Parameters<typeof normalizePageContext>[0]);
+    const pageStats: ReturnType<typeof pageContextStats> & ExtendedPageStats = pageContextStats(page);
+    const pageRow = $('#context-page-row');
+    if (pageRow) {
+      pageRow.hidden = !page;
+      if (page) {
+        $('#context-page-title')!.textContent = page.title;
+        const details = [
+          pageStats.chars ? `${formatTokenCount(pageStats.chars)} 字符` : '',
+          pageStats.pdfPages
+            ? `${pageStats.pdfPages} 页${pageStats.pdfPagesRead && pageStats.pdfPagesRead < pageStats.pdfPages ? ` · 已读取 ${pageStats.pdfPagesRead} 页` : ''}`
+            : '',
+          pageStats.deepReading
+            ? `深度结构已读取${pageStats.axNodes ? ` · ${pageStats.axNodes} 个语义节点` : ''}${pageStats.domNodes ? ` · ${pageStats.domNodes} 个结构节点` : ''}`
+            : '',
+          !pageStats.pdfPages && pageStats.outline ? `${pageStats.outline} 个章节` : '',
+          pageStats.tables ? `${pageStats.tables} 个表格` : '',
+          pageStats.links ? `${pageStats.links} 个链接` : '',
+          pageStats.forms ? `${pageStats.forms} 个表单` : '',
+          pageStats.figures ? `${pageStats.figures} 个图片/图表索引` : '',
+          pageStats.truncated ? '正文已截断' : '',
+        ].filter(Boolean);
+        $('#context-page-detail')!.textContent = details.length
+          ? `已读取：${details.join(' · ')}。${state.pendingPage ? '用于下一次提问。' : '已关联到本会话。'}`
+          : `已读取《${page.title}》。`;
+      }
+    }
+    if (state.contextClosed) return;
+    $('#context-popover')!.hidden = false;
+  }
+  return { setContextPanel, renderContextUsage };
+}

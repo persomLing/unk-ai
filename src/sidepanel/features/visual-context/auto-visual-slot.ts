@@ -6,7 +6,7 @@ import { localVisualDecision, needsVisualPreflight, parseVisualDecision } from '
 import { selectPdfVisualPages } from '../../../utils/pdf-reader.js';
 import { visualAttachmentsFromResponse, visualDecisionMessages } from './visual-slot.js';
 
-import type { ImageAttachment, PageContext, PageTarget, RequestProfile } from '../../../types/domain.ts';
+import type { ImageAttachment, PageContext, ModelProfile, PageTarget, RequestProfile } from '../../../types/domain.ts';
 import type { VisualDecision, VisualSlot } from '../../../types/slots.ts';
 import type { ModelGateway, ModelRun } from '../../../app/model-gateway.js';
 
@@ -15,7 +15,7 @@ type Run = NonNullable<VisualRequest['modelRun']>;
 type Captures = NonNullable<Parameters<typeof visualAttachmentsFromResponse>[0]>;
 type CaptureReply = Captures & PageTarget & { error?: string };
 interface AutoVisualOptions {
-  getProfile?(): RequestProfile | null | undefined;
+  getProfile?(): RequestProfile | ModelProfile | null | undefined;
   sendMessage(message: object): Promise<CaptureReply>;
   renderPdfPages?: ((url: string, pages: number[], options: { signal: AbortSignal }) => Promise<Captures>) | null;
   fetchImpl?: typeof fetch;
@@ -72,7 +72,7 @@ export function createAutoVisualSlot({
       if (!run) {
         const profile = getProfile?.();
         if (profile) run = ownedRun = modelGateway.createRun({
-          runId: `visual-${generateName()}`, profile, signal: controller.signal,
+          runId: `visual-${generateName()}`, profile: profile as NonNullable<Parameters<ModelGateway['createRun']>[0]>['profile'], signal: controller.signal,
         });
       }
       return await operation(run, controller.signal);
