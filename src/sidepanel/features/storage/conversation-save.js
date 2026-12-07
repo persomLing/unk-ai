@@ -112,7 +112,20 @@ export function createConversationSaver({
         const target = runMessage ? await runSnapshot(snapshot, runMessage, isCurrent, turnMutation)
           : ownedMessage ? await agentSnapshot(snapshot, ownedMessage) : snapshot;
         if (!target || (isCurrent && !isCurrent())) return null;
-        return writeConversation(stripAutoVisualFromConversation(target));
+        if (target.storage === 'temporary' && conversation.storage === 'local') {
+          target.storage = 'local';
+          if (conversation.storageGeneration) target.storageGeneration = conversation.storageGeneration;
+        }
+        if (conversation.writeRevision > (target.writeRevision || 0)) {
+          target.writeRevision = conversation.writeRevision;
+          target.writeTimelineRevision = conversation.writeTimelineRevision;
+        }
+        const saved = await writeConversation(stripAutoVisualFromConversation(target));
+        if (saved?.writeRevision > (conversation.writeRevision || 0)) {
+          conversation.writeRevision = saved.writeRevision;
+          conversation.writeTimelineRevision = saved.writeTimelineRevision;
+        }
+        return saved;
       });
       if (saved) onSaved(snapshot.id, saved);
       return saved;

@@ -741,10 +741,7 @@ export function createFundModeController({
     if (!fundWelcome) return;
     const showFundWelcome = active && !lastHasMessages;
     fundWelcome.hidden = !showFundWelcome;
-    if (welcome) {
-      if (showFundWelcome) welcome.hidden = true;
-      else if (!lastHasMessages) welcome.hidden = false;
-    }
+    if (welcome) welcome.hidden = showFundWelcome || lastHasMessages;
     if (!showFundWelcome) {
       fundCarousel?.setActive(false);
       return;
@@ -839,20 +836,21 @@ export function createFundModeController({
     return activeSkillId;
   }
 
-  async function refreshTemperature({ force = false, hasMessages = false } = {}) {
+  async function refreshTemperature({ force = false } = {}) {
     if (tempLoading || !hasFundModeApiKey(config)) return;
     if (!force) {
       const cached = await loadDailyMarketTemperature({ storage, now });
+      if (disposed) return;
       if (cached && cached.hasData) {
         tempSnapshot = cached;
         tempError = '';
-        if (!disposed) renderWelcome(hasMessages);
+        renderWelcome(lastHasMessages);
         return;
       }
     }
     tempLoading = true;
     tempError = '';
-    renderWelcome(hasMessages);
+    renderWelcome(lastHasMessages);
     tempController?.abort();
     tempController = new AbortController();
     try {
@@ -879,7 +877,7 @@ export function createFundModeController({
       tempController = null;
       if (!disposed) {
         renderBar();
-        renderWelcome(hasMessages);
+        renderWelcome(lastHasMessages);
       }
     }
   }
@@ -990,7 +988,7 @@ export function createFundModeController({
         const todayKey = usage.date || String(new Date(now()).toISOString().slice(0, 10));
         if (autoFetchedDate !== todayKey) {
           autoFetchedDate = todayKey;
-          void refreshTemperature({ force: false, hasMessages: lastHasMessages });
+          void refreshTemperature();
         }
       }
       const currentCycle = beijingMorningCycleKey(now());
@@ -1000,7 +998,7 @@ export function createFundModeController({
     }
   }
 
-  function setActive(nextActive, { hasMessages = false, silent = false } = {}) {
+  function setActive(nextActive, { hasMessages = lastHasMessages, silent = false } = {}) {
     const normalized = Boolean(nextActive);
     if (active === normalized) {
       syncMenuAndComposer();
@@ -1074,7 +1072,7 @@ export function createFundModeController({
           void loadFeed(feedTab, { force: false });
         }
       }
-      else if (action === 'refresh-temp') void refreshTemperature({ force: true, hasMessages: lastHasMessages });
+      else if (action === 'refresh-temp') void refreshTemperature({ force: true });
       else if (action === 'ask-temp') {
         if (closeOnPick) closePopover();
         onQuickPrompt?.(MARKET_TEMP_PROMPT_SCENARIO);

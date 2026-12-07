@@ -2,6 +2,7 @@ const DATABASE_NAME = 'unk-ai-conversation-sync';
 const OUTBOX = 'outbox';
 const TARGETS = 'targets';
 const TRASH = 'trash';
+const REVISIONS = 'revisions';
 const localQueues = new Map();
 
 function openDatabase() {
@@ -10,9 +11,9 @@ function openDatabase() {
       reject(new Error('浏览器本地数据库不可用，无法安全保存会话。'));
       return;
     }
-    const request = indexedDB.open(DATABASE_NAME, 2);
+    const request = indexedDB.open(DATABASE_NAME, 3);
     request.onupgradeneeded = () => {
-      for (const name of [OUTBOX, TARGETS, TRASH]) {
+      for (const name of [OUTBOX, TARGETS, TRASH, REVISIONS]) {
         if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
       }
     };
@@ -73,9 +74,63 @@ function requireConversationId(conversation) {
   }
 }
 
-export function stageConversationWrite(conversation, selectedDirectory) {
+function revisionNumber(record) {
+  return typeof record === 'number' ? record : record?.number || 0;
+}
+
+export function conversationTimeline(conversation) {
+  return JSON.stringify((conversation.messages || []).map(message => [message.id, message.role, message.runId || '']));
+}
+
+function writeRevisionRecord(conversation, timeline) {
+  const assistants = (conversation.messages || []).filter(message => message.role === 'assistant' && message.terminalRunId === message.runId && message.runId);
+  return {
+    number: conversation.writeRevision,
+    timelineRevision: conversation.writeTimelineRevision,
+    timeline,
+    title: conversation.title,
+    autoTitle: conversation.autoTitle,
+    assistants: assistants.map(message => ({
+      id: message.id, runId: message.runId, status: message.status, runRevision: message.runRevision || 0,
+      suggestions: message.suggestions,
+      imageIds: (message.illustration || message.videoIllustration) ? (message.attachments || []).filter(item => item.type === 'image').map(item => item.id) : [],
+    })),
+  };
+}
+
+function protectCommittedResults(conversation, previous, guarded) {
+  if (!previous || typeof previous === 'number') return conversation;
+  const assistants = new Map(previous.assistants.map(item => [item.id, item]));
+  const messages = (conversation.messages || []).map(message => {
+    const saved = assistants.get(message.id);
+    if (!saved || saved.runId !== message.runId) return message;
+    if (guarded && (message.terminalRunId !== saved.runId || message.status !== saved.status)) return null;
+    if (guarded && saved.imageIds.length && !saved.imageIds.every(id => message.attachments?.some(item => item.id === id))) return null;
+    if (message.terminalRunId !== saved.runId || message.status !== saved.status) return message;
+    const suggestions = message.suggestions?.length ? message.suggestions : saved.suggestions;
+    return { ...message, ...(suggestions?.length ? { suggestions } : {}), runRevision: Math.max(message.runRevision || 0, saved.runRevision) };
+  });
+  if (messages.includes(null)) return null;
+  const newerTitle = conversation.titleSource !== 'manual' && (previous.autoTitle?.turns || 0) > (conversation.autoTitle?.turns || 0);
+  return { ...conversation, messages, ...(newerTitle ? { title: previous.title, autoTitle: previous.autoTitle } : {}) };
+}
+
+function staleRevisionError() {
+  const error = new Error('会话保存版本已变化，未覆盖更新的对话。请重新打开后重试。');
+  error.code = 'CONVERSATION_REVISION_CHANGED';
+  return error;
+}
+
+export function getConversationWriteRevision(id) {
+  return transaction([REVISIONS], 'readonly', (tx, finish) => {
+    const request = tx.objectStore(REVISIONS).get(id);
+    request.onsuccess = () => finish(revisionNumber(request.result));
+  });
+}
+
+export function stageConversationWrite(conversation, selectedDirectory, { expectedRevision, guarded = false, loadedTimeline } = {}) {
   requireConversationId(conversation);
-  return transaction([OUTBOX, TARGETS, TRASH], 'readwrite', (tx, finish, fail) => {
+  return transaction([OUTBOX, TARGETS, TRASH, REVISIONS], 'readwrite', (tx, finish, fail) => {
     const targets = tx.objectStore(TARGETS);
     const lifecycle = tx.objectStore(TRASH).get(conversation.id);
     lifecycle.onsuccess = () => {
@@ -96,17 +151,40 @@ export function stageConversationWrite(conversation, selectedDirectory) {
       request.onsuccess = () => {
         // A folder switch must never redirect an already-bound conversation.
         const directoryHandle = request.result || selectedDirectory || null;
-        const entry = {
-          id: conversation.id,
-          revision: globalThis.crypto.randomUUID(),
-          conversation: { ...conversation, syncDirectoryName: directoryHandle?.name || '' },
-          directoryHandle,
-          queuedAt: new Date().toISOString(),
-          error: '',
+        const revisions = tx.objectStore(REVISIONS);
+        const previous = revisions.get(conversation.id);
+        previous.onsuccess = () => {
+          const current = revisionNumber(previous.result);
+          const timeline = conversationTimeline(conversation);
+          // A CAS mutation has loaded the durable timeline before changing any fields.
+          // In older files its baseline is zero until the first structural edit.
+          const baseline = expectedRevision === undefined ? null : loadedTimeline;
+          const priorTimeline = previous.result?.timeline ?? baseline?.value;
+          const priorTimelineRevision = previous.result?.timelineRevision ?? baseline?.revision;
+          const sameTimeline = Number.isSafeInteger(priorTimelineRevision) && priorTimeline === timeline;
+          const staleTimeline = guarded && Number.isSafeInteger(priorTimelineRevision) && !sameTimeline
+            && (conversation.writeTimelineRevision ?? 0) !== priorTimelineRevision;
+          if (staleTimeline || (expectedRevision !== undefined && expectedRevision !== current)) {
+            fail(staleRevisionError());
+            return;
+          }
+          const protectedConversation = protectCommittedResults(conversation, previous.result, guarded);
+          if (!protectedConversation) { fail(staleRevisionError()); return; }
+          const nextRevision = Math.max(current, Number.isSafeInteger(conversation.writeRevision) ? conversation.writeRevision : 0) + 1;
+          const writeTimelineRevision = sameTimeline ? priorTimelineRevision : nextRevision;
+          const entry = {
+            id: conversation.id,
+            revision: globalThis.crypto.randomUUID(),
+            conversation: { ...protectedConversation, writeRevision: nextRevision, writeTimelineRevision, syncDirectoryName: directoryHandle?.name || '' },
+            directoryHandle,
+            queuedAt: new Date().toISOString(),
+            error: '',
+          };
+          if (directoryHandle) targets.put(directoryHandle, conversation.id);
+          revisions.put(writeRevisionRecord(entry.conversation, timeline), conversation.id);
+          tx.objectStore(OUTBOX).put(entry, conversation.id);
+          finish(entry);
         };
-        if (directoryHandle) targets.put(directoryHandle, conversation.id);
-        tx.objectStore(OUTBOX).put(entry, conversation.id);
-        finish(entry);
       };
     };
   });
@@ -186,7 +264,7 @@ export function updateConversationDeletion(id, token, patch) {
 
 /** Undo creates one new outbox revision and invalidates every pre-delete snapshot. */
 export function restoreConversationDeletion(id, token) {
-  return transaction([OUTBOX, TARGETS, TRASH], 'readwrite', (tx, finish, fail) => {
+  return transaction([OUTBOX, TARGETS, TRASH, REVISIONS], 'readwrite', (tx, finish, fail) => {
     const trash = tx.objectStore(TRASH);
     const request = trash.get(id);
     request.onsuccess = () => {
@@ -198,19 +276,26 @@ export function restoreConversationDeletion(id, token) {
       const pending = outbox.get(id);
       pending.onsuccess = () => {
         if (pending.result) { fail(new Error('已有新的会话内容，撤销不会覆盖它。')); return; }
-        const generation = globalThis.crypto.randomUUID();
-        const entry = {
-          id, revision: globalThis.crypto.randomUUID(),
-          conversation: { ...deleted.conversation, storage: 'local', storageGeneration: generation, syncDirectoryName: deleted.directoryHandle?.name || '' },
-          directoryHandle: deleted.directoryHandle || null,
-          queuedAt: new Date().toISOString(), error: '',
+        const revisions = tx.objectStore(REVISIONS);
+        const previous = revisions.get(id);
+        previous.onsuccess = () => {
+          const generation = globalThis.crypto.randomUUID();
+          const writeRevision = Math.max(revisionNumber(previous.result), deleted.conversation.writeRevision || 0) + 1;
+          const entry = {
+            id, revision: globalThis.crypto.randomUUID(),
+            conversation: { ...deleted.conversation, storage: 'local', storageGeneration: generation,
+              writeRevision, writeTimelineRevision: writeRevision, syncDirectoryName: deleted.directoryHandle?.name || '' },
+            directoryHandle: deleted.directoryHandle || null,
+            queuedAt: new Date().toISOString(), error: '',
+          };
+          outbox.put(entry, id);
+          revisions.put(writeRevisionRecord(entry.conversation, conversationTimeline(entry.conversation)), id);
+          if (entry.directoryHandle) tx.objectStore(TARGETS).put(entry.directoryHandle, id);
+          // Retain only the generation fence once the full record is durable in
+          // the outbox. Repeating undo cannot replay the old backup over new data.
+          trash.put({ id, token, state: 'restored', generation, deletedAt: deleted.deletedAt, restoredAt: new Date().toISOString() }, id);
+          finish(entry);
         };
-        outbox.put(entry, id);
-        if (entry.directoryHandle) tx.objectStore(TARGETS).put(entry.directoryHandle, id);
-        // Retain only the generation fence once the full record is durable in
-        // the outbox. Repeating undo cannot replay the old backup over new data.
-        trash.put({ id, token, state: 'restored', generation, deletedAt: deleted.deletedAt, restoredAt: new Date().toISOString() }, id);
-        finish(entry);
       };
     };
   });

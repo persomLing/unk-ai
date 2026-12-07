@@ -24,6 +24,7 @@ import videoFrameDecoderBundle from '../content/video-frame-decoder-entry.js?wor
 import { captureSiteResearchDiscovery } from '../utils/site-research.js';
 import { assertPageTarget, pageTargetFields } from '../utils/page-target.js';
 import { awaitWithAbort } from '../utils/abortable.js';
+import { requestPublicResearchPage } from '../utils/public-research-request.js';
 import { PAGE_SELECTION_ACTION_KEY, PAGE_SELECTION_ACTION_VERSION } from '../utils/selection.js';
 import {
   mergeDeepReading,
@@ -35,8 +36,6 @@ const PICKER_FILE = 'content/figure-picker.js';
 const CONTENT_FILES = ['content/aria-snapshot-bundle.js', 'content/extractor.js', 'content/content.js', 'content/page-selection.js', PICKER_FILE];
 const RESTRICTED_SCHEMES = /^(chrome|chrome-extension|chrome-untrusted|devtools|edge|about|view-source):/i;
 const RESTRICTED_HOSTS = new Set(['chromewebstore.google.com', 'chrome.google.com']);
-const WEB_RESEARCH_TIMEOUT_MS = 26000;
-const WEB_RESEARCH_MAX_BYTES = 128 * 1024;
 const activeCaptures = new Map();
 const selectionVisualCaptures = new Map();
 const cancelledSelectionVisuals = new Map();
@@ -702,68 +701,6 @@ function pageAccessError(url = '') {
     return '浏览器不允许读取此页面。你仍可在下方进行普通对话。';
   }
   return '';
-}
-
-function publicResearchUrl(value) {
-  try {
-    const url = new URL(String(value || ''));
-    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
-    const host = url.hostname.toLowerCase();
-    if (host === 'localhost' || host.endsWith('.local')
-      || /^(?:127\.|0\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|\[?::1|\[?f[cd])/i.test(host)) return null;
-    return url;
-  } catch { return null; }
-}
-
-async function readPublicWebResponse(value) {
-  const target = publicResearchUrl(value);
-  if (!target) throw Object.assign(new Error('联网检索只允许公开 HTTP/HTTPS 地址。'), { code: 'WEB_RESEARCH_URL' });
-  let response;
-  try {
-    response = await fetch(target.href, {
-      method: 'GET',
-      credentials: 'omit',
-      redirect: 'follow',
-      headers: {
-        accept: 'text/html,application/xhtml+xml,text/plain;q=0.9',
-        'user-agent': 'Mozilla/5.0 (compatible; UNK-AI-Web-Research/1.0)',
-      },
-    });
-  } catch (error) {
-    throw Object.assign(new Error(`公开网页请求失败：${error?.message || '网络不可达'}`), { code: 'WEB_RESEARCH_NETWORK' });
-  }
-  if (!response.ok) {
-    throw Object.assign(new Error(`公开网页返回 ${response.status}。`), { code: 'WEB_RESEARCH_HTTP' });
-  }
-  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
-  if (contentType && !/text\/html|application\/xhtml\+xml|text\/plain/.test(contentType)) {
-    throw Object.assign(new Error('来源不是可读取的网页正文。'), { code: 'WEB_RESEARCH_CONTENT' });
-  }
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const text = await response.text();
-    return { text: text.slice(0, WEB_RESEARCH_MAX_BYTES), contentType,
-      truncated: text.length > WEB_RESEARCH_MAX_BYTES };
-  }
-  const chunks = [];
-  let size = 0;
-  while (size < WEB_RESEARCH_MAX_BYTES) {
-    const { done, value: chunk } = await reader.read();
-    if (done) break;
-    chunks.push(chunk);
-    size += chunk.byteLength;
-  }
-  reader.cancel?.().catch?.(() => {});
-  reader.releaseLock?.();
-  const merged = new Uint8Array(Math.min(size, WEB_RESEARCH_MAX_BYTES));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const keep = Math.min(chunk.byteLength, merged.length - offset);
-    merged.set(chunk.subarray(0, keep), offset);
-    offset += keep;
-    if (offset >= merged.length) break;
-  }
-  return { text: new TextDecoder().decode(merged), contentType, truncated: size > WEB_RESEARCH_MAX_BYTES };
 }
 
 function pdfDescriptor(tab) {
@@ -1513,10 +1450,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ error: 'ERR_WEB_RESEARCH_SENDER', message: '联网检索只能由扩展界面发起。' });
       return false;
     }
-    withTimeout(readPublicWebResponse(message.url), WEB_RESEARCH_TIMEOUT_MS, '公开网页请求超时。')
-      .then(sendResponse)
+    requestPublicResearchPage(message.url)
+      .then(({ text, type, truncated, url }) => sendResponse({ text, contentType: type, truncated, url }))
       .catch(error => sendResponse({
-        error: error?.code || 'WEB_RESEARCH_FAILED',
+        error: error?.name === 'TimeoutError' ? 'WEB_RESEARCH_TIMEOUT'
+          : Number.isFinite(error?.status) ? 'WEB_RESEARCH_HTTP' : 'WEB_RESEARCH_FAILED',
         message: error?.message || '公开网页请求失败。',
       }));
     return true;

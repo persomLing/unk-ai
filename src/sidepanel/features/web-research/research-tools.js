@@ -1,4 +1,8 @@
 import { awaitWithAbort } from '../../../utils/abortable.js';
+import { PUBLIC_RESEARCH_REDIRECT_ERROR } from '../../../utils/public-research-request.js';
+import { publicResearchUrl } from '../../../utils/public-research-url.js';
+
+export { publicResearchUrl };
 
 const MAX_QUERY_CHARS = 200; // The configured gateway search protocol has the same limit.
 const MAX_SOURCE_COUNT = 12;
@@ -41,32 +45,6 @@ export function researchToolSchemas(fetchEnabled = true) {
 
 function error(code, message, name = 'Error') {
   return Object.assign(new Error(message), { code, name });
-}
-
-export function publicResearchUrl(value) {
-  if (typeof value !== 'string' || value.length > 2048) return '';
-  try {
-    const url = new URL(value);
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return '';
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
-    if (!host || host === 'localhost' || /\.(?:localhost|local|internal|lan|home)$/.test(host)) return '';
-    if (host.startsWith('[')) {
-      // Permit global unicast literals only; excludes loopback, link-local,
-      // unique-local, multicast and IPv4-mapped addresses without a DNS lookup.
-      const raw = host.slice(1, -1);
-      const first = parseInt(raw.split(':')[0], 16);
-      if (!Number.isFinite(first) || first < 0x2000 || first >= 0x4000 || /^2001:db8(?::|$)/.test(raw)) return '';
-    } else if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-      const [a, b, c] = host.split('.').map(Number);
-      if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127)
-        || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-        || (a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99)))
-        || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
-        || (a === 203 && b === 0 && c === 113)) return '';
-    } else if (!host.includes('.') || !/^[a-z0-9.-]+$/.test(host) || /^\d+$/.test(host.split('.').at(-1))) return '';
-    url.hash = '';
-    return url.href;
-  } catch { return ''; }
 }
 
 const USER_URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
@@ -139,10 +117,15 @@ function sourceOutput(source, maxChars = MAX_BODY_CHARS) {
   return { ...source, text: source.text.slice(0, maxChars), truncated: source.truncated || source.text.length > maxChars };
 }
 
-function readOutput(source, reused, unavailableStatus = null) {
+function readOutput(source, reused, unavailable) {
   const result = { kind: 'read', untrusted: true, notice: NOTICE, reused, source: sourceOutput(source),
-    ...(unavailableStatus === null ? {} : { ok: false, code: 'ERR_RESEARCH_SOURCE_UNAVAILABLE', httpStatus: unavailableStatus }) };
-  if (unavailableStatus !== null) result.notice += ' 本次来源正文读取服务暂不可用，此次读取未取得新正文；下方只保留本轮已经取得的资料，读取范围以 readStatus 和 truncated 为准。不要重复读取这个失败来源；可核对其他已返回来源，证据不足时明确说明未读正文和无法核实的部分。';
+    ...(unavailable ? { ok: false, code: 'ERR_RESEARCH_SOURCE_UNAVAILABLE',
+      ...(Number.isInteger(unavailable.httpStatus) ? { httpStatus: unavailable.httpStatus } : {}) } : {}) };
+  if (unavailable) {
+    result.notice += unavailable.redirectBlocked
+      ? ' 本次重定向无法核验，未取得新正文。请在浏览器打开链接并引用最终网页。'
+      : ' 本次来源正文读取服务暂不可用，此次读取未取得新正文；下方只保留本轮已经取得的资料，读取范围以 readStatus 和 truncated 为准。不要重复读取这个失败来源；可核对其他已返回来源，证据不足时明确说明未读正文和无法核实的部分。';
+  } else if (source.resolvedUrl) result.notice += ' resolvedUrl 是实际读取的正文地址，url 是本轮原始来源地址。';
   // JSON escaping counts against the wire budget too, including cached bodies.
   while (JSON.stringify(result).length > MAX_RESULT_CHARS && result.source.text.length) {
     result.source.text = result.source.text.slice(0, Math.floor(result.source.text.length * 0.8));
@@ -236,6 +219,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     try {
       assertLive();
       let result;
+      let fromPublicFallback = false;
       try {
         const pending = connection.request({ requestId: `research-tool-${sessionId}-${++requestSequence}`,
           purpose, ...fields, signal: child.signal, timeoutMs, ...(deadlineAt === undefined ? {} : { deadlineAt }) });
@@ -250,10 +234,11 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         // An absent endpoint is the only condition that may change provider.
         result = await awaitWithAbort(fallback(purpose === 'web-search' ? fields.query : fields.url,
           { signal: child.signal, maxResults: fields.maxResults, deadlineAt }), child.signal);
+        fromPublicFallback = true;
       }
       child.signal.throwIfAborted();
       assertLive();
-      return result;
+      return { result, fromPublicFallback };
     } finally {
       clearTimeout(timer);
       controller.signal.removeEventListener('abort', abort);
@@ -275,7 +260,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
   }
 
   async function search(query) {
-    const payload = await request('web-search', { query, maxResults: MAX_SEARCH_RESULTS });
+    const { result: payload } = await request('web-search', { query, maxResults: MAX_SEARCH_RESULTS });
     assertLive();
     if (payload?.ok === false || !Array.isArray(payload?.results)) throw error('ERR_RESEARCH_TOOL_EMPTY', '搜索服务返回了无效结果。');
     const entries = [], seen = new Set();
@@ -354,26 +339,26 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         source: sourceOutput(unavailable),
       };
     };
-    let fetched;
-    try { fetched = await request('web-fetch', { url: source.url }); }
+    let fetched, fromPublicFallback;
+    try { ({ result: fetched, fromPublicFallback } = await request('web-fetch', { url: source.url })); }
     catch (failure) {
       assertLive();
       if (['AbortError', 'TimeoutError'].includes(failure?.name) || [401, 429].includes(failure?.status)) throw failure;
+      const redirectBlocked = failure?.code === PUBLIC_RESEARCH_REDIRECT_ERROR;
       if (source.userProvided) {
         return userLinkUnavailable(
-          '本次未能直接抓取到用户提供链接的正文。',
+          redirectBlocked ? '本次重定向无法核验，请在浏览器打开链接并引用最终网页。' : '本次未能直接抓取到用户提供链接的正文。',
           Number.isInteger(failure?.status) ? failure.status : null,
         );
       }
-      // Only a known, model-selected public source's transient upstream error
-      // becomes a failed tool result. Required page preparation, search,
-      // permission, cancellation and timeout failures retain their boundaries.
-      if (![500, 502, 503, 504].includes(failure?.status)) throw failure;
+      // Preserve evidence for an individual unavailable source without
+      // degrading permission, cancellation, or deadline errors.
+      if (!redirectBlocked && ![500, 502, 503, 504].includes(failure?.status)) throw failure;
       // A parallel search can acquire newer evidence while this read waits.
       const latest = byId.get(sourceId) || source;
       const unavailable = latest.readStatus === 'body' && !latest.truncated
         ? latest : { ...latest, readError: 'upstream-unavailable' };
-      const result = readOutput(unavailable, false, failure.status);
+      const result = readOutput(unavailable, false, { httpStatus: failure.status, redirectBlocked });
       byUrl.set(source.url, unavailable); byId.set(sourceId, unavailable);
       publishSource(result.source);
       return result;
@@ -386,11 +371,12 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       throw error('ERR_RESEARCH_TOOL_SOURCE', '来源正文读取失败，不能视为已读取。');
     }
     const returnedUrl = fetched?.url === undefined || fetched.url === '' ? source.url : publicResearchUrl(fetched.url);
-    if (source.userProvided) {
+    const verifiedRedirect = fromPublicFallback && fetched?.requestedUrl === source.url && returnedUrl && returnedUrl !== source.url;
+    if (!verifiedRedirect && source.userProvided) {
       if (!sameHostUrl(source.url, returnedUrl)) {
         return userLinkUnavailable('该链接跳转到了其他域名或不受支持的地址，基于安全限制未跟随读取。');
       }
-    } else if (returnedUrl !== source.url) {
+    } else if (!verifiedRedirect && returnedUrl !== source.url) {
       throw error('ERR_RESEARCH_TOOL_SOURCE', '读取返回的来源地址变化，不能改绑原来源。');
     }
     const text = cleanText(fetched?.content);
@@ -403,6 +389,8 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     const updated = { ...source, title: cleanText(fetched.title).slice(0, 200) || source.title,
       text: text.slice(0, MAX_BODY_CHARS), capturedAt: new Date(now()).toISOString(), readStatus: 'body',
       truncated: fetched.truncated === true || text.length > MAX_BODY_CHARS };
+    if (verifiedRedirect) updated.resolvedUrl = returnedUrl;
+    else delete updated.resolvedUrl;
     delete updated.readError;
     const result = readOutput(updated, false);
     assertLive();

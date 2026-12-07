@@ -24,11 +24,13 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
     }
   }
 
-  function begin({ commandId = createId(), mode = 'chat', timeoutMs = 240000, runId = createId(), startedAt = now() } = {}) {
+  function begin({ commandId = createId(), mode = 'chat', timeoutMs = 240000, runId = createId(), startedAt = now(), deadlineAt } = {}) {
     if (disposed) throw new DOMException('本次会话运行环境已关闭。', 'AbortError');
     if (commands.has(commandId)) return commands.get(commandId);
     if (active) throw new Error('当前回合尚未结束，请先停止或排队。');
     const controller = new AbortController();
+    const deadline = Number.isFinite(deadlineAt) ? deadlineAt : startedAt + timeoutMs;
+    const remaining = Number.isFinite(deadlineAt) ? Math.max(0, deadline - now()) : timeoutMs;
     let status = 'preparing', phase = 'preparing', ref = null, sequence = 0;
     let phaseStartedAt = startedAt, phaseDetail;
     let execution = null, timer = null;
@@ -77,7 +79,7 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
       get ref() { return ref; },
       get status() { return status; },
       get phaseName() { return phase; },
-      get deadlineAt() { return startedAt + timeoutMs; },
+      get deadlineAt() { return deadline; },
       assertCurrent() {
         controller.signal.throwIfAborted();
         if (!isOpen()) throw new DOMException('本次执行已结束或被替换。', 'AbortError');
@@ -174,7 +176,7 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
       if (oldest === active) break;
       commands.delete(key);
     }
-    timer = setTimer(() => run.cancel(new DOMException('本轮执行超时，已保留生成内容，请重试。', 'TimeoutError')), timeoutMs);
+    timer = setTimer(() => run.cancel(new DOMException('本轮执行超时，已保留生成内容，请重试。', 'TimeoutError')), remaining);
     emit('started');
     return run;
   }

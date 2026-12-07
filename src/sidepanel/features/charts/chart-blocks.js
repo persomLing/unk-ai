@@ -18,8 +18,8 @@ const defaultLoadRuntime = () => import('./echarts-runtime.js');
 
 /**
  * Mounted live ECharts instances keyed by stage element.
- * Iterated on detach/theme changes; WeakRef/Set isn't needed because entries
- * are pruned whenever `el.isConnected` becomes false.
+ * Owners dispose discarded messages and individual reconciled stages.
+ * The document observer only reacts to changes of the root theme attributes.
  */
 const mountedCharts = new Map();
 const observedDocuments = new WeakSet();
@@ -396,10 +396,10 @@ export function decorateChartBlocks(fragment, {
  * so completed charts above an actively streaming paragraph never flicker or tear down.
  */
 export function preserveMountedCharts(container, nextFragment) {
-  if (!container?.querySelectorAll || !nextFragment?.querySelectorAll) return;
+  if (!container?.querySelectorAll || !nextFragment?.querySelectorAll) return [];
   const prevStages = [...container.querySelectorAll('[data-chart-stage="true"]')];
+  if (!prevStages.length) return prevStages;
   const nextStages = [...nextFragment.querySelectorAll('[data-chart-stage="true"]')];
-  if (!prevStages.length || !nextStages.length) return;
 
   const used = new Set();
   for (const nextStage of nextStages) {
@@ -422,6 +422,7 @@ export function preserveMountedCharts(container, nextFragment) {
       nextStage.append(match.firstChild);
     }
   }
+  return prevStages;
 }
 
 function disposeEntry(stageEl, entry) {
@@ -429,7 +430,10 @@ function disposeEntry(stageEl, entry) {
     entry?.observer?.disconnect?.();
   } catch {}
   try {
-    if (entry?.rafId != null) cancelAnimationFrame(entry.rafId);
+    if (entry?.rafId != null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(entry.rafId);
+      else clearTimeout(entry.rafId);
+    }
   } catch {}
   try {
     entry?.instance?.dispose?.();
@@ -437,12 +441,11 @@ function disposeEntry(stageEl, entry) {
   mountedCharts.delete(stageEl);
 }
 
-/** Dispose all chart instances whose stage elements are no longer in the document. */
-export function disposeDetachedCharts() {
-  for (const [stageEl, entry] of [...mountedCharts.entries()]) {
-    if (!stageEl.isConnected) {
-      disposeEntry(stageEl, entry);
-    }
+/** Dispose stages removed or repurposed by the current message reconciliation. */
+export function disposeReplacedCharts(stages) {
+  for (const stage of stages) {
+    const entry = mountedCharts.get(stage);
+    if (entry && (!stage.isConnected || stage.dataset.chartStage !== 'true')) disposeEntry(stage, entry);
   }
 }
 
@@ -556,34 +559,21 @@ function bindChartEllipsisTooltips(container) {
   }
 }
 
-function ensureThemeObserver(doc, loadRuntime) {
+function ensureChartObserver(doc) {
   if (!doc?.documentElement || observedDocuments.has(doc)) return;
   const MutationObs = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
   if (typeof MutationObs !== 'function') return;
   observedDocuments.add(doc);
 
-  let pending = false;
   const observer = new MutationObs(() => {
-    if (pending) return;
-    pending = true;
-    queueMicrotask(async () => {
-      pending = false;
-      disposeDetachedCharts();
-      if (!mountedCharts.size) return;
-      const palette = resolveChartPalette(doc, { exportMode: false });
-      try {
-        await loadRuntime();
-      } catch {
-        return;
-      }
-      for (const [stageEl, entry] of [...mountedCharts.entries()]) {
-        if (!stageEl.isConnected || stageEl.ownerDocument !== doc) continue;
-        if (entry.themeKey === palette.themeKey) continue;
-        const dims = measureStageSize(stageEl, entry.spec);
-        entry.instance.update(entry.spec, palette, dims);
-        entry.themeKey = palette.themeKey;
-      }
-    });
+    if (!mountedCharts.size) return;
+    const palette = resolveChartPalette(doc, { exportMode: false });
+    for (const [stageEl, entry] of mountedCharts) {
+      if (!stageEl.isConnected || stageEl.ownerDocument !== doc || entry.themeKey === palette.themeKey) continue;
+      const dims = measureStageSize(stageEl, entry.spec);
+      entry.instance.update(entry.spec, palette, dims);
+      entry.themeKey = palette.themeKey;
+    }
   });
 
   observer.observe(doc.documentElement, {
@@ -605,7 +595,6 @@ function renderStageError(doc, stage, message) {
  * inside `container`) and mount/update responsive SVG charts with theme reactivity.
  */
 export async function mountChartBlocks(container, { loadRuntime = defaultLoadRuntime } = {}) {
-  disposeDetachedCharts();
   if (!container?.querySelectorAll) return;
 
   const stages = [...container.querySelectorAll('[data-chart-stage="true"]')];
@@ -625,9 +614,8 @@ export async function mountChartBlocks(container, { loadRuntime = defaultLoadRun
     return;
   }
 
-  disposeDetachedCharts();
   const doc = container.ownerDocument || globalThis.document;
-  ensureThemeObserver(doc, loadRuntime);
+  ensureChartObserver(doc);
   const palette = resolveChartPalette(doc, { exportMode: false });
 
   for (const stage of stages) {

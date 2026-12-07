@@ -33,7 +33,6 @@ function convertLiteralBreaksInNode(doc, root) {
 
 function enhanceTableCells(doc, table) {
   for (const cell of table.querySelectorAll('tbody td')) {
-    convertLiteralBreaksInNode(doc, cell);
     const text = (cell.textContent || '').trim();
     const hasBreak = Boolean(cell.querySelector('br'));
     if (cell.classList.contains('fund-num-col') || cell.querySelector('.fund-code-pill, .fund-badge, .fund-risk-badge')) {
@@ -48,6 +47,11 @@ function enhanceTableCells(doc, table) {
       }
     }
   }
+}
+
+/** Restore Markdown's escaped line breaks only in table cells, preserving code literals. */
+export function restoreTableLineBreaks(root) {
+  for (const cell of root.querySelectorAll('td, th')) convertLiteralBreaksInNode(cell.ownerDocument, cell);
 }
 
 /**
@@ -65,6 +69,7 @@ export function decorateTableBlocks(fragment, { streaming = false } = {}) {
     if (!table) continue;
 
     const doc = scroller.ownerDocument;
+    restoreTableLineBreaks(table);
     enhanceTableCells(doc, table);
 
     const bodyRows = table.querySelectorAll('tbody tr').length;
@@ -98,6 +103,7 @@ export function decorateTableBlocks(fragment, { streaming = false } = {}) {
 }
 
 const boundTooltipContainers = new WeakSet();
+const boundTooltipDocuments = new WeakSet();
 let sharedCellTip = null;
 let sharedTipTarget = null;
 let sharedTipTimer = null;
@@ -196,9 +202,13 @@ export function bindTableCellTooltips(container) {
 
   container.addEventListener('scroll', hideCellTooltip, { capture: true, passive: true });
   container.addEventListener('pointerdown', hideCellTooltip, { capture: true });
-  container.ownerDocument?.addEventListener?.('keydown', (e) => {
-    if (e.key === 'Escape') hideCellTooltip();
-  });
+  const doc = container.ownerDocument;
+  if (doc?.addEventListener && !boundTooltipDocuments.has(doc)) {
+    boundTooltipDocuments.add(doc);
+    doc.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') hideCellTooltip();
+    });
+  }
 }
 
 function tableToTsv(table) {

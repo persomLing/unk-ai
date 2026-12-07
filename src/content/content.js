@@ -3,6 +3,7 @@
 
   const runtime = root && root.chrome && root.chrome.runtime;
   if (!runtime?.onMessage || typeof runtime.onMessage.addListener !== "function") return;
+  if (root.__unkAiExtractPageListener) return;
 
   function normalizedOptions(message) {
     const options = message.options && typeof message.options === "object" ? { ...message.options } : {};
@@ -33,7 +34,7 @@
     };
   }
 
-  runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const handleMessage = (message, _sender, sendResponse) => {
     if (!message || message.type !== "EXTRACT_PAGE") return undefined;
 
     const options = normalizedOptions(message);
@@ -81,5 +82,7 @@
         sendResponse({ error: error instanceof Error ? error.message : String(error) });
       });
     return true;
-  });
+  };
+  runtime.onMessage.addListener(handleMessage);
+  root.__unkAiExtractPageListener = true;
 })(typeof globalThis !== "undefined" ? globalThis : this);

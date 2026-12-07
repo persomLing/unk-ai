@@ -27,7 +27,7 @@ import { videoAttachmentName } from '../video-notes/video-notes-presentation.js'
 import { videoNotesDetailsMarkup } from '../video-notes/transcript-context.js';
 import { directImageForMessage } from '../../../utils/image-generation-command.js';
 import { decorateCodeBlocks } from './code-blocks.js';
-import { decorateChartBlocks, mountChartBlocks, preserveMountedCharts } from '../charts/chart-blocks.js';
+import { decorateChartBlocks, disposeChartsIn, disposeReplacedCharts, mountChartBlocks, preserveMountedCharts } from '../charts/chart-blocks.js';
 import '../charts/chart-blocks.css';
 import { decorateMermaidBlocks } from './mermaid-blocks.js';
 import './mermaid-blocks.css';
@@ -35,7 +35,7 @@ import { decorateSvgBlocks } from './svg-blocks.js';
 import './svg-blocks.css';
 import { bindReadingInteractions, enhanceReadingBlocks } from './reading-enhancements.js';
 import './reading-enhancements.css';
-import { bindTableCellTooltips, decorateTableBlocks } from './table-blocks.js';
+import { bindTableCellTooltips, decorateTableBlocks, restoreTableLineBreaks } from './table-blocks.js';
 import { detachMessageIllustrations, generatedImagesMarkup, illustrationNote, imageReplyPlaceholder, replaceMessageIllustrations, restoreMessageIllustrations, videoIllustrationNote } from '../illustration/illustration-view.js';
 import { decorateImageHandoffBlocks } from '../illustration/image-handoff.js';
 import '../illustration/illustration-inline.css';
@@ -110,6 +110,7 @@ export function renderMessageContent(container, content, streaming = false, { te
   if (!container) return;
   const fragment = renderedContent(content, streaming, container.ownerDocument);
   if (textOnly) fragment.querySelectorAll('picture, img, audio, video').forEach(node => node.remove());
+  if (exportMode) restoreTableLineBreaks(fragment);
   decorateChartBlocks(fragment, { streaming, exportMode, renderStaticSvg: renderStaticChartSvg });
   if (fundMode) enhanceFundMarkdown(fragment, { streaming, useECharts: true, exportMode, renderStaticChartSvg });
   decorateMermaidBlocks(fragment, { streaming, exportMode });
@@ -119,16 +120,17 @@ export function renderMessageContent(container, content, streaming = false, { te
   if (citationContext || exportMode || String(content || '').includes('[[')) {
     decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
   }
-  if (container.hasAttribute('data-message-content')) {
+  if (!exportMode && container.hasAttribute('data-message-content')) {
     decorateTableBlocks(fragment, { streaming });
     if (!streaming) decorateCodeBlocks(fragment);
   }
   detachMessageIllustrations(container);
-  if (!exportMode) preserveMountedCharts(container, fragment);
+  const previousStages = exportMode ? [] : preserveMountedCharts(container, fragment);
   syncChildren(container, fragment);
   restoreMessageIllustrations(container);
-  if (fundMode) bindFundMarkdownInteractions(container);
   if (!exportMode) {
+    disposeReplacedCharts(previousStages);
+    if (fundMode) bindFundMarkdownInteractions(container);
     bindReadingInteractions(container);
     void mountChartBlocks(container);
   }
@@ -381,6 +383,7 @@ function paintParts(article, parts, cache) {
       const next = markup ? nodeFromMarkup(article.ownerDocument, markup) : null;
       if (key === 'agent' && node && next && node.dataset.agentTask === next.dataset.agentTask) syncAgentPanel(node, next);
       else {
+        if (key === 'body' && node) disposeChartsIn(node);
         node?.remove();
         node = next;
         if (node) hydrateIcons(node);
@@ -414,6 +417,7 @@ export function paintConversationMessage(article, message, options = {}) {
     if (markup !== previous?.markup) {
       const next = nodeFromMarkup(article.ownerDocument, markup);
       article.className = next.className;
+      disposeChartsIn(article);
       article.replaceChildren(...next.childNodes);
       hydrateIcons(article);
     }
@@ -502,6 +506,7 @@ export function updateStreamingMessage({
       restoreViewPosition(conversationView, messagesElement, position, followToPage);
       return true;
     }
+    disposeChartsIn(article);
     article.outerHTML = messageMarkup(message, { showSuggestions, frameActions, allowImageReference });
     const rendered = messagesElement.querySelector(`[data-message-id="${message.id}"]`);
     if (!rendered) return false;

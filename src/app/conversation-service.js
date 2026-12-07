@@ -80,7 +80,22 @@ export function createConversationService(deps) {
     const live = ref ? repository.get(ref)?.user : null;
     if (live && live !== userMessage) stripAutoVisualFromMessage(live, attachedIds);
   };
-  const setPageSelection = value => { state.pageSelection = value; emit('selection'); };
+  const extractWebSelection = value => (value?.source === 'conversation' ? (value.webpageSelection || null) : (value?.text ? value : null));
+  const setPageSelection = (value, meta = {}) => {
+    if (value?.source === 'conversation') {
+      if (Object.hasOwn(value, 'webpageSelection')) {
+        const { webpageSelection: attachedWeb, ...quoteOnly } = value;
+        state.pageSelection = quoteOnly;
+        state.webpageSelection = attachedWeb || null;
+      } else {
+        state.pageSelection = value;
+      }
+    } else {
+      state.pageSelection = value;
+      state.webpageSelection = value || null;
+    }
+    emit('selection', meta);
+  };
   const setAssistantPhase = (assistant, phase) => {
     if (!assistant) return;
     const run = runner.active();
@@ -116,7 +131,7 @@ export function createConversationService(deps) {
   const conversationQueue = createConversationQueue({
     state,
     isDisposed: () => disposed,
-    isBusy: () => Boolean(state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy()),
+    isBusy: () => Boolean(!state.ready || state.preparingAttachments || state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy()),
     isPageDisabled: item => item.pageContextEnabled && item.readingPolicy?.scope !== 'none'
       && !item.pageCommand?.explicitTarget && state.disablePageContext,
     isModelUnavailable: item => !directImageForMessage(item)
@@ -160,6 +175,7 @@ export function createConversationService(deps) {
       mode: 'chat',
       runId: activeRun.ref.runId,
       startedAt: activeRun.startedAt,
+      deadlineAt: activeRun.deadlineAt,
       timeoutMs: Math.max(1000, activeRun.remainingTimeoutMs || 240000),
     });
     run.bind({ conversation, user, assistant });
@@ -212,7 +228,6 @@ export function createConversationService(deps) {
         assertImageCommand(imageCommand, options.fromQueue ? options.attachments || [] : state.attachments, imageProfile);
       } catch (error) {
         toast(error.message, 'error');
-        if (options.fromQueue) queueMicrotask(processQueue);
         return;
       }
     }
@@ -222,7 +237,8 @@ export function createConversationService(deps) {
         if (!command) throw new Error('这个页面命令尚不可用，请重新打开侧栏。');
         commandRequest = command.capture(requestedCommand);
         commandProfile = structuredClone(profileFor(modelId, effort));
-        command.validateSubmission?.(commandRequest, { restored: Boolean(restoredCommand), attachments: state.attachments,
+        command.validateSubmission?.(commandRequest, { restored: Boolean(restoredCommand),
+          attachments: options.fromQueue ? options.attachments || [] : state.attachments,
           profile: commandProfile });
       } catch (error) { toast(error.message, 'error'); return; }
       if (state.disablePageContext && !commandRequest.explicitTarget && !commandRequest.rejectionReason
@@ -238,43 +254,63 @@ export function createConversationService(deps) {
     const preserveDraft = Boolean((command && !restoredCommand && !options.fromComposerVideoMode) || options.preserveComposerDraft === true);
     let content = command?.promptFor?.(submittedText, commandRequest) || command?.prompt || submittedText;
     const displayContent = options.displayContent || (command ? submittedText || command.label : content);
-    const requestSource = command ? null : normalizeDraftSource(options.fromQueue || Object.hasOwn(options, 'requestSource')
+    const requestSource = command || options.requirePage ? null : normalizeDraftSource(options.fromQueue || Object.hasOwn(options, 'requestSource')
       ? options.requestSource : state.draftSource);
     const independent = requestSource?.scope === 'independent';
-    let directModelRequest = !command && (independent || (options.directModelRequest ?? (state.directModelRequest === content)));
+    let directModelRequest = !command && !options.requirePage && (independent || (options.directModelRequest ?? (state.directModelRequest === content)));
     const agentTask = !command && !independent && Boolean(options.agentTask ?? agentSlot?.isMode());
-    const fundModeForSkill = Boolean(options.fundMode ?? (state.fundMode && !agentTask && !command));
+    const fundMode = !agentTask && !command && !imageCommand && Boolean(options.fundMode ?? state.fundMode);
+    const fundSkillId = fundMode ? String(options.fundSkillId ?? state.fundSkillId ?? '').trim() : '';
     let attachments = preserveDraft
       ? []
       : structuredClone(
         options.fromQueue
           ? options.attachments || []
           : effectiveTurnAttachments(state.attachments, state.conversationSkill, {
-            allowConversationSkill: !command && !imageCommand && !agentTask && !fundModeForSkill,
+            allowConversationSkill: !command && !imageCommand && !agentTask && !fundMode,
           }),
       );
     const capturedSelection = command || independent || imageCommand ? null
-      : Object.hasOwn(options, 'selection') ? options.selection : options.fromQueue ? options.selection : state.pageSelection;
+      : Object.hasOwn(options, 'selection') ? options.selection : options.fromQueue ? options.selection : (state.pageSelection || state.webpageSelection || null);
     const selection = capturedSelection ? structuredClone(capturedSelection) : null;
-    const clearSubmittedQuote = () => {
-      if (!options.fromQueue && capturedSelection?.source === 'conversation'
+    const clearSubmittedSelection = () => {
+      if (options.fromQueue || preserveDraft || !capturedSelection) return;
+      let changed = false;
+      if (capturedSelection.source === 'conversation'
         && (state.pageSelection === capturedSelection || shouldReleaseSelection(state.pageSelection, capturedSelection))) {
-        setPageSelection(capturedSelection.webpageSelection || null);
+        state.pageSelection = null;
+        changed = true;
       }
+      const capturedWeb = extractWebSelection(capturedSelection);
+      if (capturedWeb) {
+        const currentWeb = state.pageSelection?.source === 'conversation'
+          ? (state.webpageSelection || null)
+          : (state.pageSelection || state.webpageSelection || null);
+        if (currentWeb && (currentWeb === capturedWeb || shouldReleaseSelection(currentWeb, capturedWeb))) {
+          state.webpageSelection = null;
+          changed = true;
+          if (state.pageSelection?.source !== 'conversation'
+            && (state.pageSelection === capturedWeb || shouldReleaseSelection(state.pageSelection, capturedWeb))) {
+            state.pageSelection = null;
+          }
+        }
+        state.suppressedWebSelection = structuredClone(capturedWeb);
+      }
+      if (changed) renderPageSelection();
     };
     const pageContextEnabled = !command && !imageCommand && !agentTask && (options.pageContextEnabled ?? !state.disablePageContext) && !directModelRequest;
+    if (options.requirePage && !pageContextEnabled) { toast('请先开启“基于当前页”。'); return; }
     let readingPolicy = (!independent && options.readingPolicy) || readingPolicyForTurn({ question: submittedText, pageContextEnabled,
       directModelRequest, selection, attachments, mode: agentTask ? 'agent' : 'chat', pageTitle: state.activePageSignal?.title });
     const readingOptions = readingOptionsAtSubmission(state, options, pageContextEnabled && readingPolicy.scope !== 'none');
     const readingHistory = options.fromQueue && options.readingHistory
       ? captureReadingHistory(options.readingHistory) : captureReadingHistory(state.conversation?.messages);
     const researchEnabled = false; // Legacy field; new turns use the versioned reading policy.
-    const replaceActiveReply = !preserveDraft && state.directReplaceReply === true;
+    const replaceActiveReply = !preserveDraft && !options.fromQueue && options.replaceActiveReply === true;
 
     if (!content && !attachments.length && !selection?.text) return;
     if (!state.ready || state.preparingAttachments) return;
     if (!command && !imageCommand && !profileFor(modelId, effort)) { requireModel(); return; }
-    if (!preserveDraft) state.directReplaceReply = false;
     try {
       assertImageAttachmentsAvailable(attachments);
       selectedSkill(attachments, { agentTask });
@@ -305,7 +341,7 @@ export function createConversationService(deps) {
       if (!options.fromQueue) state.draftSource = null;
       if (!options.fromQueue) state.rewoundCommand = null;
       state.draft = draft.value;
-      clearSubmittedQuote();
+      clearSubmittedSelection();
       resizeInput();
       await regenerate(stoppedReply.id);
       return;
@@ -337,8 +373,8 @@ export function createConversationService(deps) {
         conversationId: state.conversation?.id || null,
         submissionOwner: state.conversation ? null : state.submissionOwner,
         content: command ? submittedText : content,
+        displayContent,
         ...(command ? {
-          displayContent,
           pageCommand: structuredClone(commandRequest),
           commandId: options.commandId || makeId(),
           fromComposerVideoMode: Boolean(options.fromComposerVideoMode),
@@ -348,11 +384,14 @@ export function createConversationService(deps) {
         requestSource,
         directModelRequest,
         pageContextEnabled,
+        requirePage: options.requirePage === true,
         researchEnabled,
         readingPolicy,
         readingOptions,
         readingHistory,
         agentTask,
+        fundMode,
+        fundSkillId,
         pageTargetPromise,
         preserveComposerDraft: options.preserveComposerDraft === true,
         deep: options.deep === true,
@@ -369,7 +408,12 @@ export function createConversationService(deps) {
         state.draftSource = null;
         state.rewoundCommand = null;
         state.attachments = [];
-        state.pageSelection = null;
+        if (capturedSelection) {
+          clearSubmittedSelection();
+        } else {
+          state.pageSelection = null;
+          state.webpageSelection = null;
+        }
       }
       resizeInput();
       renderAttachments();
@@ -379,10 +423,9 @@ export function createConversationService(deps) {
       return;
     }
 
-    const fundMode = Boolean(options.fundMode ?? (state.fundMode && !agentTask && !command));
     const submissionOwner = runner.begin({ commandId: options.commandId || options.id || makeId(), mode: agentTask ? 'agent' : 'chat',
       ...(command ? { timeoutMs: command.executionTimeoutMs } : imageCommand ? { timeoutMs: IMAGE_TURN_TIMEOUT_MS } : fundMode ? { timeoutMs: FUND_TURN_TIMEOUT_MS } : {}) });
-    if (['completed', 'failed', 'cancelled'].includes(submissionOwner.status)) return;
+    if (['completed', 'failed', 'cancelled'].includes(submissionOwner.status)) return true;
     const submissionController = { signal: submissionOwner.signal, abort: reason => submissionOwner.cancel(reason) };
     state.submissionController = submissionController;
     state.submissionOwner = submissionOwner;
@@ -409,7 +452,8 @@ export function createConversationService(deps) {
     const waitForPreparation = (pending, message, timeoutMs) => waitWithTimeout(pending, {
       signal: submissionController.signal, message, ...(timeoutMs ? { timeoutMs } : {}),
     });
-    const restoreDraft = () => {
+    const restoreDraft = (restoreOptions = {}) => {
+      const { restoreSelection = true } = restoreOptions;
       if (earlyConversation && earlyUserMessage && earlyAssistantMessage) {
         earlyConversation.messages = earlyConversation.messages.filter(
           (message) => message.id !== earlyUserMessage.id && message.id !== earlyAssistantMessage.id,
@@ -431,12 +475,28 @@ export function createConversationService(deps) {
         !isAutoVisualAttachment(item)
         && !(persistentSkillId && item.type === 'skill' && item.id === persistentSkillId)
         && !state.attachments.some(existing => existing.id === item.id))];
-      if (selection && (!state.pageSelection || (selection.source === 'conversation' && state.pageSelection.source !== 'conversation'))) {
-        setPageSelection(selection);
+      if (restoreSelection && selection) {
+        const selectionWeb = extractWebSelection(selection);
+        if (selectionWeb && state.suppressedWebSelection && pageSelectionMatches(selectionWeb, state.suppressedWebSelection)) {
+          state.suppressedWebSelection = null;
+        } else if (selectionWeb) {
+          state.suppressedWebSelection = null;
+        }
+        if (selection.source === 'conversation') {
+          if (!state.pageSelection || state.pageSelection.source !== 'conversation') {
+            setPageSelection(selection, { restored: true });
+          }
+        } else if (!state.pageSelection) {
+          setPageSelection(selection, { restored: true });
+        } else if (state.pageSelection.source === 'conversation' && !state.webpageSelection) {
+          state.webpageSelection = selection;
+          emit('selection', { restored: true });
+        }
       }
       renderAttachments();
       resizeInput();
       updateComposer();
+      options.onDraftRestored?.();
     };
     // 立即清空输入框并重置尺寸，提供即时响应感，阻断短时间重复点击/回车
     if (!options.fromQueue && !preserveDraft) {
@@ -445,7 +505,7 @@ export function createConversationService(deps) {
       state.draftSource = null;
       state.rewoundCommand = null;
       state.attachments = [];
-      clearSubmittedQuote();
+      clearSubmittedSelection();
     }
     resizeInput();
     renderAttachments();
@@ -469,7 +529,6 @@ export function createConversationService(deps) {
       if (earlyConversation) {
         conversationQueue.bindConversation(submissionOwner, earlyConversation.id);
       }
-      const fundSkillId = fundMode ? String(options.fundSkillId ?? state.fundSkillId ?? '').trim() : '';
       const turnAttachments = boundTurnAttachments(attachments);
       if (earlyConversation && content && !agentTask) {
         earlyUserMessage = {
@@ -572,7 +631,7 @@ export function createConversationService(deps) {
           id: makeId(),
           role: 'user',
           content,
-          displayContent: content,
+          displayContent,
           status: 'complete',
           createdAt: now(),
           agentTask: true,
@@ -588,20 +647,19 @@ export function createConversationService(deps) {
         renderConversation({ scroll: true });
         await waitForPreparation((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), '保存消息超时，尚未开始任务，请重试。');
         assertSubmission();
-        const started = await agentSlot.start(content, { target: intendedTab, referenceImages, profile });
-        if (started) {
+        if (await agentSlot.start(content, { target: intendedTab, referenceImages, profile })) {
           updateComposer();
-        } else {
-          const userIndex = conversation.messages.findIndex(message => message.id === userMessage.id);
-          const hasTaskReply = userIndex >= 0 && conversation.messages.slice(userIndex + 1).some(message => message.agent);
-          if (!hasTaskReply) {
-            conversation.messages = conversation.messages.filter((message) => message.id !== userMessage.id);
-            restoreDraft();
-          }
-          renderConversation();
-          scheduleSave();
+          return true;
         }
-        return;
+        const userIndex = conversation.messages.findIndex(message => message.id === userMessage.id);
+        const hasTaskReply = userIndex >= 0 && conversation.messages.slice(userIndex + 1).some(message => message.agent);
+        if (!hasTaskReply) {
+          conversation.messages = conversation.messages.filter(message => message.id !== userMessage.id);
+          restoreDraft();
+        }
+        renderConversation();
+        scheduleSave();
+        return hasTaskReply;
       }
       if (directModelRequest && !selection?.text) {
         state.pendingPage = null;
@@ -620,6 +678,7 @@ export function createConversationService(deps) {
             assertSubmission();
             const liveText = String(result?.selection?.text || '');
             if (liveText && (liveText !== webSelection.text || (webSelection.visuals?.length && !pageSelectionMatches(webSelection, result.selection)))) {
+              state.suppressedWebSelection = null;
               if (selection.source === 'conversation') {
                 selection.webpageSelection = result.selection;
                 state.webpageSelection = result.selection;
@@ -628,10 +687,11 @@ export function createConversationService(deps) {
                 setPageSelection(result.selection);
               }
               toast('网页选区已变化，请确认后重新发送。');
-              restoreDraft();
+              restoreDraft({ restoreSelection: false });
               return;
             }
             if (!liveText) {
+              state.suppressedWebSelection = null;
               if (selection.source === 'conversation') {
                 delete selection.webpageSelection;
                 state.webpageSelection = null;
@@ -640,7 +700,7 @@ export function createConversationService(deps) {
                 setPageSelection(null);
               }
               toast('网页中的选中文字已取消。');
-              restoreDraft();
+              restoreDraft({ restoreSelection: false });
               return;
             }
           }
@@ -729,6 +789,7 @@ export function createConversationService(deps) {
         return;
       }
       const firstMessage = conversation.messages.length === 0;
+      const alreadyDisplayed = Boolean(earlyUserMessage);
       if (requestPage) conversation.pageContext = requestPage;
       if (!preserveDraft) state.pendingPage = null;
       renderContextChip();
@@ -737,7 +798,8 @@ export function createConversationService(deps) {
       assertSubmission();
       if (storage.granted && !conversation.storage) conversation.storage = 'temporary';
       if (conversation.storage !== 'local' && storage.granted) {
-        const promoted = await waitForPreparation(promoteTemporaryConversation(conversation), '保存会话超时，尚未请求模型，请重试。');
+        const promoted = await waitForPreparation(promoteTemporaryConversation(conversation, { signal: submissionController.signal }),
+          '保存会话超时，尚未请求模型，请重试。');
         assertSubmission();
         Object.assign(conversation, promoted);
         earlyUserMessage = conversation.messages.find(message => message.id === earlyUserMessage?.id) || null;
@@ -791,18 +853,19 @@ export function createConversationService(deps) {
         submissionOwner.bind({ conversation, user: earlyUserMessage, assistant: earlyAssistantMessage });
       }
       if (firstMessage) conversation.title = conversationTitle(displayContent || command?.label || content || selectionForMessage?.text || '', attachments);
-      if (selectionForMessage && selectionForMessage.source !== 'conversation' && !options.fromQueue) {
-        setPageSelection(selectionForMessage);
-      }
       if (!options.fromQueue && !preserveDraft) state.attachments = [];
       renderAttachments();
       if (earlyUserMessage && earlyAssistantMessage) finalizePendingTurn(conversation, earlyUserMessage.id, earlyAssistantMessage.id);
-      renderConversation({ scroll: true });
+      renderConversation({ scroll: !alreadyDisplayed });
       setAssistantPhase(conversation.messages.at(-1), 'saving');
       await waitForPreparation((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), '保存消息超时，尚未请求模型，请重试。');
       assertSubmission();
+      if (selectionForMessage) {
+        emit('selection-submitted', { selection: structuredClone(selectionForMessage) });
+      }
       if (commandResult?.reply) { submissionOwner.complete(commandResult.reply); renderConversation(); }
       else await generateReply(earlyAssistantMessage, submissionOwner);
+      return true;
     } catch (error) {
       const cancelled = error.name === 'AbortError' || submissionController.signal.aborted;
       submissionOwner.fail(cancelled ? new DOMException('请求已取消。', 'AbortError') : error);
@@ -814,6 +877,7 @@ export function createConversationService(deps) {
         restoreDraft();
       }
       if (!cancelled) toast('发送失败：' + (error.message || '未知错误'), 'error');
+      return Boolean(pending || (agentTask && earlyUserMessage && state.conversation?.messages.includes(earlyUserMessage)));
     } finally {
       releaseRunAutoVisual(earlyUserMessage, submissionOwner.ref, attachedAutoVisualIds);
       pagePreparations.delete(submissionOwner);
@@ -1042,6 +1106,9 @@ export function createConversationService(deps) {
       await waitWithTimeout((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), { signal: submissionController.signal, message: '保存消息超时，尚未请求模型，请重试。' });
       assertCurrent();
       if (!conversation.messages.includes(next)) return;
+      if (retained?.user?.selection) {
+        emit('selection-submitted', { selection: structuredClone(retained.user.selection) });
+      }
       if (commandResult?.reply) { submissionOwner.complete(commandResult.reply); renderConversation(); }
       else await waitForCurrent(generateReply(next, submissionOwner));
     } catch (error) {

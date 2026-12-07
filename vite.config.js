@@ -6,6 +6,41 @@ import { build as esbuild } from 'esbuild';
 
 const mermaidRuntimeFile = 'assets/mermaid-runtime.js';
 const mermaidRequire = createRequire(import.meta.resolve('beautiful-mermaid'));
+const chartRuntimeFile = 'assets/echarts-runtime.js';
+const chartRuntimeSource = resolve(import.meta.dirname, 'src/sidepanel/features/charts/echarts-runtime.js');
+
+function bundleChartRuntime() {
+  return {
+    name: 'bundle-chart-runtime',
+    apply: 'build',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (!importer || !source.startsWith('.') || resolve(dirname(importer), source) !== chartRuntimeSource) {
+        return null;
+      }
+      return { id: `/${chartRuntimeFile}`, external: 'absolute' };
+    },
+    async buildStart() {
+      this.addWatchFile(resolve(import.meta.dirname, 'package-lock.json'));
+      // A version-independent URL and self-contained ESM let an open side panel load its first chart after an in-place rebuild.
+      const { outputFiles, metafile } = await esbuild({
+        entryPoints: [chartRuntimeSource],
+        bundle: true,
+        format: 'esm',
+        platform: 'browser',
+        target: ['chrome120'],
+        minify: true,
+        legalComments: 'eof',
+        metafile: true,
+        write: false,
+      });
+      for (const file of Object.keys(metafile.inputs)) {
+        if (!file.startsWith('node_modules/')) this.addWatchFile(resolve(file));
+      }
+      this.emitFile({ type: 'asset', fileName: chartRuntimeFile, source: outputFiles[0].contents });
+    },
+  };
+}
 
 function bundleMermaidRuntime() {
   return {
@@ -34,8 +69,12 @@ function bundleMermaidRuntime() {
 }
 
 function copyExtensionAssets() {
+  let outputDir;
   return {
     name: 'copy-extension-assets',
+    configResolved(config) {
+      outputDir = resolve(config.root, config.build.outDir);
+    },
     async closeBundle() {
       const files = [
         ['manifest.json', 'manifest.json'],
@@ -48,6 +87,7 @@ function copyExtensionAssets() {
         ['_locales/zh_CN/messages.json', '_locales/zh_CN/messages.json'],
         ['node_modules/mp4box/LICENSE', 'third-party/mp4box.LICENSE'],
         ['node_modules/fflate/LICENSE', 'third-party/fflate.LICENSE'],
+        ['node_modules/katex/LICENSE', 'third-party/katex.LICENSE'],
         ['node_modules/echarts/LICENSE', 'third-party/echarts.LICENSE'],
         ['node_modules/echarts/NOTICE', 'third-party/echarts.NOTICE'],
         ['node_modules/beautiful-mermaid/LICENSE', 'third-party/beautiful-mermaid.LICENSE'],
@@ -58,25 +98,25 @@ function copyExtensionAssets() {
         files.push([`icons/icon-${size}.png`, `icons/icon-${size}.png`]);
       }
       for (const [source, destination] of files) {
-        mkdirSync(resolve(import.meta.dirname, 'dist', destination, '..'), { recursive: true });
-        copyFileSync(resolve(import.meta.dirname, source), resolve(import.meta.dirname, 'dist', destination));
+        mkdirSync(resolve(outputDir, destination, '..'), { recursive: true });
+        copyFileSync(resolve(import.meta.dirname, source), resolve(outputDir, destination));
       }
       for (const directory of ['cmaps', 'standard_fonts']) {
         cpSync(
           resolve(import.meta.dirname, 'node_modules/pdfjs-dist', directory),
-          resolve(import.meta.dirname, 'dist/pdfjs', directory),
+          resolve(outputDir, 'pdfjs', directory),
           { recursive: true },
         );
       }
-      mkdirSync(resolve(import.meta.dirname, 'dist/pdfjs'), { recursive: true });
+      mkdirSync(resolve(outputDir, 'pdfjs'), { recursive: true });
       copyFileSync(
         resolve(import.meta.dirname, 'node_modules/pdfjs-dist/LICENSE'),
-        resolve(import.meta.dirname, 'dist/pdfjs/LICENSE'),
+        resolve(outputDir, 'pdfjs/LICENSE'),
       );
-      mkdirSync(resolve(import.meta.dirname, 'dist/assets'), { recursive: true });
+      mkdirSync(resolve(outputDir, 'assets'), { recursive: true });
       await esbuild({
         entryPoints: [resolve(import.meta.dirname, 'src/sidepanel/features/export/export-charts-bundle-entry.js')],
-        outfile: resolve(import.meta.dirname, 'dist/assets/export-charts-runtime.js'),
+        outfile: resolve(outputDir, 'assets/export-charts-runtime.js'),
         bundle: true,
         format: 'iife',
         platform: 'browser',
@@ -89,7 +129,7 @@ function copyExtensionAssets() {
 }
 
 export default defineConfig({
-  plugins: [copyExtensionAssets()],
+  plugins: [bundleChartRuntime(), copyExtensionAssets()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

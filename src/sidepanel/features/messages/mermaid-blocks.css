@@ -78,6 +78,12 @@
   display: none;
 }
 
+.mermaid-vis-stage,
+.mermaid-preview-viewport {
+  --mermaid-bg: var(--surface);
+  --mermaid-muted: var(--muted);
+}
+
 .mermaid-vis-svg {
   display: block;
   margin: 0 auto;

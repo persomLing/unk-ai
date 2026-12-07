@@ -52,6 +52,7 @@ const activeReadBoundaries = new Set();
 const taskEpochs = new Map();
 const taskScopes = new Map();
 const pendingTaskScopes = new Set();
+const pendingPageCleanups = new Map();
 
 /** Bound only observation/UI work; uncertain DOM actions keep their runtime queue lock. */
 function createReadBoundary(message, timeoutMs, code, timeoutMessage) {
@@ -104,26 +105,31 @@ function createReadBoundary(message, timeoutMs, code, timeoutMessage) {
 }
 
 export async function pauseAgentTask(message, { cancelled = false, expectedEpoch } = {}) {
-  const pageEpoch = expectedEpoch ?? taskEpochs.get(message.taskId);
-  const reads = [...activeReadBoundaries].filter(boundary => boundary.taskId === message.taskId
-    && boundary.tabId === message.tabId && (pageEpoch === undefined || boundary.epoch === pageEpoch));
-  const snapshot = snapshots.get(message.tabId);
+  const reads = [...activeReadBoundaries].filter(boundary =>
+    boundary.taskId === message.taskId && boundary.tabId === message.tabId);
   let cleanup = Promise.resolve();
-  const interruption = runtime.interrupt(message, cancelled, { expectedEpoch, onInterrupt() {
-    for (const boundary of reads) boundary.cancel(cancelled);
+  const interruption = runtime.interrupt(message, cancelled, { expectedEpoch, onInterrupt({ pageEpoch }) {
+    for (const boundary of reads) if (boundary.epoch === undefined || boundary.epoch === pageEpoch) boundary.cancel(cancelled);
+    const snapshot = snapshots.get(message.tabId);
     if (snapshot?.taskId === message.taskId && snapshots.get(message.tabId) === snapshot
       && (pageEpoch === undefined || snapshot.epoch === pageEpoch)) clearSnapshot(message.tabId);
     // Dispatch page invalidation after the runtime's epoch comparison, but
     // before its storage wait. Neither late cleanup nor a hung write may
     // remove a newer guard or postpone revoking the original document.
-    if (Number.isFinite(pageEpoch)) cleanup = awaitWithTimeout(Promise.resolve().then(() => chrome.scripting.executeScript({
+    if (!Number.isSafeInteger(pageEpoch) || pageEpoch <= 0) return;
+    cleanup = awaitWithTimeout(Promise.resolve().then(() => chrome.scripting.executeScript({
       target: { tabId: message.tabId, allFrames: true }, injectImmediately: true,
       func: (taskId, expectedEpoch) => {
         globalThis.__unkAiAgentScanner?.cancelTask?.(taskId, expectedEpoch);
         globalThis.__unkAiAgentScanner?.removeOverlay?.(taskId, expectedEpoch);
       },
       args: [message.taskId, pageEpoch],
-    })), { timeoutMs: INTERRUPT_TIMEOUT }).catch(() => {});
+    })), { timeoutMs: INTERRUPT_TIMEOUT }).then(() => true, () => false);
+    const pending = { tabId: message.tabId, pageEpoch, cleanup };
+    pendingPageCleanups.set(message.taskId, pending);
+    void cleanup.then(() => {
+      if (pendingPageCleanups.get(message.taskId) === pending) pendingPageCleanups.delete(message.taskId);
+    });
   } });
   try {
     await awaitWithTimeout(interruption, { timeoutMs: INTERRUPT_TIMEOUT, message: '任务已在本地停止，但后台暂停记录尚未确认。' });
@@ -1460,7 +1466,8 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
     }, failed ? agentDiagnosticError({ ...result, name: result?.diagnostics?.errorName }, failureStage) : null);
     return result;
   };
-  const overlayEpoch = type === 'AGENT_OVERLAY' ? taskEpochs.get(message.taskId) : undefined;
+  const overlayEpoch = type === 'AGENT_OVERLAY' && taskScopes.get(message.taskId)?.tabId === message.tabId
+    ? taskEpochs.get(message.taskId) : undefined;
   const boundary = type === 'AGENT_OBSERVE'
     ? createReadBoundary(message, OBSERVE_TIMEOUT, 'ERR_PAGE_OBSERVE_TIMEOUT', '读取页面超时，未生成新的观察快照。请稍后重试。')
     : type === 'AGENT_CAPTURE'
@@ -1520,10 +1527,18 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
     } else if (['AGENT_PAUSE', 'AGENT_CANCEL', 'AGENT_RELEASE'].includes(type)) {
       result = await pauseAgentTask(message, { cancelled: type !== 'AGENT_PAUSE' });
     } else if (type === 'AGENT_OVERLAY') {
-      const display = (lease) => toggleAgentOverlay(message.tabId, {
-        visible: message.visible === true, taskId: message.taskId, goal: message.goal, label: message.label, epoch: overlayEpoch,
-      }, boundary, lease);
-      result = await boundary.wait(() => message.visible ? runtime.run(message, display) : display());
+      if (message.visible === true) {
+        result = await boundary.wait(() => runtime.run(message, lease => toggleAgentOverlay(message.tabId, {
+          visible: true, taskId: message.taskId, goal: message.goal, label: message.label,
+        }, boundary, lease)));
+      } else {
+        const epoch = overlayEpoch ?? await boundary.wait(() => runtime.restoredPageEpoch(message));
+        const pending = pendingPageCleanups.get(message.taskId);
+        const alreadyRemoved = pending && pending.tabId === message.tabId && pending.pageEpoch === epoch
+          && await boundary.wait(() => pending.cleanup);
+        result = alreadyRemoved ? { ok: true }
+          : await toggleAgentOverlay(message.tabId, { visible: false, taskId: message.taskId, epoch }, boundary);
+      }
     } else if (runner) {
       const execute = () => runtime.run(message, async lease => {
         try { return actionResult(await runner(lease)); }

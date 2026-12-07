@@ -1,3 +1,4 @@
+import { handleQuizOptionClick } from './reading-quiz-interaction.js';
 import { icon } from '../../icons.js';
 
 const MAX_STEPS = 5;
@@ -369,7 +370,8 @@ function buildQuizElement(doc, spec, { exportMode = false } = {}) {
 
   const head = el(doc, 'div', 'reading-card-header');
   const headLeft = el(doc, 'div', 'reading-card-label');
-  headLeft.innerHTML = `${icon('sparkles')}<span>${spec.title}</span>`;
+  headLeft.innerHTML = icon('sparkles');
+  headLeft.append(el(doc, 'span', '', spec.title));
   head.append(headLeft);
   card.append(head);
 
@@ -415,7 +417,8 @@ function buildExampleElement(doc, spec, { exportMode = false } = {}) {
 
   const summary = el(doc, 'summary', 'reading-example-summary');
   const head = el(doc, 'span', 'reading-example-head');
-  head.innerHTML = `${icon('compass')}<strong>${spec.title}</strong>`;
+  head.innerHTML = icon('compass');
+  head.append(el(doc, 'strong', '', spec.title));
   const sub = el(doc, 'span', 'reading-example-sub', spec.summary);
   const chevron = el(doc, 'span', 'reading-example-chevron');
   chevron.setAttribute('aria-hidden', 'true');
@@ -541,34 +544,5 @@ export function bindReadingInteractions(container) {
   if (!container?.addEventListener || boundReadingContainers.has(container)) return;
   boundReadingContainers.add(container);
 
-  container.addEventListener('click', (event) => {
-    const button = event.target?.closest?.('[data-quiz-option]');
-    if (!button || button.closest('[inert]')) return;
-    const card = button.closest('.reading-quiz-card');
-    if (!card) return;
-
-    const options = [...card.querySelectorAll('[data-quiz-option]')];
-    for (const opt of options) {
-      opt.classList.remove('is-selected', 'is-correct', 'is-wrong');
-      opt.setAttribute('aria-pressed', 'false');
-    }
-    button.classList.add('is-selected');
-    button.setAttribute('aria-pressed', 'true');
-    const isCorrect = button.dataset.quizCorrect === 'true';
-    button.classList.add(isCorrect ? 'is-correct' : 'is-wrong');
-
-    const feedback = card.querySelector('.reading-quiz-feedback');
-    if (feedback) {
-      feedback.hidden = false;
-      feedback.classList.toggle('is-correct', isCorrect);
-      feedback.classList.toggle('is-wrong', !isCorrect);
-      feedback.textContent = isCorrect ? '回答正确，直觉很准！' : '差一点，可重新选择或展开下方解析查看：';
-    }
-
-    const reveal = card.querySelector('.reading-reveal');
-    if (reveal && isCorrect) {
-      reveal.open = true;
-      reveal.setAttribute('open', '');
-    }
-  });
+  container.addEventListener('click', handleQuizOptionClick);
 }

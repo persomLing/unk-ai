@@ -274,6 +274,7 @@ export function createConversationAutoTitle({
   getConversation,
   loadConversation = null,
   writeConversation = null,
+  commitMetadata = null,
   enqueueSave = null,
   isManuallyRenamed = () => false,
   onTitleUpdated = () => {},
@@ -312,25 +313,26 @@ export function createConversationAutoTitle({
     const apply = async () => {
       if (disposed || inFlight.get(conversationId)?.token !== token) return;
       if (isManuallyRenamed(conversationId)) return;
-      const active = getConversation?.();
-      const target = active?.id === conversationId
-        ? active
-        : await resolveConversation(conversationId);
-      if (!target || disposed || inFlight.get(conversationId)?.token !== token) return;
-      if (isManuallyRenamed(conversationId) || target.titleSource === 'manual') return;
-      const currentTurns = Number.isInteger(target.autoTitle?.turns) ? target.autoTitle.turns : 0;
-      if (currentTurns >= completedTurns) return;
-
       const meta = { version: 1, turns: completedTurns, updatedAt: now() };
-      target.title = title;
-      target.autoTitle = meta;
+      if (commitMetadata) {
+        if (!await commitMetadata({ conversationId, title, autoTitle: meta })) return;
+      } else {
+        const active = getConversation?.();
+        const target = active?.id === conversationId ? active : await resolveConversation(conversationId);
+        if (!target || disposed || inFlight.get(conversationId)?.token !== token) return;
+        if (isManuallyRenamed(conversationId) || target.titleSource === 'manual') return;
+        const currentTurns = Number.isInteger(target.autoTitle?.turns) ? target.autoTitle.turns : 0;
+        if (currentTurns >= completedTurns) return;
+        target.title = title;
+        target.autoTitle = meta;
 
-      if (typeof writeConversation === 'function') {
-        const snapshot = stripAutoVisualFromConversation({
-          ...target,
-          messages: (target.messages || []).filter(item => !item?.optimistic),
-        });
-        await writeConversation(snapshot);
+        if (typeof writeConversation === 'function') {
+          const snapshot = stripAutoVisualFromConversation({
+            ...target,
+            messages: (target.messages || []).filter(item => !item?.optimistic),
+          });
+          await writeConversation(snapshot);
+        }
       }
 
       if (disposed || inFlight.get(conversationId)?.token !== token) return;

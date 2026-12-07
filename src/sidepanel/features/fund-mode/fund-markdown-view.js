@@ -2370,6 +2370,7 @@ export function enhanceFundMarkdown(root, {
 /* ==================== Lightweight Delegated Chart Interactivity ==================== */
 
 const boundContainers = new WeakSet();
+const boundInteractionDocuments = new WeakSet();
 const ELLIPSIS_TARGET_SELECTOR = '.fund-kpi-cell, .fund-hbar-label, .fund-hbar-note, .fund-donut-name, .fund-vis-legend-name, .fund-vis-title, .fund-vis-subtitle';
 let sharedEllipsisTip = null;
 let sharedEllipsisTarget = null;
@@ -2744,7 +2745,11 @@ export function bindFundMarkdownInteractions(container) {
 
   container.addEventListener('scroll', hideEllipsisTip, { capture: true, passive: true });
   container.addEventListener('pointerdown', hideEllipsisTip, { capture: true });
-  container.ownerDocument?.addEventListener?.('keydown', (event) => {
-    if (event.key === 'Escape') hideEllipsisTip();
-  });
+  const doc = container.ownerDocument;
+  if (doc?.addEventListener && !boundInteractionDocuments.has(doc)) {
+    boundInteractionDocuments.add(doc);
+    doc.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') hideEllipsisTip();
+    });
+  }
 }

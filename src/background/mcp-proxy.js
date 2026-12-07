@@ -1,8 +1,10 @@
 import { getAccountSession, isBuiltInAccountMcpProxyUrl } from '../utils/account-auth.js';
+import { awaitWithAbort } from '../utils/abortable.js';
 
 const MAX_PROXY_TIMEOUT_MS = 90000;
 const DEFAULT_PROXY_TIMEOUT_MS = 20000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap per MCP HTTP response.
+const MCP_CALLER_PATHS = new Set(['/src/sidepanel/index.html', '/src/options/index.html']);
 
 const activeRequests = new Map();
 
@@ -13,6 +15,8 @@ function validateProxyUrl(rawUrl, { allowedAccountServerUrl = '' } = {}) {
   } catch {
     throw new Error('无效的 MCP 服务地址。');
   }
+  if (parsed.username || parsed.password) throw new Error('MCP 服务地址不能包含用户名或密码。');
+  parsed.hash = '';
   const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   const isBuiltIn = isBuiltInAccountMcpProxyUrl(parsed)
@@ -56,9 +60,9 @@ function extractQuotaHeaders(headers) {
   return { limit, remaining, used: computedUsed };
 }
 
-async function readBoundedText(response, maxBytes = MAX_RESPONSE_BYTES) {
+async function readBoundedText(response, signal, maxBytes = MAX_RESPONSE_BYTES) {
   if (!response.body?.getReader) {
-    const text = await response.text();
+    const text = await awaitWithAbort(response.text(), signal);
     return text.length > maxBytes ? text.slice(0, maxBytes) : text;
   }
   const reader = response.body.getReader();
@@ -67,13 +71,12 @@ async function readBoundedText(response, maxBytes = MAX_RESPONSE_BYTES) {
   let result = '';
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await awaitWithAbort(reader.read(), signal);
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         const allowed = Math.max(0, value.byteLength - (totalBytes - maxBytes));
         if (allowed > 0) result += decoder.decode(value.subarray(0, allowed), { stream: true });
-        await reader.cancel().catch(() => {});
         break;
       }
       result += decoder.decode(value, { stream: true });
@@ -81,6 +84,7 @@ async function readBoundedText(response, maxBytes = MAX_RESPONSE_BYTES) {
     result += decoder.decode();
     return result;
   } finally {
+    try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
     try { reader.releaseLock(); } catch {}
   }
 }
@@ -100,22 +104,8 @@ export async function executeMcpProxyRequest(message, {
   fetchImpl = globalThis.fetch,
   storage = globalThis.chrome?.storage?.local,
 } = {}) {
-  const requestId = String(message?.requestId || '').trim() || `mcp-${Date.now()}`;
-  let url;
-  try {
-    url = validateProxyUrl(message?.url);
-  } catch (validationError) {
-    if (storage?.get) {
-      const session = await getAccountSession(storage).catch(() => null);
-      if (session?.mode === 'account' && session.status === 'active' && session.token && session.serverUrl) {
-        url = validateProxyUrl(message?.url, { allowedAccountServerUrl: session.serverUrl });
-      } else {
-        throw validationError;
-      }
-    } else {
-      throw validationError;
-    }
-  }
+  const requestId = String(message?.requestId || '').trim() || crypto.randomUUID();
+  if (activeRequests.has(requestId)) throw new Error('MCP 请求编号正在使用。');
   const method = String(message?.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST';
   const headers = sanitizeHeaders(message?.headers);
   const body = typeof message?.body === 'string' ? message.body : '';
@@ -133,15 +123,33 @@ export async function executeMcpProxyRequest(message, {
     controller.abort(new DOMException('MCP 请求超时。', 'TimeoutError'));
   }, timeoutMs);
 
+  let url;
   try {
-    const response = await fetchImpl(url, {
+    try {
+      url = validateProxyUrl(message?.url);
+    } catch (validationError) {
+      const session = storage?.get
+        ? await awaitWithAbort(getAccountSession(storage).catch(() => null), controller.signal) : null;
+      if (session?.mode !== 'account' || session.status !== 'active' || !session.token || !session.serverUrl) {
+        throw validationError;
+      }
+      url = validateProxyUrl(message?.url, { allowedAccountServerUrl: session.serverUrl });
+    }
+    controller.signal.throwIfAborted();
+    const response = await awaitWithAbort(fetchImpl(url, {
       method,
       headers,
       body: method === 'GET' ? undefined : body,
       credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
       signal: controller.signal,
-    });
-    const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    }), controller.signal);
+    if (response.redirected || response.type === 'opaqueredirect'
+      || (response.url && response.url !== url) || (response.status >= 300 && response.status < 400)) {
+      return { ok: false, code: 'MCP_NETWORK_ERROR', error: 'MCP 服务返回了重定向，请填写最终服务地址。' };
+    }
+    const text = await readBoundedText(response, controller.signal);
     const quota = extractQuotaHeaders(response.headers);
     return {
       ok: response.ok,
@@ -159,6 +167,7 @@ export async function executeMcpProxyRequest(message, {
     if (entry.abortedByCaller || error?.name === 'AbortError') {
       return { ok: false, code: 'MCP_ABORTED', error: '已取消 MCP 请求。' };
     }
+    if (!url) throw error;
     return { ok: false, code: 'MCP_NETWORK_ERROR', error: '无法连接 MCP 服务，请检查网络或服务地址。' };
   } finally {
     clearTimeout(timer);
@@ -168,9 +177,21 @@ export async function executeMcpProxyRequest(message, {
   }
 }
 
+function isMcpCaller(sender, runtimeId) {
+  if (!runtimeId || sender?.id !== runtimeId || typeof sender.url !== 'string') return false;
+  if (sender.origin !== undefined && sender.origin !== `chrome-extension://${runtimeId}`) return false;
+  try {
+    const url = new URL(sender.url);
+    return url.protocol === 'chrome-extension:' && url.host === runtimeId
+      && !url.username && !url.password && MCP_CALLER_PATHS.has(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function handleMcpProxyMessage(message, sender, sendResponse, { runtimeId = globalThis.chrome?.runtime?.id, fetchImpl = globalThis.fetch } = {}) {
   if (message?.type !== 'MCP_HTTP_REQUEST' && message?.type !== 'MCP_HTTP_ABORT') return false;
-  if (runtimeId && sender?.id !== runtimeId) {
+  if (!isMcpCaller(sender, runtimeId)) {
     sendResponse({ ok: false, code: 'MCP_FORBIDDEN', error: '仅允许扩展内部调用 MCP 代理。' });
     return false;
   }

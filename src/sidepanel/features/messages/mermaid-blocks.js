@@ -9,11 +9,11 @@ const MAX_MERMAID_CHARS = 24_000;
 const MERMAID_FONT = '"Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
 
 const LIVE_THEME = Object.freeze({
-  bg: 'var(--surface)',
+  bg: 'var(--mermaid-bg, var(--surface))',
   fg: 'var(--ink)',
   line: 'var(--ink-secondary)',
   accent: 'var(--teal)',
-  muted: 'var(--muted)',
+  muted: 'var(--mermaid-muted)',
   surface: 'var(--surface-alt)',
   border: 'var(--line-strong)',
   transparent: true,
@@ -71,6 +71,7 @@ export function inferMermaidKind(source) {
     if (/^classDiagram\b/i.test(line)) return '类图';
     if (/^erDiagram\b/i.test(line)) return 'ER 图';
     if (/^xychart(?:-beta)?\b/i.test(line)) return 'XY 图';
+    if (/^timeline\b/i.test(line)) return '时间线';
     return 'Mermaid 图表';
   }
   return 'Mermaid 图表';
@@ -105,9 +106,20 @@ function fallbackSanitizeSvg(raw) {
 }
 
 function sanitizeMermaidSvg(rawSvg, { diagramId }) {
-  // Strip remote font @import so Chrome MV3 and export CSP (default-src 'none') never trigger network/CSP blocks.
-  const withoutImport = String(rawSvg || '').replace(/@import\s+url\([^)]*\)\s*;?/gi, '');
-  const scoped = scopeSvgIds(withoutImport, `mmd-${diagramId}`);
+  const scope = `mmd-${diagramId}`;
+  const root = `svg[data-mermaid-scope="${scope}"]`;
+  const scoped = scopeSvgIds(String(rawSvg || ''), scope)
+    .replace(/<svg\b/i, `<svg data-mermaid-scope="${scope}"`)
+    .replace(/<style>([\s\S]*?)<\/style>/gi, (_tag, css) => {
+      // The renderer emits flat rules; an inline SVG style element otherwise applies to the entire document.
+      const rules = css.replace(/@import\s+url\([^)]*\)\s*;?|\/\*[\s\S]*?\*\//gi, '');
+      const local = [...rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectors, value]) => {
+        const list = selectors.trim().split(/\s*,\s*/).map(selector =>
+          selector === 'svg' ? root : `${root} ${selector}`);
+        return `${list.join(', ')} {${value}}`;
+      });
+      return `<style>\n${local.join('\n')}\n</style>`;
+    });
   const clean = DOMPurify?.isSupported
     ? DOMPurify.sanitize(scoped, MERMAID_SANITIZE_CONFIG)
     : fallbackSanitizeSvg(scoped);
@@ -179,6 +191,202 @@ function parseSvgToNode(doc, svgMarkup) {
   return buildSvgElementFallback(doc, svgMarkup);
 }
 
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function cleanTimelineText(value) {
+  return String(value ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .split('\n')
+    .map(part => part.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function wrapTimelineText(text, maxUnits = 52) {
+  const lines = [];
+  for (const paragraph of String(text ?? '').split('\n')) {
+    const trimmed = paragraph.trim();
+    if (!trimmed) continue;
+    let current = '';
+    let units = 0;
+    for (const ch of trimmed) {
+      const chUnits = ch.charCodeAt(0) > 0x7f ? 2 : 1;
+      if (units + chUnits > maxUnits && current) {
+        lines.push(current.trimEnd());
+        current = ch === ' ' ? '' : ch;
+        units = ch === ' ' ? 0 : chUnits;
+      } else {
+        current += ch;
+        units += chUnits;
+      }
+    }
+    if (current.trim()) lines.push(current.trimEnd());
+  }
+  return lines.length ? lines : [''];
+}
+
+function splitTimelineParts(line) {
+  const spaced = line.split(/\s+[:：]\s*/);
+  if (spaced.length >= 2) {
+    return { period: spaced[0], events: spaced.slice(1) };
+  }
+  const idx = line.search(/[:：]/);
+  if (idx > 0) {
+    return { period: line.slice(0, idx), events: [line.slice(idx + 1)] };
+  }
+  return null;
+}
+
+export function parseMermaidTimeline(source) {
+  const rawLines = String(source || '').split(/\r?\n/);
+  const activeLines = [];
+  let inDirective = false;
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (inDirective) {
+      if (line.includes('}%%')) inDirective = false;
+      continue;
+    }
+    if (line.startsWith('%%{')) {
+      if (!line.includes('}%%')) inDirective = true;
+      continue;
+    }
+    if (line.startsWith('%%')) continue;
+    activeLines.push(line);
+  }
+  if (!activeLines.length || !/^timeline\b/i.test(activeLines[0])) return null;
+
+  let title = '';
+  let currentSection = '';
+  const entries = [];
+  for (const line of activeLines.slice(1)) {
+    const titleMatch = line.match(/^title\b\s*(.*)$/i);
+    if (titleMatch) {
+      title = cleanTimelineText(titleMatch[1]);
+      continue;
+    }
+    const sectionMatch = line.match(/^section\b\s*(.*)$/i);
+    if (sectionMatch) {
+      currentSection = cleanTimelineText(sectionMatch[1]);
+      continue;
+    }
+    const contMatch = line.match(/^[:：]\s*(.+)$/);
+    if (contMatch && entries.length) {
+      const more = contMatch[1].split(/\s+[:：]\s*/).map(cleanTimelineText).filter(Boolean);
+      entries[entries.length - 1].events.push(...more);
+      continue;
+    }
+    const parsed = splitTimelineParts(line);
+    if (!parsed) continue;
+    const period = cleanTimelineText(parsed.period);
+    const events = parsed.events.map(cleanTimelineText).filter(Boolean);
+    if (!period || !events.length) continue;
+    entries.push({ section: currentSection, period, events });
+  }
+  return entries.length ? { title, entries } : null;
+}
+
+function renderMermaidTimelineSvg(source, theme) {
+  const parsed = parseMermaidTimeline(source);
+  if (!parsed) return null;
+
+  const width = 520;
+  const padTop = 18;
+  const padBottom = 18;
+  const spineX = 24;
+  const cardX = 44;
+  const cardWidth = 456;
+  const cardPadX = 14;
+  const cardPadY = 10;
+  const periodLineH = 17;
+  const eventLineH = 19;
+  const nodeFill = theme.transparent ? 'var(--surface)' : theme.bg;
+  const bodyParts = [];
+  const nodeCenters = [];
+  let y = padTop;
+
+  if (parsed.title) {
+    const titleLines = wrapTimelineText(parsed.title, 48);
+    for (const tLine of titleLines) {
+      bodyParts.push(
+        `<text x="20" y="${y + 14}" font-family="${escapeXml(theme.font)}" font-size="14" font-weight="700" fill="${escapeXml(theme.fg)}">${escapeXml(tLine)}</text>`,
+      );
+      y += 20;
+    }
+    y += 8;
+  }
+
+  let lastSection = '';
+  for (const entry of parsed.entries) {
+    if (entry.section && entry.section !== lastSection) {
+      lastSection = entry.section;
+      bodyParts.push(
+        `<text x="${cardX}" y="${y + 13}" font-family="${escapeXml(theme.font)}" font-size="11.5" font-weight="650" fill="${escapeXml(theme.accent)}">${escapeXml(entry.section)}</text>`,
+      );
+      y += 24;
+    }
+
+    const periodLines = wrapTimelineText(entry.period, 52);
+    const eventLines = [];
+    if (entry.events.length > 1) {
+      for (const ev of entry.events) {
+        const wrapped = wrapTimelineText(ev, 50);
+        wrapped.forEach((lineText, idx) => {
+          eventLines.push(idx === 0 ? `• ${lineText}` : `  ${lineText}`);
+        });
+      }
+    } else {
+      eventLines.push(...wrapTimelineText(entry.events[0], 52));
+    }
+
+    const cardHeight = cardPadY * 2 + periodLines.length * periodLineH + 4 + eventLines.length * eventLineH;
+    const nodeY = y + Math.min(20, cardHeight / 2);
+    nodeCenters.push(nodeY);
+
+    bodyParts.push(
+      `<rect x="${cardX}" y="${y}" width="${cardWidth}" height="${cardHeight}" rx="8" fill="${escapeXml(theme.surface)}" stroke="${escapeXml(theme.border)}" stroke-width="1" />`,
+    );
+
+    let textY = y + cardPadY + 12;
+    for (const pLine of periodLines) {
+      bodyParts.push(
+        `<text x="${cardX + cardPadX}" y="${textY}" font-family="${escapeXml(theme.font)}" font-size="12" font-weight="700" fill="${escapeXml(theme.accent)}">${escapeXml(pLine)}</text>`,
+      );
+      textY += periodLineH;
+    }
+    textY += 4;
+    for (const eLine of eventLines) {
+      bodyParts.push(
+        `<text x="${cardX + cardPadX}" y="${textY}" font-family="${escapeXml(theme.font)}" font-size="12.5" fill="${escapeXml(theme.fg)}">${escapeXml(eLine)}</text>`,
+      );
+      textY += eventLineH;
+    }
+
+    y += cardHeight + 12;
+  }
+
+  const height = Math.max(80, y - 12 + padBottom);
+  const bgRect = theme.transparent
+    ? ''
+    : `<rect x="0" y="0" width="${width}" height="${height}" fill="${escapeXml(theme.bg)}" />`;
+  const spine = nodeCenters.length > 1
+    ? `<line x1="${spineX}" y1="${nodeCenters[0]}" x2="${spineX}" y2="${nodeCenters[nodeCenters.length - 1]}" stroke="${escapeXml(theme.border)}" stroke-width="2" stroke-linecap="round" />`
+    : '';
+  const dots = nodeCenters.map(cy =>
+    `<circle cx="${spineX}" cy="${cy}" r="5.5" fill="${escapeXml(theme.accent)}" stroke="${escapeXml(nodeFill)}" stroke-width="2.5" />`,
+  ).join('');
+
+  return `<svg xmlns="${SVG_NS}" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">${bgRect}${spine}${bodyParts.join('')}${dots}</svg>`;
+}
+
 /**
  * Synchronously render a Mermaid source string into a sanitized SVG string.
  * Returns null if source is empty, oversized, or unsupported/invalid.
@@ -187,12 +395,16 @@ export function renderMermaidDiagram(source, { exportMode = false } = {}) {
   const text = String(source || '').trim();
   if (!text || text.length > MAX_MERMAID_CHARS) return null;
   const kind = inferMermaidKind(text);
-  const options = exportMode ? EXPORT_THEME : LIVE_THEME;
+  const options = exportMode && exportMode !== 'html' ? EXPORT_THEME : LIVE_THEME;
   let rawSvg;
-  try {
-    rawSvg = renderMermaidSVG(text, options);
-  } catch {
-    return null;
+  if (kind === '时间线') {
+    rawSvg = renderMermaidTimelineSvg(text, options);
+  } else {
+    try {
+      rawSvg = renderMermaidSVG(text, { ...options, font: 'Segoe UI' });
+    } catch {
+      return null;
+    }
   }
   if (!rawSvg || typeof rawSvg !== 'string') return null;
   const diagramId = ++diagramSeq;
@@ -239,18 +451,27 @@ export function decorateMermaidBlocks(fragment, { streaming = false, exportMode 
   const doc = fragment.ownerDocument || globalThis.document;
   for (const code of [...fragment.querySelectorAll('pre > code')]) {
     const cls = code.className || '';
-    if (!/\blanguage-mermaid\b/i.test(cls)) continue;
+    const isMermaid = /\blanguage-mermaid\b/i.test(cls);
+    const isTimeline = /\blanguage-timeline\b/i.test(cls);
+    if (!isMermaid && !isTimeline) continue;
     const pre = code.parentElement;
     if (!pre || pre.closest?.('.mermaid-vis-source')) continue;
     const raw = code.textContent || '';
     if (!raw.trim()) continue;
 
+    let renderSource = raw;
+    if (isTimeline && !/^\s*(?:%%[^\n]*\n\s*)*timeline\b/i.test(raw)) {
+      const candidate = `timeline\n${raw}`;
+      if (!parseMermaidTimeline(candidate)) continue;
+      renderSource = candidate;
+    }
+
     if (streaming) {
-      pre.replaceWith(buildStreamingMermaidSkeleton(doc, inferMermaidKind(raw)));
+      pre.replaceWith(buildStreamingMermaidSkeleton(doc, inferMermaidKind(renderSource)));
       continue;
     }
 
-    const rendered = renderMermaidDiagram(raw, { exportMode });
+    const rendered = renderMermaidDiagram(renderSource, { exportMode });
     if (!rendered) continue;
 
     const svgNode = parseSvgToNode(doc, rendered.svg);

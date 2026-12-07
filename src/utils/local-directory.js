@@ -1,4 +1,4 @@
-import { externalizeConversationImages } from './conversation-images.js';
+import { externalizeConversationImages, withConversationImageLock } from './conversation-images.js';
 
 const DB_NAME = 'unk-ai-file-storage';
 const DB_VERSION = 1;
@@ -201,6 +201,10 @@ async function conversationsDirectory({ create = false, directoryHandle } = {}) 
 export async function writeConversationRecord(conversation, { directoryHandle } = {}) {
   if (!conversation?.id) throw new Error('无法写入没有 ID 的会话。');
   const root = await conversationRoot({ directoryHandle });
+  return withConversationImageLock(() => writeRecordWithImages(conversation, root));
+}
+
+async function writeRecordWithImages(conversation, root) {
   // Finish all image writes before replacing the JSON. On failure, the outbox
   // retains the complete pixels and the previous conversation file stays valid.
   const record = await externalizeConversationImages(conversation, { directoryHandle: root });

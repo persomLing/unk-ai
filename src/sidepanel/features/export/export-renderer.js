@@ -2,12 +2,22 @@ import { renderMessageContent } from '../messages/message-view.js';
 import { placeIllustrationNodes } from '../illustration/illustration-placement.js';
 import { illustrationLayoutStyle } from '../illustration/illustration-layout.js';
 import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { inlineSvgComputedStyles, prepareRasterDiagrams } from './static-svg-styles.js';
 import { EXPORT_LIMITS, assertExportActive, exportCanvasSize, paginateHeight } from './pagination.js';
-import { STANDALONE_HTML_CSS, assembleStandaloneHtml, prepareStandaloneHtmlQuizzes, tableExportDensity } from './export-html.js';
+import { STANDALONE_HTML_CSS, assembleStandaloneHtml, embedKatexFonts, prepareStandaloneHtmlQuizzes, tableExportDensity } from './export-html.js';
 import { renderEChartSvgString } from '../charts/echarts-runtime.js';
 import paperCss from './export-document.css?inline';
-import katexCss from 'katex/dist/katex.min.css?inline';
+import katexStylesheet from 'katex/dist/katex.min.css?raw';
 import './export-document.css';
+
+const katexFontModules = import.meta.glob('/node_modules/katex/dist/fonts/*.woff2', {
+  eager: true,
+  query: '?inline',
+  import: 'default',
+});
+const katexFonts = new Map(Object.entries(katexFontModules).map(([path, dataUrl]) =>
+  [path.split('/').at(-1), dataUrl]));
+const katexCss = embedKatexFonts(katexStylesheet, katexFonts);
 
 const MAX_TEXT_CHARS = 500_000;
 const MAX_IMAGE_DATA = 32 * 1024 * 1024;
@@ -58,7 +68,7 @@ function statusText(answer) {
 }
 
 /** Preview and export share this inert rendering, so Markdown cannot fetch remote images. */
-export function buildExportDocument(snapshot, { document: targetDocument = globalThis.document, includeQuestions = true } = {}) {
+export function buildExportDocument(snapshot, { document: targetDocument = globalThis.document, includeQuestions = true, format } = {}) {
   if (!targetDocument?.implementation) throw new Error('当前环境无法生成导出预览。');
   validateSnapshot(snapshot, includeQuestions);
   const doc = targetDocument.implementation.createHTMLDocument('UNK AI Export');
@@ -101,7 +111,7 @@ export function buildExportDocument(snapshot, { document: targetDocument = globa
       content = textElement(doc, 'div', isFund ? 'export-markdown export-fund-markdown' : 'export-markdown', '');
       renderMessageContent(content, String(turn.assistant.content), false, {
         fundMode: isFund,
-        exportMode: true,
+        exportMode: format === 'html' ? 'html' : true,
         renderStaticChartSvg: renderEChartSvgString,
       });
       for (const img of content.querySelectorAll('img')) {
@@ -259,45 +269,7 @@ export function fitExportDocument(paper, { format = 'png' } = {}) {
   return paper;
 }
 
-const SVG_SHAPE_SELECTOR = 'path, line, rect, circle, ellipse, polygon, polyline';
-const SVG_TEXT_SELECTOR = 'text, tspan';
-
-/** Inline computed presentation styles into SVGs before html2canvas serializes them standalone. */
-export function inlineSvgComputedStyles(paper) {
-  const win = paper?.ownerDocument?.defaultView;
-  if (!win?.getComputedStyle) return paper;
-  for (const svg of paper.querySelectorAll('svg')) {
-    const rect = svg.getBoundingClientRect?.();
-    if (rect?.width > 0 && rect?.height > 0) {
-      if (!svg.getAttribute('width')) svg.setAttribute('width', `${Math.round(rect.width)}`);
-      if (!svg.getAttribute('height')) svg.setAttribute('height', `${Math.round(rect.height)}`);
-    }
-    for (const node of svg.querySelectorAll(SVG_SHAPE_SELECTOR)) {
-      const cs = win.getComputedStyle(node);
-      if (cs.fill && cs.fill !== 'rgb(0, 0, 0)') node.style.fill = cs.fill;
-      else if (node.getAttribute('fill') === 'none') node.style.fill = 'none';
-      if (cs.stroke && cs.stroke !== 'none') node.style.stroke = cs.stroke;
-      if (cs.strokeWidth) node.style.strokeWidth = cs.strokeWidth;
-      if (cs.strokeDasharray && cs.strokeDasharray !== 'none') node.style.strokeDasharray = cs.strokeDasharray;
-      if (cs.strokeLinecap) node.style.strokeLinecap = cs.strokeLinecap;
-      if (cs.strokeLinejoin) node.style.strokeLinejoin = cs.strokeLinejoin;
-      if (cs.opacity && cs.opacity !== '1') node.style.opacity = cs.opacity;
-      if (cs.fillOpacity && cs.fillOpacity !== '1') node.style.fillOpacity = cs.fillOpacity;
-      if (cs.strokeOpacity && cs.strokeOpacity !== '1') node.style.strokeOpacity = cs.strokeOpacity;
-    }
-    for (const node of svg.querySelectorAll(SVG_TEXT_SELECTOR)) {
-      const cs = win.getComputedStyle(node);
-      if (cs.fill) node.style.fill = cs.fill;
-      if (cs.fontFamily) node.style.fontFamily = cs.fontFamily;
-      if (cs.fontSize) node.style.fontSize = cs.fontSize;
-      if (cs.fontWeight) node.style.fontWeight = cs.fontWeight;
-      if (cs.textAnchor) node.style.textAnchor = cs.textAnchor;
-      if (cs.dominantBaseline) node.style.dominantBaseline = cs.dominantBaseline;
-      if (cs.opacity && cs.opacity !== '1') node.style.opacity = cs.opacity;
-    }
-  }
-  return paper;
-}
+export { inlineSvgComputedStyles };
 
 let cachedExportChartsRuntime = null;
 
@@ -335,7 +307,7 @@ export function buildStandaloneHtml(snapshot, {
 } = {}) {
   assertExportActive(signal);
   validateSnapshot(snapshot, includeQuestions);
-  const paper = buildExportDocument(snapshot, { document: targetDocument, includeQuestions });
+  const paper = buildExportDocument(snapshot, { document: targetDocument, includeQuestions, format: 'html' });
   paper.classList.add('export-mode-html');
   prepareStandaloneHtmlQuizzes(paper);
   assertExportActive(signal);
@@ -343,7 +315,7 @@ export function buildStandaloneHtml(snapshot, {
   return assembleStandaloneHtml({
     title: String(snapshot.title || '').trim() || '对话记录',
     bodyHtml: paper.outerHTML,
-    styles: `${katexCss}\n${paperCss}\n${STANDALONE_HTML_CSS}`,
+    styles: `${paper.querySelector('.katex') ? katexCss : ''}\n${paperCss}\n${STANDALONE_HTML_CSS}`,
     chartRuntimeScript: hasCharts ? chartRuntimeScript : '',
     initialTheme,
   });
@@ -428,6 +400,8 @@ export async function renderConversationExport(snapshot, { format = 'png', inclu
     active();
     fitExportDocument(paper, { format });
     inlineSvgComputedStyles(paper);
+    await prepareRasterDiagrams(paper, { signal: controller.signal });
+    active();
     const height = Math.max(Math.ceil(paper.getBoundingClientRect().height), Math.ceil(paper.scrollHeight));
     const frameHeight = Math.max(1200, height);
     frame.style.height = `${frameHeight}px`;

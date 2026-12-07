@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate';
+import { Unzip, UnzipInflate, unzipSync } from 'fflate';
 import { awaitWithTimeout } from '../utils/abortable.js';
 
 const BUILD_ROOTS = new Set(['_locales', 'assets', 'content', 'icons', 'pdfjs', 'src', 'third-party']);
@@ -6,6 +6,15 @@ const RELEASE_FILES = new Set(['RELEASE-NOTES.md', 'RELEASE-INFO.json', 'USER-GU
 const MAX_FILE_SIZE = 12 * 1024 * 1024;
 const MAX_TOTAL_SIZE = 48 * 1024 * 1024;
 const MAX_ENTRIES = 1800;
+// Keep each synchronous DEFLATE step small enough to bound temporary output,
+// even when an entry advertises a much smaller size than its data produces.
+const INFLATE_INPUT_BYTES = 4096;
+const MANIFEST_ACCESS_FIELDS = [
+  'content_security_policy', 'externally_connectable', 'web_accessible_resources',
+  'sandbox', 'cross_origin_embedder_policy', 'cross_origin_opener_policy',
+  'oauth2', 'declarative_net_request', 'natively_connectable', 'webview',
+  'chrome_url_overrides', 'chrome_settings_overrides', 'devtools_page',
+];
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 const IO = { timeoutMs: 12000, message: '等待安装目录读写超时。' };
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -18,36 +27,100 @@ function safeParts(name) {
   return parts;
 }
 
+function sameJson(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object'
+    || Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every(key => Object.hasOwn(right, key) && sameJson(left[key], right[key]));
+}
+
+function scriptScope(script) {
+  const { js, css, matches, world = 'ISOLATED', run_at = 'document_idle',
+    all_frames = false, match_about_blank = false, match_origin_as_fallback = false, ...filters } = script;
+  return { ...filters, world, run_at, all_frames, match_about_blank, match_origin_as_fallback };
+}
+
 function unchangedAccess(installed, incoming) {
   for (const key of ['permissions', 'host_permissions', 'optional_permissions', 'optional_host_permissions']) {
     const existing = new Set(installed[key] || []);
     if (!Array.isArray(incoming[key] ?? []) || (incoming[key] || []).some(value => !existing.has(value))) return false;
   }
-  const existingMatches = new Set((installed.content_scripts || []).flatMap(script => script.matches || []));
-  return (incoming.content_scripts || []).every(script => Array.isArray(script.matches) && script.matches.every(value => existingMatches.has(value)));
+  if (!MANIFEST_ACCESS_FIELDS.every(key => sameJson(installed[key], incoming[key]))) return false;
+  return Array.isArray(incoming.content_scripts ?? []) && (incoming.content_scripts || []).every(script =>
+    script && Array.isArray(script.matches) && (installed.content_scripts || []).some(previous =>
+      sameJson(scriptScope(script), scriptScope(previous)) && script.matches.every(value => previous.matches.includes(value))));
 }
 
-export function unpackUpdate(bytes, version, installed) {
+function readPackage(bytes) {
+  const directory = new Map();
   const seen = new Set();
-  let total = 0;
-  const files = unzipSync(bytes, { filter(file) {
+  let declaredTotal = 0;
+  // Inspect the ZIP directory without inflating. Compare it with the stream's
+  // local entries before copying any output into installed-file buffers.
+  unzipSync(bytes, { filter(file) {
     const name = file.name.toLowerCase(), parts = safeParts(file.name);
     if (seen.has(name) || seen.size >= MAX_ENTRIES || file.originalSize > MAX_FILE_SIZE) throw new Error('安装包文件数量或大小无效。');
     seen.add(name);
-    total += file.originalSize;
-    if (total > MAX_TOTAL_SIZE) throw new Error('安装包解压大小超出限制。');
-    if (RELEASE_FILES.has(file.name)) return false;
-    if (file.name === 'manifest.json' || file.name === 'service-worker.js') return true;
-    if (!BUILD_ROOTS.has(parts[0]) || (!file.name.endsWith('/') && parts.length === 1)) throw new Error('安装包包含无法识别的扩展文件。');
-    return !file.name.endsWith('/');
+    declaredTotal += file.originalSize;
+    if (declaredTotal > MAX_TOTAL_SIZE) throw new Error('安装包解压大小超出限制。');
+    const releaseFile = RELEASE_FILES.has(file.name);
+    const directoryEntry = file.name.endsWith('/');
+    if (!releaseFile && file.name !== 'manifest.json' && file.name !== 'service-worker.js'
+      && (!BUILD_ROOTS.has(parts[0]) || (!directoryEntry && parts.length === 1))) {
+      throw new Error('安装包包含无法识别的扩展文件。');
+    }
+    directory.set(file.name, { ...file, keep: !releaseFile && !directoryEntry });
+    return false;
   } });
+  const files = Object.create(null);
+  let actualTotal = 0;
+  let completed = 0;
+  const stream = new Unzip(file => {
+    const expected = directory.get(file.name);
+    if (!expected || expected.compression !== file.compression
+      || (file.size !== undefined && (file.size !== expected.size || file.originalSize !== expected.originalSize))) {
+      throw new Error('安装包文件信息不一致。');
+    }
+    directory.delete(file.name);
+    let size = 0;
+    const output = expected.keep ? new Uint8Array(expected.originalSize) : null;
+    file.ondata = (error, chunk, final) => {
+      if (error) throw error;
+      const nextSize = size + chunk.byteLength;
+      actualTotal += chunk.byteLength;
+      if (nextSize > expected.originalSize || nextSize > MAX_FILE_SIZE || actualTotal > MAX_TOTAL_SIZE) {
+        throw new Error('安装包实际解压大小超出限制。');
+      }
+      output?.set(chunk, size);
+      size = nextSize;
+      if (final) {
+        if (size !== expected.originalSize) throw new Error('安装包实际文件大小与声明不一致。');
+        if (output) files[file.name] = output;
+        completed += 1;
+      }
+    };
+    file.start();
+  });
+  stream.register(UnzipInflate);
+  for (let offset = 0; offset < bytes.length; offset += INFLATE_INPUT_BYTES) {
+    const end = Math.min(bytes.length, offset + INFLATE_INPUT_BYTES);
+    stream.push(bytes.subarray(offset, end), end === bytes.length);
+  }
+  if (completed !== seen.size || directory.size) throw new Error('安装包文件不完整。');
+  return files;
+}
+
+export function unpackUpdate(bytes, version, installed) {
+  const files = readPackage(bytes);
   const incoming = files['manifest.json'] && JSON.parse(decoder.decode(files['manifest.json']));
   if (!incoming || incoming.manifest_version !== 3 || incoming.version !== version || incoming.name !== installed.name
     || incoming.key !== installed.key || incoming.update_url !== installed.update_url || !unchangedAccess(installed, incoming)) {
     throw new Error('安装包的版本、身份或权限与当前安装不一致。请从版本说明查看安装步骤。');
   }
   const required = [incoming.background?.service_worker, incoming.options_ui?.page, incoming.side_panel?.default_path,
-    ...(incoming.content_scripts || []).flatMap(script => script.js || [])];
+    ...(incoming.content_scripts || []).flatMap(script => [...(script.js || []), ...(script.css || [])])];
   for (const path of required) {
     if (typeof path !== 'string' || !Object.hasOwn(files, path) || !files[path].byteLength) throw new Error('安装包缺少必需的扩展文件。');
   }

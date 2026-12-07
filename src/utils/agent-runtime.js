@@ -18,10 +18,16 @@ export function createAgentRuntime(storage) {
       const saved = await storage.get(STORAGE_KEY);
       for (const entry of saved?.[STORAGE_KEY] || []) {
         if (!entry?.id || !Number.isInteger(entry.tabId)) continue;
+        const savedEpoch = Number(entry.epoch) || 0;
+        // The restarted runtime invalidates its old lease. Keep the exact
+        // browser guard epoch so interruption can still revoke it afterward.
+        const pageEpoch = Number.isSafeInteger(entry.pageEpoch) ? entry.pageEpoch
+          : entry.status === 'running' ? savedEpoch : Math.max(0, savedEpoch - 1);
         tasks.set(entry.id, {
           ...entry,
           status: entry.status === 'cancelled' ? 'cancelled' : 'paused',
-          epoch: (Number(entry.epoch) || 0) + 1,
+          epoch: savedEpoch + 1,
+          pageEpoch,
           autoApprove: false,
           actionSequence: validSequence(entry.actionSequence) ? entry.actionSequence : 0,
           actions: new Map((entry.actions || []).map(([id, action]) => [id, {
@@ -37,6 +43,7 @@ export function createAgentRuntime(storage) {
   function persist() {
     const value = [...tasks.values()].map((task) => ({
       id: task.id, tabId: task.tabId, status: task.status, epoch: task.epoch,
+      ...(validSequence(task.pageEpoch) ? { pageEpoch: task.pageEpoch } : {}),
       actionSequence: task.actionSequence || 0,
       actions: [...task.actions].map(([id, action]) => [id, {
         fingerprint: action.fingerprint,
@@ -70,6 +77,7 @@ export function createAgentRuntime(storage) {
     }
     if (task.status !== 'running') {
       task.epoch += 1;
+      task.pageEpoch = task.epoch;
       task.controller = new AbortController();
       // Only a new/resumed background lease can acquire this authority. A
       // duplicate start must not upgrade an already running task.
@@ -104,6 +112,14 @@ export function createAgentRuntime(storage) {
     return lease;
   }
 
+  async function restoredPageEpoch({ taskId, tabId }) {
+    await ready();
+    const task = tasks.get(taskId);
+    // A newly resumed task must supply its live epoch through the caller's
+    // task scope. A cleanup that arrived before then cannot adopt it.
+    return task && task.tabId === tabId && task.status !== 'running' ? task.pageEpoch : undefined;
+  }
+
   async function interrupt({ taskId, tabId }, cancelled = false, { expectedEpoch, onInterrupt } = {}) {
     await ready();
     let task = tasks.get(taskId);
@@ -118,7 +134,7 @@ export function createAgentRuntime(storage) {
     task.autoApprove = false;
     if (task.status !== 'cancelled') task.status = cancelled ? 'cancelled' : 'paused';
     if (task.status === 'cancelled') task.actions.clear();
-    onInterrupt?.({ taskId, tabId, epoch: interruptedEpoch });
+    onInterrupt?.({ taskId, tabId, epoch: interruptedEpoch, pageEpoch: task.pageEpoch });
     task.controller?.abort();
     await persist();
     return true;
@@ -199,5 +215,5 @@ export function createAgentRuntime(storage) {
   const activeTasks = () => [...tasks.values()].filter(task => task.status === 'running')
     .map(task => ({ taskId: task.id, tabId: task.tabId, epoch: task.epoch }));
 
-  return { activate, check, interrupt, run, activeTasks };
+  return { activate, check, restoredPageEpoch, interrupt, run, activeTasks };
 }

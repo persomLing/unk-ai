@@ -25,6 +25,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
   fundTools = null,
   replyPolicyFor = () => ({}),
   suggestionsEnabled = () => true,
+  onSuggestionTask = () => {},
   compress = async () => {}, now = Date.now, setInterval: every = globalThis.setInterval,
   clearInterval: clearEvery = globalThis.clearInterval } = {}) {
   const effects = new Set();
@@ -273,7 +274,9 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           } : {}),
           ...policy.assistantFields, ...policy.completionFields?.({ answerMs }) };
       });
-      if (policy.suggestions !== false && run.status === 'completed' && result?.content) void suggest(ref, fixedProfile, result.content);
+      if (policy.suggestions !== false && run.status === 'completed' && result?.content) {
+        onSuggestionTask(suggest(ref, fixedProfile, result.content));
+      }
       return result;
     } catch (error) { run.fail(friendlyError(error)); return null; }
     finally { clearEvery(timer); if (!modelRun) connection?.dispose(); }

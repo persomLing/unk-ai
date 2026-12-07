@@ -15,8 +15,10 @@ import {
 import {
   acknowledgeConversationWrite,
   bindConversationWriteTarget,
+  conversationTimeline,
   forgetConversationWrite,
   getConversationDeletion,
+  getConversationWriteRevision,
   getConversationWriteTarget,
   getPendingConversationWrite,
   listPendingConversationWrites,
@@ -28,11 +30,12 @@ import {
   updateConversationDeletion,
   withConversationSyncLock,
 } from './conversation-outbox.js';
-import { awaitWithAbort, awaitWithTimeout } from './abortable.js';
+import { awaitWithAbort } from './abortable.js';
 import {
   collectConversationImageFilenames,
   hydrateConversationImages,
   pruneUnusedConversationImages,
+  withConversationImageLock,
 } from './conversation-images.js';
 import { stripAutoVisualFromConversation } from './attachments.js';
 
@@ -42,6 +45,7 @@ const deletionOperations = new Map();
 const knownConversationImages = new Map();
 const DEFAULT_HISTORY_WAIT_MS = 5000;
 const DEFAULT_IMAGE_GC_WAIT_MS = 5000;
+const TEMPORARY_SLOT = '__temporary_slot__';
 
 function hasDroppedImages(previous, current) {
   if (!previous?.size) return false;
@@ -53,17 +57,22 @@ function hasDroppedImages(previous, current) {
 
 async function pruneDirectoryImages(directoryHandle, { timeoutMs = DEFAULT_IMAGE_GC_WAIT_MS } = {}) {
   if (!directoryHandle) return { deleted: 0, failed: 0, skipped: true, reason: 'no-directory' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await awaitWithTimeout(withConversationSyncLock(() => pruneUnusedConversationImages({
+    return await awaitWithAbort(withConversationImageLock(() => pruneUnusedConversationImages({
       directoryHandle,
+      signal: controller.signal,
       getLiveRoots: async () => ({
         pendingWrites: await listPendingConversationWrites(),
         trashedDeletions: await listConversationDeletions(),
         temporaryConversation: await getTemporaryConversation(),
       }),
-    }), '__image_gc__'), { timeoutMs, message: '清理未引用本地图片超时。' });
+    }), { sweep: true, signal: controller.signal }), controller.signal);
   } catch {
     return { deleted: 0, failed: 0, skipped: true, reason: 'error' };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -107,8 +116,6 @@ function entry(conversation) {
 }
 
 export async function createTemporaryConversation(title = '新对话', { modelSelection, activeSkill } = {}) {
-  const current = await getTemporaryConversation();
-  if (current) await clearTemporaryConversation();
   const createdAt = timestamp();
   const conversation = {
     version: 2,
@@ -121,11 +128,26 @@ export async function createTemporaryConversation(title = '新对话', { modelSe
     ...(modelSelection?.modelId ? { modelSelection } : {}),
     ...(activeSkill ? { activeSkill: structuredClone(activeSkill) } : {}),
   };
-  return saveTemporaryConversation(conversation);
+  return withConversationSyncLock(() => saveTemporaryConversation(conversation), TEMPORARY_SLOT);
 }
 
 export async function loadTemporaryConversation() {
   return getTemporaryConversation();
+}
+
+function keepTemporaryResults(snapshot, current) {
+  const byId = new Map(current.messages.map(message => [message.id, message]));
+  const messages = snapshot.messages.map(message => {
+    const stored = byId.get(message.id);
+    if (!message.runId || message.runId !== stored?.runId) return message;
+    const storedTerminal = stored.terminalRunId === message.runId;
+    if (storedTerminal && (message.terminalRunId !== message.runId
+      || (stored.runRevision || 0) > (message.runRevision || 0))) return stored;
+    return message;
+  });
+  const newerTitle = snapshot.titleSource !== 'manual'
+    && (current.autoTitle?.turns || 0) > (snapshot.autoTitle?.turns || 0);
+  return { ...snapshot, messages, ...(newerTitle ? { title: current.title, autoTitle: current.autoTitle } : {}) };
 }
 
 export async function promoteTemporaryConversation(conversation, { waitForSync = true, timeoutMs } = {}) {
@@ -134,20 +156,31 @@ export async function promoteTemporaryConversation(conversation, { waitForSync =
     storage: 'local',
     updatedAt: timestamp(),
   };
-  const saved = waitForSync
-    ? await saveLocalConversation(promoted, { timeoutMs })
-    : await commitLocalConversation(promoted);
-  // Pending still means the complete record has committed to the durable outbox.
-  await clearTemporaryConversation();
-  return saved;
+  const pending = await withConversationSyncLock(async () => {
+    const temporary = await getTemporaryConversation();
+    const existing = temporary?.id === promoted.id ? null : await loadLocalConversation(promoted.id);
+    if (existing) return null;
+    const staged = await stageLocalConversation(temporary?.id === promoted.id ? keepTemporaryResults(promoted, temporary) : promoted);
+    // Pending still means the complete record has committed to the durable outbox.
+    if (temporary?.id === promoted.id) await clearTemporaryConversation();
+    return staged;
+  }, TEMPORARY_SLOT);
+  if (!pending) return loadLocalConversation(promoted.id);
+  const task = scheduleConversationSync(pending.id);
+  if (waitForSync) return waitForConversationSync(pending, task, { timeoutMs });
+  task.catch(() => {});
+  return pendingConversation(pending);
 }
 
-async function stageLocalConversation(conversation) {
+async function stageLocalConversation(conversation, options) {
+  const { signal } = options || {};
+  signal?.throwIfAborted();
   const saved = normalize({ ...conversation, storage: 'local', syncStatus: 'synced', syncError: '' });
   const target = await getConversationWriteTarget(saved.id) || await getConversationDirectoryHandle();
+  signal?.throwIfAborted();
   // This transaction is the required save boundary. It must never wait for a
   // disk writer or the Web Lock that protects that writer.
-  return stageConversationWrite(saved, target);
+  return stageConversationWrite(saved, target, options);
 }
 
 function pendingConversation(pending, error = pending.error || '') {
@@ -168,7 +201,7 @@ export async function commitLocalConversation(conversation) {
 
 /** Compatibility API for callers that also want a bounded folder-sync attempt. */
 export async function saveLocalConversation(conversation, options = {}) {
-  const pending = await stageLocalConversation(conversation);
+  const pending = await stageLocalConversation(conversation, options);
   return waitForConversationSync(pending, scheduleConversationSync(pending.id), options);
 }
 
@@ -276,7 +309,7 @@ export async function retryPendingConversationWrites(options = {}) {
   }
   if (options.pruneImages !== false) {
     const directoryHandle = await getConversationDirectoryHandle();
-    if (directoryHandle) await pruneDirectoryImages(directoryHandle);
+    if (directoryHandle) await pruneDirectoryImages(directoryHandle, { timeoutMs: Math.min(DEFAULT_IMAGE_GC_WAIT_MS, options.timeoutMs ?? DEFAULT_IMAGE_GC_WAIT_MS) });
   }
   return result;
 }
@@ -305,6 +338,10 @@ export async function listSavedConversations() {
 export async function loadConversation(id) {
   const temporary = await getTemporaryConversation();
   if (temporary?.id === id) return temporary;
+  return loadLocalConversation(id);
+}
+
+async function loadLocalConversation(id, { bound = false } = {}) {
   const lifecycle = await getConversationDeletion(id);
   if (lifecycle && lifecycle.state !== 'restored') return null;
   const pending = await getPendingConversationWrite(id);
@@ -318,7 +355,7 @@ export async function loadConversation(id) {
     knownConversationImages.set(id, previousImages);
     return hydrated;
   }
-  const directoryHandle = await getConversationDirectoryHandle();
+  const directoryHandle = (bound ? await getConversationWriteTarget(id) : null) || await getConversationDirectoryHandle();
   const record = await readConversationRecord(id, { directoryHandle });
   const current = await getConversationDeletion(id);
   if (current && current.state !== 'restored') return null;
@@ -531,20 +568,71 @@ export async function getLatestConversationDeletion(options = {}) {
 }
 
 export async function commitConversationByStorage(conversation) {
-  if (conversation.storage === 'temporary') return saveTemporaryConversation(conversation);
+  if (conversation.storage === 'temporary') return saveOwnedTemporary(conversation, { allowCreate: true });
   return commitLocalConversation(conversation);
 }
 
 export async function saveConversationByStorage(conversation, options = {}) {
-  if (conversation.storage === 'temporary') return saveTemporaryConversation(conversation);
-  return saveLocalConversation(conversation, options);
+  if (conversation.storage === 'temporary') return saveOwnedTemporary(conversation);
+  return saveLocalConversation(conversation, { ...options, guarded: true });
+}
+
+async function saveOwnedTemporary(conversation, { allowCreate = false } = {}) {
+  const wasPromoted = () => Object.assign(new Error('该临时会话已转存，未写入旧副本。请重新打开本地会话后重试。'), {
+    code: 'CONVERSATION_PROMOTED',
+  });
+  const saved = await withConversationSyncLock(async () => {
+    const current = await getTemporaryConversation();
+    if (!current && allowCreate) {
+      if (await loadLocalConversation(conversation.id, { bound: true })) throw wasPromoted();
+      return saveTemporaryConversation(conversation);
+    }
+    if (current?.id !== conversation.id) return null;
+    return saveTemporaryConversation(keepTemporaryResults(conversation, current));
+  }, TEMPORARY_SLOT);
+  if (saved) return saved;
+  const promoted = await loadLocalConversation(conversation.id, { bound: true });
+  if (promoted) throw wasPromoted();
+  throw new Error('原临时会话已离开或删除，迟到的保存已跳过。');
+}
+
+/** Save a narrow mutation against the latest durable version in either context. */
+export async function updateConversationByStorage(id, mutate, { signal } = {}) {
+  const temporary = await withConversationSyncLock(async () => {
+    signal?.throwIfAborted();
+    const current = await awaitWithAbort(getTemporaryConversation(), signal);
+    signal?.throwIfAborted();
+    if (current?.id !== id) return undefined;
+    return mutate(current) ? saveTemporaryConversation(current) : null;
+  }, TEMPORARY_SLOT);
+  if (temporary !== undefined) return temporary;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    signal?.throwIfAborted();
+    const revision = await getConversationWriteRevision(id);
+    const current = await loadLocalConversation(id, { bound: true });
+    signal?.throwIfAborted();
+    if (!current) return null;
+    const loadedTimeline = { value: conversationTimeline(current), revision: current.writeTimelineRevision ?? 0 };
+    if (!mutate(current)) return null;
+    try {
+      return await saveLocalConversation(current, { expectedRevision: revision, loadedTimeline, signal });
+    } catch (error) {
+      if (error.code === 'CONVERSATION_DELETED' || error.code === 'CONVERSATION_GENERATION_MISMATCH') return null;
+      if (error.code !== 'CONVERSATION_REVISION_CHANGED' || attempt === 2) throw error;
+    }
+  }
+  return null;
 }
 
 export async function deleteSavedConversation(conversation) {
   if (!conversation) return false;
   if (conversation.storage === 'temporary') {
-    await clearTemporaryConversation();
-    return true;
+    return withConversationSyncLock(async () => {
+      if ((await getTemporaryConversation())?.id !== conversation.id) return false;
+      await clearTemporaryConversation();
+      return true;
+    }, TEMPORARY_SLOT);
   }
   let targetDirectory = null;
   const deleted = await withConversationSyncLock(async () => {

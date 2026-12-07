@@ -1,4 +1,4 @@
-import { awaitWithTimeout } from './abortable.js';
+import { awaitWithAbort, awaitWithTimeout } from './abortable.js';
 import { stripAutoVisualFromConversation } from './attachments.js';
 
 export const IMAGE_STORAGE_VERSION = 1;
@@ -8,6 +8,29 @@ const EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'web
 const MIME_TYPES = Object.fromEntries(Object.entries(EXTENSIONS).map(([mime, extension]) => [extension, mime]));
 const IMAGE_PATH = /^images\/([a-f0-9]{64})\.(png|jpg|webp|gif)$/;
 const IMAGE_FILENAME = /^([a-f0-9]{64})\.(png|jpg|webp|gif)$/;
+const IMAGE_LOCK = 'unk-ai-conversation-images';
+const imageWriters = new Set();
+let pendingSweep = Promise.resolve();
+
+// Hold a shared lease through the conversation JSON close, not just the
+// image write. The exclusive sweep sees either the old or the new references.
+export function withConversationImageLock(operation, { sweep = false, signal } = {}) {
+  const locks = globalThis.navigator?.locks;
+  const run = () => { signal?.throwIfAborted(); return operation(); };
+  if (locks?.request) {
+    return locks.request(IMAGE_LOCK, { mode: sweep ? 'exclusive' : 'shared', ...(signal ? { signal } : {}) }, run);
+  }
+  if (sweep) {
+    const task = awaitWithAbort(Promise.allSettled([pendingSweep, ...imageWriters]), signal).then(run);
+    pendingSweep = task;
+    return task;
+  }
+  const task = pendingSweep.catch(() => {}).then(run);
+  imageWriters.add(task);
+  const remove = () => imageWriters.delete(task);
+  task.then(remove, remove);
+  return task;
+}
 
 function imageAttachments(conversation) {
   return (conversation.messages || []).flatMap(message => Array.isArray(message?.attachments)
@@ -165,8 +188,7 @@ export async function collectConversationImageFilenames(conversation, { includeD
   return filenames;
 }
 
-/** Delete unreferenced SHA-256 image files in `images/` when all live roots verify cleanly. */
-export async function pruneUnusedConversationImages({ directoryHandle, getLiveRoots } = {}) {
+async function scanUnusedConversationImages({ directoryHandle, getLiveRoots, signal }) {
   if (!directoryHandle) return { deleted: 0, failed: 0, skipped: true, reason: 'no-directory' };
   let permission;
   try {
@@ -187,6 +209,7 @@ export async function pruneUnusedConversationImages({ directoryHandle, getLiveRo
   const candidates = [];
   try {
     for await (const [name, handle] of imagesDir.entries()) {
+      signal?.throwIfAborted();
       if (handle?.kind === 'file' && IMAGE_FILENAME.test(name)) candidates.push(name);
     }
   } catch {
@@ -195,11 +218,14 @@ export async function pruneUnusedConversationImages({ directoryHandle, getLiveRo
   if (!candidates.length) return { deleted: 0, failed: 0, skipped: false };
 
   const { pendingWrites = [], trashedDeletions = [], temporaryConversation = null } = (await getLiveRoots?.()) || {};
+  signal?.throwIfAborted();
   const referenced = new Set();
   for (const entry of pendingWrites) {
+    signal?.throwIfAborted();
     mergeInto(referenced, await collectConversationImageFilenames(entry?.conversation, { includeDataUrlHashes: true }));
   }
   for (const entry of trashedDeletions) {
+    signal?.throwIfAborted();
     if (entry && entry.state !== 'restored' && entry.conversation) {
       mergeInto(referenced, await collectConversationImageFilenames(entry.conversation, { includeDataUrlHashes: false, onlyWithoutDataUrl: true }));
     }
@@ -220,6 +246,7 @@ export async function pruneUnusedConversationImages({ directoryHandle, getLiveRo
   if (conversationsDir) {
     try {
       for await (const [name, handle] of conversationsDir.entries()) {
+        signal?.throwIfAborted();
         if (handle?.kind !== 'file' || !name.endsWith('.json')) continue;
         let record;
         try {
@@ -237,12 +264,20 @@ export async function pruneUnusedConversationImages({ directoryHandle, getLiveRo
     }
   }
 
+  return { imagesDir, unreferenced: candidates.filter(filename => !referenced.has(filename)) };
+}
+
+/** Delete unreferenced SHA-256 image files in `images/` when all live roots verify cleanly. */
+export async function pruneUnusedConversationImages(options = {}) {
+  const { signal } = options;
+  const scan = await awaitWithAbort(scanUnusedConversationImages(options), signal);
+  if (!scan.imagesDir) return scan;
   let deleted = 0;
   let failed = 0;
-  for (const filename of candidates) {
-    if (referenced.has(filename)) continue;
+  for (const filename of scan.unreferenced) {
+    signal?.throwIfAborted();
     try {
-      await imagesDir.removeEntry(filename);
+      await scan.imagesDir.removeEntry(filename);
       deleted += 1;
     } catch (error) {
       if (error?.name !== 'NotFoundError') failed += 1;

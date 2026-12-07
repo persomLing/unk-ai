@@ -1,4 +1,5 @@
 import { isBuiltInAccountMcpProxyUrl } from './account-auth.js';
+import { awaitWithAbort } from './abortable.js';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const DEFAULT_CLIENT_INFO = Object.freeze({ name: 'unk-ai', version: '0.20.0' });
@@ -34,9 +35,13 @@ export function sanitizeMcpEndpoint(endpoint, options = {}) {
   } catch {
     throw new McpClientError('MCP 服务端点不是有效的 URL。', { code: 'MCP_INVALID_ENDPOINT' });
   }
+  if (parsed.username || parsed.password) {
+    throw new McpClientError('MCP 服务端点不能包含用户名或密码。', { code: 'MCP_INVALID_ENDPOINT' });
+  }
   if (!isAllowedMcpEndpointUrl(parsed, options)) {
     throw new McpClientError('MCP 服务端点仅支持 HTTPS 协议（本地测试支持 127.0.0.1 / localhost）。', { code: 'MCP_INVALID_ENDPOINT' });
   }
+  parsed.hash = '';
   return parsed.toString();
 }
 
@@ -164,14 +169,20 @@ export function createFetchMcpTransport(fetchImpl = globalThis.fetch) {
     }, timeoutMs) : null;
 
     try {
-      const response = await fetchImpl(url, {
+      const response = await awaitWithAbort(fetchImpl(url, {
         method,
         headers,
         body: method === 'GET' ? undefined : body,
         credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
         signal: controller.signal,
-      });
-      const text = await response.text();
+      }), controller.signal);
+      if (response.redirected || response.type === 'opaqueredirect' || (response.url && response.url !== url)
+        || (response.status >= 300 && response.status < 400)) {
+        throw new McpClientError('MCP 服务返回了重定向，请填写最终服务地址。', { code: 'MCP_NETWORK_ERROR' });
+      }
+      const text = await awaitWithAbort(response.text(), controller.signal);
       const quota = extractQuotaFromHeaders(response.headers);
       return {
         ok: response.ok,
@@ -183,6 +194,7 @@ export function createFetchMcpTransport(fetchImpl = globalThis.fetch) {
         body: text,
       };
     } catch (error) {
+      if (error instanceof McpClientError) throw error;
       if (timedOut || error?.name === 'TimeoutError') {
         throw new McpClientError('MCP 服务请求超时，请稍后重试。', { code: 'MCP_TIMEOUT', retryable: true, cause: error });
       }
@@ -200,7 +212,6 @@ export function createFetchMcpTransport(fetchImpl = globalThis.fetch) {
 
 /** Extension runtime transport that delegates HTTPS fetch to the MV3 background service worker. */
 export function createExtensionMcpTransport(runtime = globalThis.chrome?.runtime) {
-  let seq = 0;
   return async function extensionTransport({ url, method = 'POST', headers = {}, body = '', timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
     if (!runtime?.sendMessage) {
       return createFetchMcpTransport()({ url, method, headers, body, timeoutMs, signal });
@@ -208,7 +219,7 @@ export function createExtensionMcpTransport(runtime = globalThis.chrome?.runtime
     if (signal?.aborted) {
       throw new DOMException('已取消 MCP 请求。', 'AbortError');
     }
-    const requestId = `mcp-${Date.now()}-${++seq}`;
+    const requestId = `mcp-${crypto.randomUUID()}`;
     const abortRemote = () => {
       try {
         void runtime.sendMessage({ type: 'MCP_HTTP_ABORT', requestId }).catch(() => {});

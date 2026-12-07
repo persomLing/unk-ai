@@ -153,11 +153,16 @@ export function mountEChartInstance(stageEl, spec, palette, { width, height } = 
     ...(width > 0 ? { width } : {}),
     ...(height > 0 ? { height } : {}),
   });
-  chart.setOption(buildEChartsOption(currentSpec, currentPalette, {
-    exportMode: false,
-    width: effectiveWidth,
-    height: height > 0 ? height : recommendedChartHeight(currentSpec, effectiveWidth),
-  }), true);
+  try {
+    chart.setOption(buildEChartsOption(currentSpec, currentPalette, {
+      exportMode: false,
+      width: effectiveWidth,
+      height: height > 0 ? height : recommendedChartHeight(currentSpec, effectiveWidth),
+    }), true);
+  } catch (error) {
+    chart.dispose();
+    throw error;
+  }
 
   return {
     chart,

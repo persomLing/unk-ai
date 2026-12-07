@@ -60,6 +60,7 @@ import {
   migrateLegacyConversations,
   promoteTemporaryConversation,
   saveConversationByStorage,
+  updateConversationByStorage,
 } from '../utils/conversation-store.js';
 import {
   getDirectoryInfo,
@@ -78,7 +79,7 @@ import { createMessageCopy } from './features/messages/message-copy.js';
 import { copyCodeBlock } from './features/messages/code-blocks.js';
 import { handleMermaidAction } from './features/messages/mermaid-blocks.js';
 import { handleSvgAction, isSvgAction } from './features/messages/svg-blocks.js';
-import { handleChartAction } from './features/charts/chart-blocks.js';
+import { disposeChartsIn, handleChartAction } from './features/charts/chart-blocks.js';
 import { openTablePreview } from './features/messages/table-blocks.js';
 import { createExportController } from './features/export/export-controller.js';
 import { createConversationExportMenu } from './features/export/export-menu.js';
@@ -101,7 +102,7 @@ import { createComposerAddMenu } from './features/composer/composer-add-menu.js'
 import { createImageDraft } from './features/composer/image-draft.js';
 import { createSendMotion } from './features/composer/send-motion.js';
 import { createReadingCompanion } from './features/composer/reading-companion.js';
-import { createSlashCommandPalette } from './features/composer/slash-commands.js';
+import { createSlashCommandPalette, parseSlashQuery } from './features/composer/slash-commands.js';
 import './features/composer/slash-commands.css';
 import { createTabMentionPalette, replaceTabMentionToken } from './features/composer/tab-mention.js';
 import './features/composer/tab-mention.css';
@@ -125,6 +126,7 @@ import {
   PAGE_SELECTION_ACTION_KEY,
   normalizePageSelectionAction,
   normalizePageSelection,
+  pageSelectionMatches,
   shouldReleaseSelection,
 } from '../utils/selection.js';
 import {
@@ -227,6 +229,9 @@ import {
   renderComposerSkillBar,
 } from './features/skills/conversation-skill.js';
 import { modeConflictReason } from './features/composer/mode-exclusivity.js';
+import { recallQueuedDraft } from './features/composer/queue-recall.js';
+import { createPageSummaryCommand } from './features/page-reading/page-summary-command.js';
+import { saveConversationManually } from './features/storage/manual-conversation-save.js';
 import './features/skills/skills.css';
 import './features/skills/conversation-skill.css';
 import { createModelGateway } from '../app/model-gateway.js';
@@ -309,6 +314,7 @@ const state = {
   contextUsageScope: 'preview',
   pageSelection: null,
   webpageSelection: null,
+  suppressedWebSelection: null,
   activePageSignal: null,
   directModelRequest: '',
   lastSentFingerprint: '',
@@ -319,7 +325,6 @@ const state = {
   isSubmitting: false,
   sendInFlight: false,
   submissionOwner: null,
-  directReplaceReply: false,
   historySearchQuery: '',
   pageContextPreference: true,
   disablePageContext: true,
@@ -361,10 +366,7 @@ const pageQuestionChoice = createPageQuestionChoice({
     if (value) $('#composer-page-choice-text').textContent = `这次需要结合“${value.title || '当前页'}”吗？`;
   },
   enablePage: () => setPageMode(true),
-  submit: (text, { replaceActiveReply, ...options }) => {
-    state.directReplaceReply = replaceActiveReply === true;
-    return application.conversations.sendMessage(text, options);
-  },
+  submit: (text, options) => application.conversations.sendMessage(text, options),
 });
 
 const selectionExplainAction = typeof createSelectionExplainAction === 'function'
@@ -443,7 +445,8 @@ function renderQueueBar() {
     && !item.pageCommand?.explicitTarget && state.disablePageContext;
   const waitingForModel = !image && !item.pageCommand?.rejectionReason
     && !activeModel(state.config, item.modelId ?? state.selectedModelId);
-  const waiting = waitingForConversation ? (item.conversationId ? '等待返回原会话' : '等待会话准备')
+  const waiting = item.dispatchFailed ? '发送前检查失败，可撤回编辑'
+    : waitingForConversation ? (item.conversationId ? '等待返回原会话' : '等待会话准备')
     : waitingForModel ? '原模型不可用，可撤回后重选' : waitingForPage ? '等待开启页面读取' : '';
   $('#queue-tag').textContent = count > 1 ? `${count} 条排队` : '排队中';
   queuePreview.textContent = sourceHint + truncateText(preview.replace(/\s+/g, ' '), 240);
@@ -454,27 +457,13 @@ function renderQueueBar() {
 }
 
 function recallQueueItem() {
-  if (!state.messageQueue || state.messageQueue.length === 0) return;
-  if (input.readOnly || state.preparingAttachments) return;
-  if (pastedText.getPrompt().trim() || state.attachments.length || state.pageSelection?.text || state.webpageSelection?.text) {
-    toast('请先处理当前草稿，再撤回排队消息。');
-    return;
-  }
-  const item = state.messageQueue.shift();
-  pastedText.setValue(item.content || '');
-  state.draft = pastedText.getValue();
-  state.draftSource = normalizeDraftSource(item.requestSource);
-  state.rewoundCommand = null;
-  state.videoDraft = item.pageCommand?.kind === 'video-notes' && !item.pageCommand?.rejectionReason
-    ? { target: structuredClone(item.pageCommand.target), illustration: item.pageCommand.illustration || 'off' }
-    : null;
-  state.attachments = item.attachments || [];
+  if (!recallQueuedDraft({ state, input, pastedText, notify: toast, setPageSelection })) return;
   renderAttachments();
-  setPageSelection(item.selection || null);
   resizeInput();
   updateComposer();
   renderQueueBar();
   input.focus();
+  void processQueue();
 }
 
 async function processQueue() { return application.conversations.processQueue(); }
@@ -564,11 +553,11 @@ const messageRewind = createMessageRewind({
     state.draftPageTarget = draft.rewoundCommand ? { ...draft.rewoundCommand.pageCommand.target } : null;
     state.attachments = draft.attachments;
     state.directModelRequest = '';
-    state.directReplaceReply = false;
     if (draft.rewoundCommand) agentSlot?.setMode(false);
     state.lastSentFingerprint = '';
     state.lastSentAt = 0;
     renderAttachments();
+    state.suppressedWebSelection = null;
     setPageSelection(draft.selection);
     resizeInput();
     input.focus();
@@ -757,6 +746,7 @@ function rememberConversationSkill(snapshot) {
 function summarizeConversationForReturn(conversation) {
   if (!conversation?.id) return null;
   const msgs = Array.isArray(conversation.messages) ? conversation.messages : [];
+  if (!msgs.length) return null;
   const firstUser = msgs.find(m => m?.role === 'user');
   const lastMsg = [...msgs].reverse().find(m => m?.content || m?.displayContent);
   const rawTitle = String(conversation.title || '').trim();
@@ -776,21 +766,21 @@ function summarizeConversationForReturn(conversation) {
     : '';
   const preview = rawPreview
     ? (rawPreview.length > 72 ? `${rawPreview.slice(0, 72).trimEnd()}…` : rawPreview)
-    : '空白新对话';
+    : '已有对话内容';
   return {
     id: conversation.id,
     title,
     preview,
     turnCount: msgs.filter(m => m?.role === 'user').length,
+    hasMessages: true,
     isTemporary: conversation.storage === 'temporary',
-    snapshot: conversation.storage === 'temporary' && !msgs.length ? conversation : null,
   };
 }
 
 function renderPreviousChatButton() {
   if (!previousChatWrap || !previousChatBtn || !previousChatTip) return;
   const target = previousConversationSwitch;
-  const visible = Boolean(target?.id && target.id !== state.conversation?.id);
+  const visible = Boolean(target?.id && target.hasMessages && target.id !== state.conversation?.id);
   previousChatWrap.hidden = !visible;
   if (!visible) {
     previousChatTip.hidden = true;
@@ -811,8 +801,11 @@ function showConversation(conversation) {
   const nextHasMessages = Boolean(conversation?.messages?.length);
   const switchingConversation = Boolean(prev?.id && conversation?.id && prev.id !== conversation.id);
   if (switchingConversation) {
-    if (!prevHasMessages && !nextHasMessages) previousConversationSwitch = null;
-    else previousConversationSwitch = summarizeConversationForReturn(prev);
+    if (prevHasMessages) {
+      previousConversationSwitch = summarizeConversationForReturn(prev);
+    } else if (!nextHasMessages || previousConversationSwitch?.id === conversation.id) {
+      previousConversationSwitch = null;
+    }
   }
   draftModelSelection = null;
   draftConversationSkill = null;
@@ -985,6 +978,7 @@ function setPageSelection(value) {
     const { webpageSelection: attachedWeb, ...quoteOnly } = next;
     if (attachedWeb) {
       state.webpageSelection = attachedWeb;
+      state.suppressedWebSelection = null;
     } else if (state.pageSelection && state.pageSelection.source !== 'conversation') {
       state.webpageSelection = state.pageSelection;
     }
@@ -1002,6 +996,7 @@ function setPageSelection(value) {
   if (!next && canCheckTabOwnership && state.webpageSelection
     && !pageSelectionBelongsToTab(state.webpageSelection, state.activePageSignal)) {
     state.webpageSelection = null;
+    state.suppressedWebSelection = null;
     if (state.pageSelection?.source !== 'conversation') {
       state.pageSelection = null;
       state.articleQuoteDraftOwnerId = null;
@@ -1009,6 +1004,12 @@ function setPageSelection(value) {
     renderPageSelection();
     updateComposer();
     return;
+  }
+  if (!next) {
+    state.suppressedWebSelection = null;
+  } else if (state.suppressedWebSelection && typeof pageSelectionMatches === 'function') {
+    if (pageSelectionMatches(next, state.suppressedWebSelection)) return;
+    state.suppressedWebSelection = null;
   }
   if (state.pageSelection?.source === 'conversation') {
     if (JSON.stringify(next) === JSON.stringify(state.webpageSelection || null)) return;
@@ -1030,9 +1031,13 @@ function activeWebSelection() {
   return state.pageSelection?.text ? state.pageSelection : (state.webpageSelection?.text ? state.webpageSelection : null);
 }
 
-function clearWebSelection() {
+function clearWebSelection(targetSelection = null) {
+  const submittedTarget = targetSelection && typeof targetSelection === 'object' && !('preventDefault' in targetSelection)
+    ? normalizePageSelection(targetSelection)
+    : null;
   selectionClearing = true;
   state.webpageSelection = null;
+  state.suppressedWebSelection = submittedTarget || null;
   if (state.pageSelection?.source !== 'conversation') {
     state.pageSelection = null;
     state.articleQuoteDraftOwnerId = null;
@@ -1041,9 +1046,13 @@ function clearWebSelection() {
   updateComposer();
   try {
     chrome.runtime.sendMessage({ type: 'CLEAR_PAGE_SELECTION' }).catch(() => {});
-    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-      if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: 'CLEAR_PAGE_SELECTION' }).catch(() => {});
-    });
+    if (Number.isInteger(submittedTarget?.tabId)) {
+      chrome.tabs.sendMessage(submittedTarget.tabId, { type: 'CLEAR_PAGE_SELECTION' }).catch(() => {});
+    } else {
+      chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+        if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: 'CLEAR_PAGE_SELECTION' }).catch(() => {});
+      });
+    }
   } finally {
     setTimeout(() => { selectionClearing = false; }, 700);
   }
@@ -1077,11 +1086,11 @@ function toggleAttachMenu(open = $('#attach-menu').hidden) {
 
 async function addAttachments(files, kind, extra = null) {
   const selected = Array.from(files || []);
-  if (!selected.length || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return;
-  const errorForDraft = () => pastedText.enabled && kind !== 'image' ? '生成图片只支持添加参考图。'
-    : attachmentInputError(kind, { agentMode: agentSlot?.isMode(), supportsVision: pastedText.enabled || hasVision() });
-  const error = errorForDraft();
-  if (error) { toast(error, 'error'); return; }
+  if (!selected.length || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return 0;
+  const errorForDraft = fileKind => pastedText.enabled && fileKind !== 'image' ? '生成图片只支持添加参考图。'
+    : attachmentInputError(fileKind, { agentMode: agentSlot?.isMode(), supportsVision: pastedText.enabled || hasVision() });
+  const error = kind && errorForDraft(kind);
+  if (error) { toast(error, 'error'); return 0; }
   const operation = visualPreparation.start();
   const conversationId = state.conversation?.id;
   toggleAttachMenu(false);
@@ -1089,9 +1098,12 @@ async function addAttachments(files, kind, extra = null) {
   try {
     for (const file of selected) {
       try {
-        const prepared = await operation.wait(prepareAttachment(file, kind));
+        const fileKind = kind || (file.type.startsWith('image/') ? 'image' : 'document');
+        const initialError = errorForDraft(fileKind);
+        if (initialError) throw new Error(initialError);
+        const prepared = await operation.wait(prepareAttachment(file, fileKind));
         if (extra && typeof extra === 'object') Object.assign(prepared, extra);
-        const currentError = errorForDraft();
+        const currentError = errorForDraft(fileKind);
         if (currentError) throw new Error(currentError);
         if (pastedText.enabled) imageReferenceForGeneration([...state.attachments, prepared]);
         const limit = pastedText.enabled ? 1 : agentSlot?.isMode() ? 3 : ATTACHMENT_LIMIT;
@@ -1108,8 +1120,10 @@ async function addAttachments(files, kind, extra = null) {
       }
     }
     if (added) input.focus();
+    return added;
   } catch (error) { if (error.name !== 'AbortError') toast(error.message, 'error'); }
-  finally { operation.finish(); }
+  finally { operation.finish(); void processQueue(); }
+  return 0;
 }
 
 async function captureVisiblePage() {
@@ -1657,7 +1671,10 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   const latestMessageRole = conversation?.messages.at(-1)?.role || '';
   syncReadingCompanion(latestAssistant);
   const { snapshot: windowSnapshot, items: visibleItems } = messageWindow.sliceMessages(conversation);
-  if (motion.scene === 'history') messagesElement.replaceChildren();
+  if (motion.scene === 'history') {
+    disposeChartsIn(messagesElement);
+    messagesElement.replaceChildren();
+  }
   const existing = new Map([...messagesElement.children].map(article => [article.dataset.messageId, article]));
   let cursor = messagesElement.firstElementChild;
   for (const { index, message } of visibleItems) {
@@ -1676,6 +1693,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   while (cursor) {
     const discarded = cursor;
     cursor = discarded.nextElementSibling;
+    disposeChartsIn(discarded);
     discarded.remove();
   }
   renderMessageWindowBars(windowSnapshot, hasMessages);
@@ -1698,7 +1716,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   renderContextUsage();
   updatePageToolbar();
   updateComposer();
-  if (scroll && hasMessages) scrollToLatest(false);
+  if (scroll && hasMessages) scrollToLatest(true);
   updateLatestVisibility();
   if (conversationMotion.finish(motion)) {
     sendMotion.accepted();
@@ -2193,6 +2211,8 @@ async function newConversation(groupId = null) {
         Object.assign(currentTemporary, { storage: saved.storage || 'local', syncStatus: saved.syncStatus,
           syncError: saved.syncError || '', syncDirectoryName: saved.syncDirectoryName || '' });
         if (saved.storageGeneration) currentTemporary.storageGeneration = saved.storageGeneration;
+        if (saved.writeRevision != null) currentTemporary.writeRevision = saved.writeRevision;
+        if (saved.writeTimelineRevision != null) currentTemporary.writeTimelineRevision = saved.writeTimelineRevision;
         renderStorageBadge();
         toast(saved.syncStatus === 'pending' ? '上一条对话已保存在浏览器，等待同步到文件夹。' : '上一条对话已保存到本地文件夹。');
       }
@@ -2256,6 +2276,21 @@ async function ensureConversation(signal) {
   return conversation;
 }
 
+const conversationSaveRevisions = new WeakMap();
+function projectConversationStorageStatus(conversationId, saved = {}) {
+  const conversation = state.conversation;
+  if (conversation?.id !== conversationId) return;
+  const revision = saved.writeRevision;
+  if (Number.isSafeInteger(revision)) {
+    if (revision < Math.max(conversation.writeRevision || 0, conversationSaveRevisions.get(conversation) || 0)) return;
+    conversationSaveRevisions.set(conversation, revision);
+  }
+  conversation.syncStatus = saved.syncStatus || 'synced';
+  conversation.syncError = saved.syncError || '';
+  conversation.syncDirectoryName = saved.syncDirectoryName || '';
+  renderStorageBadge();
+}
+
 const conversationSaver = createConversationSaver({
   getConversation: () => state.conversation,
   loadConversation,
@@ -2265,12 +2300,7 @@ const conversationSaver = createConversationSaver({
   now,
   onSaved: (conversationId, saved) => {
     observeConversationSaveDiagnostic(recordDiagnostic, conversationId, saved);
-    if (state.conversation?.id === conversationId) {
-      state.conversation.syncStatus = saved?.syncStatus || 'synced';
-      state.conversation.syncError = saved?.syncError || '';
-      state.conversation.syncDirectoryName = saved?.syncDirectoryName || '';
-      renderStorageBadge();
-    }
+    projectConversationStorageStatus(conversationId, saved);
   },
   onError: (conversationId, error) => {
     safeDiagnostic(recordDiagnostic, { event: 'storage.failed', source: 'storage', level: 'error', context: { conversationId }, data: { stage: 'saving' }, error: diagnosticFailure(error) });
@@ -2324,8 +2354,13 @@ historySidebar = createHistorySidebar({
     await awaitWithTimeout(state.saveQueue, { timeoutMs: 10000, message: '等待会话保存超时，尚未开始删除。' });
     const currentReason = historyDeletionBlocked(ids); if (currentReason) throw new Error(currentReason);
     const result = await trashSavedConversations(ids);
+    const trashedIds = [...result.deletedIds, ...result.pendingIds];
+    if (previousConversationSwitch?.id && trashedIds.includes(previousConversationSwitch.id)) {
+      previousConversationSwitch = null;
+      renderPreviousChatButton();
+    }
     if (!startupController.signal.aborted && state.conversation === original
-      && [...result.deletedIds, ...result.pendingIds].includes(original?.id)) {
+      && trashedIds.includes(original?.id)) {
       deletedActiveConversationId = state.conversation.id;
       showConversation(null); state.pendingPage = null;
       renderConversation();
@@ -2463,6 +2498,22 @@ const modelGateway = createModelGateway({ onEvent: event => {
   observeModelDiagnostic(recordDiagnostic, event);
   contextUsageTracker.observe(event);
 } });
+function projectConversationAutoTitle({ conversationId, title, autoTitle }) {
+  if (historyOrganization?.titles?.[conversationId]) return;
+  const conversation = state.conversation;
+  if (conversation?.id === conversationId) {
+    const currentTurns = conversation.autoTitle?.turns || 0;
+    const incomingTurns = autoTitle?.turns || 0;
+    if (incomingTurns > currentTurns || (incomingTurns === currentTurns
+      && String(autoTitle?.updatedAt || '') >= String(conversation.autoTitle?.updatedAt || ''))) {
+      conversation.title = title;
+      conversation.autoTitle = autoTitle;
+      renderConversation();
+    }
+  }
+  void refreshHistory().catch(() => {});
+}
+
 const backgroundReplyClient = typeof chrome !== 'undefined' && chrome.runtime?.connect
   ? createBackgroundReplyClient({
     connect: options => chrome.runtime.connect(options),
@@ -2473,11 +2524,12 @@ const backgroundReplyClient = typeof chrome !== 'undefined' && chrome.runtime?.c
     onDecorated: ({ ref, assistant }) => {
       if (!ref || !assistant || state.conversation?.id !== ref.conversationId) return;
       const target = state.conversation.messages.find(item => item.id === ref.assistantId && item.role === 'assistant');
-      if (!target) return;
+      if (!target || target.runId !== ref.runId || target.turnId !== ref.turnId) return;
       if (Array.isArray(assistant.suggestions)) target.suggestions = structuredClone(assistant.suggestions);
       if (assistant.illustration) target.illustration = structuredClone(assistant.illustration);
       if (assistant.videoIllustration) target.videoIllustration = structuredClone(assistant.videoIllustration);
       if (Array.isArray(assistant.attachments)) target.attachments = structuredClone(assistant.attachments);
+      target.runRevision = Math.max(target.runRevision || 0, assistant.runRevision || 0);
       renderConversation();
     },
     onContextSummary: ({ conversationId, contextSummary }) => {
@@ -2486,30 +2538,16 @@ const backgroundReplyClient = typeof chrome !== 'undefined' && chrome.runtime?.c
         refreshContextUsage();
       }
     },
-    onAutoTitleUpdated: ({ conversationId, title, autoTitle }) => {
-      if (historyOrganization?.titles?.[conversationId]) return;
-      if (state.conversation?.id === conversationId) {
-        state.conversation.title = title;
-        state.conversation.autoTitle = autoTitle;
-        renderConversation();
-      }
-      const existing = Array.isArray(state.conversations)
-        ? state.conversations.find(item => item.id === conversationId)
-        : null;
-      if (existing) {
-        existing.title = title;
-        renderHistoryList();
-      } else {
-        void refreshHistory().catch(() => {});
-      }
+    onAutoTitleUpdated: projectConversationAutoTitle,
+    onRunsChanged: ({ recentRuns }) => {
+      const conversation = state.conversation;
+      const settled = recentRuns.find(item => item.ref?.conversationId === conversation?.id);
+      if (!settled || !conversation?.messages.some(message => message.id === settled.ref.assistantId
+        && message.runId === settled.ref.runId && message.errorCode === 'BACKGROUND_CONNECTION_LOST')) return;
+      if (application.reconcileBackgroundRun(conversation)?.status === 'settled') renderConversation();
     },
-    onSaved: ({ conversationId, syncStatus, syncError, syncDirectoryName }) => {
-      if (state.conversation?.id === conversationId) {
-        state.conversation.syncStatus = syncStatus || 'synced';
-        state.conversation.syncError = syncError || '';
-        state.conversation.syncDirectoryName = syncDirectoryName || '';
-        renderStorageBadge();
-      }
+    onSaved: ({ conversationId, ...saved }) => {
+      projectConversationStorageStatus(conversationId, saved);
       void refreshHistory().catch(() => {});
     },
   })
@@ -2583,31 +2621,20 @@ const application = createSidepanelApplication({
   autoTitleEnabled: () => true,
   loadConversation,
   writeConversation: saveConversationByStorage,
+  updateConversation: updateConversationByStorage,
   isManuallyRenamed: id => Boolean(historyOrganization?.titles?.[id]),
-  onAutoTitleUpdated: ({ conversationId, title, autoTitle }) => {
-    if (historyOrganization?.titles?.[conversationId]) return;
-    if (state.conversation?.id === conversationId) {
-      state.conversation.title = title;
-      state.conversation.autoTitle = autoTitle;
-      renderConversation();
-    }
-    const existing = Array.isArray(state.conversations)
-      ? state.conversations.find(item => item.id === conversationId)
-      : null;
-    if (existing) {
-      existing.title = title;
-      renderHistoryList();
-    } else {
-      void refreshHistory().catch(() => {});
-    }
-  },
+  onAutoTitleUpdated: projectConversationAutoTitle,
   browser: {
     queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab || null),
     sendMessage: message => chrome.runtime.sendMessage(message),
     connect: options => chrome.runtime.connect(options),
   },
   ensureConversation, ensureConfigured, saveCurrent, scheduleSave, getDirectoryInfo,
-  promoteTemporaryConversation, readCurrentPageForRequest, autoVisualAttachments, enhancePageReading,
+  promoteTemporaryConversation: (conversation, { signal } = {}) => conversationSaver.enqueue(() => {
+    signal?.throwIfAborted();
+    return promoteTemporaryConversation(conversation);
+  }),
+  readCurrentPageForRequest, autoVisualAttachments, enhancePageReading,
   activeChatProfile, profileFor: chatRequestProfile,
   conversationTitle, hasVision, makeId, now, truncateText,
 });
@@ -2885,7 +2912,22 @@ application.subscribe(event => {
   if (typeof selectionChats !== 'undefined') for (const chat of selectionChats) chat.sync();
   if (event.type === 'draft') { pastedText.setValue(state.draft || ''); resizeInput(); }
   else if (event.type === 'attachments') renderAttachments();
-  else if (event.type === 'selection') renderPageSelection();
+  else if (event.type === 'selection') {
+    if (event.restored) state.suppressedWebSelection = null;
+    renderPageSelection();
+    updateComposer();
+  }
+  else if (event.type === 'selection-submitted') {
+    const usedWebSelection = event.selection?.source === 'conversation'
+      ? event.selection.webpageSelection
+      : event.selection;
+    if (usedWebSelection?.text) {
+      const currentWebSelection = activeWebSelection();
+      if (!currentWebSelection || shouldReleaseSelection(currentWebSelection, usedWebSelection)) {
+        clearWebSelection(usedWebSelection);
+      }
+    }
+  }
   else if (event.type === 'composer') updateComposer();
   else if (event.type === 'queue') renderQueueBar();
   else if (event.type === 'context') { renderContextChip(); refreshContextUsage(); }
@@ -2925,7 +2967,7 @@ application.subscribe(event => {
       : event.selectionUsed;
     const currentWebSelection = activeWebSelection();
     if (usedWebSelection && currentWebSelection && shouldReleaseSelection(currentWebSelection, usedWebSelection)) {
-      clearWebSelection();
+      clearWebSelection(usedWebSelection);
     }
     renderConversation(); refreshContextUsage(); void refreshHistory().catch(() => {});
   } else if (event.type === 'run:terminal') {
@@ -2974,17 +3016,25 @@ async function compressContext(conversation, beforeAssistantId, options) {
 }
 
 async function sendMessage(text = pastedText.getValue(), options = {}) {
+  const summaryDraft = pastedText.enabled && text === pastedText.getValue() ? pastedText.getPrompt() : text;
+  if (!options.fromQueue && !options.requirePage && !options.pageCommand && /^\/sum$/i.test(String(summaryDraft).trim())) {
+    return summarizePage({ fromSlash: true });
+  }
   if (!options.fromQueue && state.fundMode && !options.agentTask && !options.pageCommand) {
+    const conversation = state.conversation;
+    const selectedSkillId = state.fundSkillId;
+    const turnSkillId = options.fundSkillId ?? selectedSkillId ?? '';
     const configured = await fundModeUi?.ensureConfigured?.();
+    if (state.conversation !== conversation || !state.fundMode) return;
+    if (options.requirePage && state.disablePageContext) { toast('请先开启“基于当前页”。'); return; }
     if (!configured) {
       toast('尚未检测到可用的盈米 MCP 密钥；请在设置页「基金研究」填写个人密钥，或检查账号后台默认盈米配置。', 'error');
       return;
     }
-    const turnSkillId = options.fundSkillId || state.fundSkillId || '';
-    if (turnSkillId) options = { ...options, fundSkillId: turnSkillId };
-    if (state.fundSkillId) fundModeUi?.setSkill?.('');
+    options = { ...options, fundMode: true, fundSkillId: turnSkillId };
+    if (selectedSkillId && state.fundSkillId === selectedSkillId) fundModeUi?.setSkill?.('');
   }
-  if (!options.fromQueue && state.pageSelection?.source === 'conversation') {
+  if (!options.fromQueue && !options.requirePage && state.pageSelection?.source === 'conversation') {
     const webSelection = state.webpageSelection?.text ? state.webpageSelection : null;
     if (webSelection) {
       const cloneSelection = value => (typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
@@ -3063,9 +3113,7 @@ async function sendMessage(text = pastedText.getValue(), options = {}) {
       attachments: state.attachments, selection: choiceSelection,
       independent: Boolean(normalizeDraftSource(state.draftSource)) || options.directModelRequest === true
         || state.directModelRequest === String(text).trim(), agentMode: Boolean(options.agentTask || agentSlot?.isMode()) })) {
-    const replaceActiveReply = state.directReplaceReply === true;
-    state.directReplaceReply = false;
-    pageQuestionChoice.offer(text, { ...options, replaceActiveReply });
+    pageQuestionChoice.offer(text, options);
     return;
   }
   pageQuestionChoice.clear();
@@ -3074,30 +3122,14 @@ async function sendMessage(text = pastedText.getValue(), options = {}) {
 
 function stopActiveReply() { return application.conversations.stopActiveReply(); }
 
-let lastSummarizeAt = 0;
-async function summarizePage() {
-  const nowTs = Date.now();
-  if (nowTs - lastSummarizeAt < 500) return;
-  lastSummarizeAt = nowTs;
-  if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy() || agentSlot?.isMode() || !state.ready) {
-    toast('正在生成中，请等待完成或点击停止。', 'error');
-    return;
-  }
-  if (state.disablePageContext) {
-    toast('页面读取已关闭，请先开启输入框中的页面开关。');
-    return;
-  }
-  if (!state.activePageSignal || !isReadablePageUrl(state.activePageSignal.url)) {
-    toast('当前页面没有可读取的正文。');
-    return;
-  }
-  const summaryPrompt = (!normalizeDraftSource(state.draftSource) && pastedText.getValue().trim())
-    || '请总结这个网页的主要内容、核心观点和关键结论。用简洁清晰的 Markdown 组织回答。';
-  state.draftSource = null;
-  state.rewoundCommand = null;
-  state.lastSentFingerprint = '';
-  await sendMessage(summaryPrompt, { requirePage: true });
-}
+const summarizePage = createPageSummaryCommand({ state, getDraft: () => pastedText.getValue(), send: sendMessage,
+  consumeSlash: () => {
+    if (parseSlashQuery(input.value.trim()) === null) return;
+    input.value = '';
+    pastedText.handleInput();
+    if (typeof slashCommands !== 'undefined') slashCommands.close();
+  },
+  notify: toast, modeBlockReason: composerModeBlockReason, isAgentBusy: () => agentSlot?.isBusy() });
 
 async function switchToActivePage() {
   if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy() || !state.ready) return;
@@ -3211,7 +3243,6 @@ function activateImageDraft(reference, { prompt = '', focusComposer = false } = 
     state.rewoundCommand = null;
     state.videoDraft = null;
     state.directModelRequest = '';
-    state.directReplaceReply = false;
     state.contextUsageScope = 'preview';
     pageQuestionChoice.clear();
     renderPageSelection();
@@ -3248,7 +3279,6 @@ function activateVideoDraft({ target, illustration = 'off' } = {}) {
   state.draftSource = null;
   state.rewoundCommand = null;
   state.directModelRequest = '';
-  state.directReplaceReply = false;
   state.videoDraft = { target: structuredClone(target), illustration };
   pageQuestionChoice.clear();
   renderPageSelection();
@@ -3265,9 +3295,11 @@ const multiTabCompare = createMultiTabCompare({
   sendMessage: message => chrome.runtime.sendMessage(message),
   notify: (msg, kind) => toast(msg, kind),
   onApply: async formatted => {
+    const owner = state.conversation;
     const file = new File([formatted.text], formatted.name, { type: 'text/markdown' });
-    await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' });
-    if (formatted.prompt && !String(input.value || '').trim()) {
+    const added = await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' });
+    if (!added || state.conversation !== owner) return;
+    if (formatted.prompt && !pastedText.getValue().trim()) {
       pastedText.setValue(formatted.prompt);
       state.draft = pastedText.getValue();
       resizeInput();
@@ -3288,19 +3320,26 @@ $('#multi-tab-compare-button')?.addEventListener('click', () => {
 });
 function applyFundScenario(scenario) {
   if (!scenario) return;
+  const page = state.activePageSignal;
+  if (scenario.requirePage && !isReadablePageUrl(page?.url)) {
+    toast('当前页面没有可读取的正文。');
+    return;
+  }
   if (scenario.skillId) fundModeUi?.setSkill?.(scenario.skillId);
   pastedText.setValue(scenario.prompt || '');
   state.draft = pastedText.getValue();
-  if (scenario.requirePage) {
-    state.pageContextPreference = true;
-    state.disablePageContext = false;
-    syncPageToggleControl();
-  }
+  if (scenario.requirePage) setPageMode(true);
   resizeInput();
   updateComposer();
   if (scenario.autoSend) {
+    const pageTargetPromise = scenario.requirePage ? capturePageTarget({
+      queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
+      sendMessage: message => chrome.runtime.sendMessage(message),
+      expectedTarget: page,
+    }) : null;
+    pageTargetPromise?.catch(() => {});
     void sendMessage(scenario.prompt, {
-      ...(scenario.requirePage ? { pageContextEnabled: true } : {}),
+      ...(pageTargetPromise ? { pageTargetPromise, requirePage: true } : {}),
       ...(scenario.skillId ? { fundSkillId: scenario.skillId } : {}),
     });
   } else {
@@ -3391,6 +3430,7 @@ const slashCommands = createSlashCommandPalette({
     ];
   },
   onExecute: item => {
+    if (item.id === 'sum') { void summarizePage({ fromSlash: true }); return; }
     const slashConflictTarget = item.id === 'fund' && !state.fundMode ? 'fund'
       : item.id === 'compare' ? 'compare'
         : item.id === 'img' && !pastedText.enabled ? 'image'
@@ -3415,20 +3455,6 @@ const slashCommands = createSlashCommandPalette({
     if (item.id === 'img') { activateImageDraft(); return; }
     if (item.id === 'video') { void videoNotesEntry?.activate(); return; }
     if (item.id === 'new') { $('#new-chat')?.click(); return; }
-    if (item.id === 'sum') {
-      const summarizeBtn = $('#summarize-page');
-      if (summarizeBtn && !summarizeBtn.hidden && !summarizeBtn.disabled) {
-        summarizeBtn.click();
-      } else {
-        pastedText.setValue('请总结当前网页的核心内容与关键要点。');
-        state.draft = pastedText.getValue();
-        state.pageContextPreference = true;
-        state.disablePageContext = false;
-        resizeInput();
-        updateComposer();
-        sendMessage();
-      }
-    }
   },
 });
 const tabMention = createTabMentionPalette({
@@ -3560,11 +3586,7 @@ $('#composer').addEventListener('drop', (event) => {
   if (!event.dataTransfer?.files.length) return;
   event.preventDefault();
   $('#composer').classList.remove('is-dragging');
-  const files = Array.from(event.dataTransfer.files);
-  const images = files.filter((file) => file.type.startsWith('image/'));
-  const documents = files.filter((file) => !file.type.startsWith('image/'));
-  if (images.length) addAttachments(images, 'image');
-  if (documents.length) addAttachments(documents, 'document');
+  void addAttachments(event.dataTransfer.files);
 });
 $('#new-chat').addEventListener('click', () => {
   if (!historyMutationBusy) void newConversation().catch(error => toast(error.message || '新建对话失败。', 'error'));
@@ -3580,22 +3602,7 @@ previousChatBtn?.addEventListener('blur', () => { previousChatTip.hidden = true;
 previousChatBtn?.addEventListener('click', () => {
   previousChatTip.hidden = true;
   const target = previousConversationSwitch;
-  if (!target?.id || target.id === state.conversation?.id || historyMutationBusy) return;
-  if (target.snapshot && target.isTemporary && !target.turnCount) {
-    if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy()) {
-      toast('请先停止当前任务，再切换会话。');
-      return;
-    }
-    void historyNavigation.run(async operation => {
-      operation.commit(() => {
-        showConversation(target.snapshot);
-        state.pendingPage = null;
-        setHistoryOpen(false);
-        renderConversation();
-      });
-    }, { label: '返回上一次对话' }).catch(error => toast(error.message || '切换对话失败。', 'error'));
-    return;
-  }
+  if (!target?.id || !target.hasMessages || target.id === state.conversation?.id || historyMutationBusy) return;
   void selectConversation(target.id).catch(error => toast(error.message || '切换对话失败。', 'error'));
 });
 $('#setup-required').addEventListener('click', async (event) => {
@@ -3642,23 +3649,28 @@ $('#context-usage-scope').addEventListener('change', event => {
 });
 $('#save-conversation').addEventListener('click', async () => {
   if (historyMutationBusy) { toast('正在整理历史对话，请稍后保存。'); return; }
-  if (!state.conversation || state.conversation.storage === 'local') return;
-  let storage = await getDirectoryInfo();
-  if (!storage.granted && storage.configured) {
-    renderLocalPrompt();
-    toast('本地文件夹权限已失效，请先点击上方的“恢复权限”。', 'error');
-    return;
+  const conversation = state.conversation;
+  try {
+    const result = await saveConversationManually({ conversation, saver: conversationSaver,
+      getDirectoryInfo, promote: promoteTemporaryConversation, signal: startupController.signal });
+    if (!result || startupController.signal.aborted) return;
+    if (result.status === 'needs-permission') {
+      if (state.conversation !== conversation) return;
+      if (result.configured) {
+        renderLocalPrompt();
+        toast('本地文件夹权限已失效，请先点击上方的“恢复权限”。', 'error');
+      } else {
+        toast('请先在设置中授权本地文件夹。');
+        chrome.runtime.openOptionsPage();
+      }
+      return;
+    }
+    if (state.conversation === conversation) renderConversation();
+    toast(result.saved.syncStatus === 'pending' ? '对话已保存到浏览器，等待同步到本地文件夹。' : '对话已保存到本地文件夹。');
+    await refreshHistory();
+  } catch (error) {
+    if (!startupController.signal.aborted) toast(error.message || '本地保存失败，请检查文件夹权限。', 'error');
   }
-  if (!storage.granted) {
-    toast('请先在设置中授权本地文件夹。');
-    chrome.runtime.openOptionsPage();
-    return;
-  }
-  const saved = await promoteTemporaryConversation(state.conversation);
-  Object.assign(state.conversation, saved);
-  renderConversation();
-  await refreshHistory();
-  toast('对话已保存到本地文件夹。');
 });
 $('#page-locate')?.addEventListener('click', openSourcePage);
 $('#page-locate')?.addEventListener('keydown', (event) => {
@@ -3797,7 +3809,7 @@ document.addEventListener('keydown', (event) => {
 
 $('#page-refresh')?.addEventListener('click', switchToActivePage);
 $('#locate-selection')?.addEventListener('click', () => { void pageSelectionLocator.locate(activeWebSelection()); });
-$('#clear-selection').addEventListener('click', clearWebSelection);
+$('#clear-selection').addEventListener('click', () => clearWebSelection());
 function renderAccountStatus() {
   const session = state.accountSession;
   const drawerBtn = $('#drawer-account-btn');
@@ -3975,15 +3987,14 @@ messagesElement.addEventListener('click', async (event) => {
       await regenerate(sourceAssistant.id);
       return;
     }
-    state.directReplaceReply = true;
     pastedText.setValue(tryNextChip.dataset.suggestion);
     state.draftSource = null;
     state.rewoundCommand = null;
     resizeInput();
     if (sourceAssistant.videoNotesOutcome === 'notes') {
       setPageSelection(null);
-      await sendMessage(undefined, { pageContextEnabled: false, agentTask: false });
-    } else await sendMessage();
+      await sendMessage(undefined, { pageContextEnabled: false, agentTask: false, replaceActiveReply: true });
+    } else await sendMessage(undefined, { replaceActiveReply: true });
     return;
   }
   const button = event.target.closest('[data-action]');
@@ -4202,7 +4213,11 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
     const nextSelection = changes.pageSelection.newValue;
     if (!nextSelection) {
       setPageSelection(null);
-    } else if (activeTabResolved && pageSelectionBelongsToTab(nextSelection, state.activePageSignal)) {
+    } else if (!selectionClearing && activeTabResolved && pageSelectionBelongsToTab(nextSelection, state.activePageSignal)) {
+      if (state.suppressedWebSelection && nextSelection.selectedAt
+        && nextSelection.selectedAt !== state.suppressedWebSelection.selectedAt) {
+        state.suppressedWebSelection = null;
+      }
       setPageSelection(nextSelection);
     }
   }
@@ -4220,6 +4235,7 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
 const startupController = new AbortController();
 window.addEventListener('pagehide', () => {
   latestLayoutObserver.disconnect();
+  if (typeof messagesElement !== 'undefined') disposeChartsIn(messagesElement);
   disposeNextExploration();
   conversationMotion.dispose();
   sendMotion.dispose();
@@ -4267,25 +4283,12 @@ window.addEventListener('pagehide', () => {
   if (typeof visualPreparation !== 'undefined') visualPreparation.cancel();
   if (typeof cancelPendingWindowLoad === 'function') cancelPendingWindowLoad();
   startupController.abort();
-  const preserveBackground = typeof application?.hasActiveBackgroundRun === 'function' && application.hasActiveBackgroundRun();
-  application.dispose(preserveBackground ? { preserveBackground: true } : undefined);
+  application.dispose({ preserveBackground: true });
   void composition.dispose();
-  if (!preserveBackground) {
-    state.controller?.abort();
-    state.submissionController?.abort();
-    state.compressionController?.abort();
-  }
   clearInterval(state.selectionPoll);
   replyClock.stop();
   conversationSaver.flush();
   if (typeof turnNavigator !== 'undefined') turnNavigator.dispose();
-  if (!preserveBackground && state.conversation && state.activeAssistantId) {
-    const streaming = find(state.conversation.messages, (message) => message.id === state.activeAssistantId);
-    if (streaming?.status === 'streaming') streaming.status = 'stopped';
-    state.conversation.updatedAt = now();
-    const snapshot = structuredClone(state.conversation);
-    state.saveQueue = state.saveQueue.catch(() => {}).then(() => saveConversationByStorage(snapshot)).catch(() => {});
-  }
 });
 
 async function initialize() {
@@ -4335,56 +4338,51 @@ async function initialize() {
     if (typeof renderAccountStatus === 'function') renderAccountStatus();
     const themePromise = initTheme(startupController.signal);
     themePromise.catch(() => {});
-    showConversation(temporary);
-    const temporaryBg = typeof application?.reconcileBackgroundRun === 'function'
-      ? application.reconcileBackgroundRun(state.conversation) : null;
-    if (state.conversation?.messages?.some((message) => message.status === 'streaming' && message.id !== temporaryBg?.ref?.assistantId)) {
-      state.conversation.messages.forEach((message) => {
-        if (message.id !== temporaryBg?.ref?.assistantId) settleInterruptedReply(message, { aborted: true });
-      });
-      await waitStartup(saveCurrent(), '保存恢复后的会话');
-    }
-    if (!state.conversation) {
-      let savedPreference = null;
-      if (chrome.storage?.local) {
-        try {
-          savedPreference = await awaitWithTimeout(
-            chrome.storage.local.get(LAST_ACTIVE_CONVERSATION_KEY),
-            { signal: startupController.signal, timeoutMs: 2000 },
-          );
-        } catch (error) {
-          if (startupController.signal.aborted) throw error;
-        }
+    let savedPreference = null;
+    if (chrome.storage?.local) {
+      try {
+        savedPreference = await awaitWithTimeout(
+          chrome.storage.local.get(LAST_ACTIVE_CONVERSATION_KEY),
+          { signal: startupController.signal, timeoutMs: 2000 },
+        );
+      } catch (error) {
+        if (startupController.signal.aborted) throw error;
       }
-      const pref = preferredStartupConversationId(savedPreference);
-      let restoredConversation = null;
-      if (pref.hasPreference) {
-        if (pref.conversationId) {
+    }
+    const pref = preferredStartupConversationId(savedPreference);
+    let initialConversation = null;
+    if (pref.hasPreference) {
+      if (pref.conversationId) {
+        if (temporary?.id === pref.conversationId) {
+          initialConversation = temporary;
+        } else {
           try {
-            restoredConversation = await waitStartup(loadConversation(pref.conversationId), '恢复上次会话');
+            initialConversation = await waitStartup(loadConversation(pref.conversationId), '恢复上次会话');
           } catch (error) {
             if (startupController.signal.aborted) throw error;
           }
         }
-      } else {
-        const conversations = await waitStartup(listSavedConversations(), '读取会话目录');
-        state.conversations = conversations;
-        const decision = startupConversationTarget(savedPreference, conversations);
-        if (decision.conversationId) {
-          restoredConversation = await waitStartup(loadConversation(decision.conversationId), '恢复会话');
-        }
+      } else if (temporary?.messages?.length) {
+        initialConversation = temporary;
       }
-      if (restoredConversation) {
-        showConversation(restoredConversation);
-        const restoredBg = typeof application?.reconcileBackgroundRun === 'function'
-          ? application.reconcileBackgroundRun(state.conversation) : null;
-        if (state.conversation?.messages.some((message) => message.status === 'streaming' && message.id !== restoredBg?.ref?.assistantId)) {
-          state.conversation.messages.forEach((message) => {
-            if (message.id !== restoredBg?.ref?.assistantId) settleInterruptedReply(message, { aborted: true });
-          });
-          await waitStartup(saveCurrent(), '保存恢复后的会话');
-        }
+    } else if (temporary) {
+      initialConversation = temporary;
+    } else {
+      const conversations = await waitStartup(listSavedConversations(), '读取会话目录');
+      state.conversations = conversations;
+      const decision = startupConversationTarget(savedPreference, conversations);
+      if (decision.conversationId) {
+        initialConversation = await waitStartup(loadConversation(decision.conversationId), '恢复会话');
       }
+    }
+    showConversation(initialConversation);
+    const restoredBg = typeof application?.reconcileBackgroundRun === 'function'
+      ? application.reconcileBackgroundRun(state.conversation) : null;
+    if (state.conversation?.messages?.some((message) => message.status === 'streaming' && message.id !== restoredBg?.ref?.assistantId)) {
+      state.conversation.messages.forEach((message) => {
+        if (message.id !== restoredBg?.ref?.assistantId) settleInterruptedReply(message, { aborted: true });
+      });
+      await waitStartup(saveCurrent(), '保存恢复后的会话');
     }
     application.reconcileIllustrations(state.conversation);
     await themePromise;
@@ -4392,7 +4390,7 @@ async function initialize() {
     state.ready = true;
     selectionExplainActionReady = true;
     renderWelcomePrompts();
-    renderConversation();
+    renderConversation({ scroll: Boolean(state.conversation?.messages?.length) });
     selectionExplainAction.receive(session?.[PAGE_SELECTION_ACTION_KEY]);
     selectionExplainAction.retry();
     startSelectionSync();

@@ -34,7 +34,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   modelGateway = createModelGateway(), contextProviders = [],
   backgroundReply = null,
   textOnly = false, suggestionsEnabled = () => true,
-  autoTitleEnabled = () => false, loadConversation = null, writeConversation = null,
+  autoTitleEnabled = () => false, loadConversation = null, writeConversation = null, updateConversation = null,
   isManuallyRenamed = () => false, onAutoTitleUpdated = () => {},
   readVideoTranscript = (target, options) => readTranscriptFromPort(browser?.connect, target, options),
   scanVideo = (offer, options) => scanVideoPage(browser?.connect, offer, options),
@@ -44,10 +44,56 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   const publicResearch = createPublicResearchTransport(researchOptions);
   const listeners = new Set();
   const emit = event => { for (const listener of listeners) { try { listener(event); } catch {} } };
+  function persistBackgroundInterruption(conversationId, userId, message, { confirmed = false } = {}) {
+    return conversationSaver.enqueue(() => updateConversation(conversationId, current => {
+      const target = current.messages.find(item => item.id === message.id && item.role === 'assistant'
+        && item.runId === message.runId && item.turnId === message.turnId);
+      if (!target || target.terminalRunId || target.status === 'complete'
+        || !current.messages.some(item => item.id === userId && item.role === 'user')) return false;
+      for (const field of ['content', 'reasoning']) {
+        if (typeof message[field] === 'string' && message[field].startsWith(target[field] || '')) target[field] = message[field];
+      }
+      for (const field of ['requestPhase', 'requestPhaseDetail', 'phaseStartedAt', 'reasoningStartedAt', 'reasoningFinishedAt',
+        'errorCode', 'errorMessage', 'replyTiming']) {
+        if (message[field] === undefined) delete target[field];
+        else target[field] = structuredClone(message[field]);
+      }
+      target.status = message.status;
+      // A lost connection can precede a real worker terminal for this same run.
+      if (confirmed) {
+        target.terminalRunId = message.runId;
+        target.runRevision = Math.max(target.runRevision || 0, message.runRevision || 0);
+      }
+      return true;
+    }, { signal: AbortSignal.timeout(10000) }));
+  }
   const delegatedSaver = backgroundReply && conversationSaver ? {
     ...conversationSaver,
     schedule(conversation, options) {
-      if (backgroundReply.isDelegated?.(options?.message?.runId)) return null;
+      const message = options?.message;
+      if (updateConversation && message?.errorCode === 'BACKGROUND_CONNECTION_LOST' && message.status === 'error') {
+        void persistBackgroundInterruption(conversation.id, options.turn?.userId, structuredClone(message)).catch(error => {
+          emit({ type: 'notice', kind: 'error', conversationId: conversation.id,
+            message: `后台断线状态保存失败：${error?.message || '请重新打开原对话核对。'}` });
+        });
+        return null;
+      }
+      if (backgroundReply.isDelegated?.(message?.runId)) {
+        if (updateConversation && (message.illustration || message.videoIllustration)) {
+          const decoration = structuredClone(message);
+          void conversationSaver.enqueue(() => updateConversation(conversation.id, current => {
+            if (options.isCurrent && !options.isCurrent()) return false;
+            const target = current.messages.find(item => item.id === decoration.id);
+            if (target?.terminalRunId !== decoration.runId || target.status !== 'complete' || target.content !== decoration.content) return false;
+            for (const field of ['attachments', 'illustration', 'videoIllustration']) {
+              if (Object.hasOwn(decoration, field)) target[field] = decoration[field];
+            }
+            target.runRevision = Math.max(target.runRevision || 0, decoration.runRevision || 0);
+            return true;
+          }, { signal: AbortSignal.timeout(10000) })).catch(() => {});
+        }
+        return null;
+      }
       return conversationSaver.schedule(conversation, options);
     },
   } : conversationSaver;
@@ -98,6 +144,12 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
         suggestionsEnabled: Boolean(suggestionsEnabled()),
         autoTitleEnabled: !textOnly && Boolean(autoTitleEnabled()),
         isManuallyRenamed: Boolean(isManuallyRenamed(conversationId)),
+        onUnacceptedStart: updateConversation ? ({ uncertain = false } = {}) => {
+          const ref = options.run.ref;
+          const assistant = repository.get(ref)?.assistant;
+          if (assistant?.terminalRunId !== ref.runId || !['error', 'stopped'].includes(assistant.status)) return;
+          return persistBackgroundInterruption(conversationId, ref.userId, structuredClone(assistant), { confirmed: !uncertain });
+        } : undefined,
       });
     }
     return isImage ? generateImage(options) : chatService.generate(options);
@@ -125,6 +177,16 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     getConversation: () => state.conversation,
     loadConversation,
     writeConversation,
+    commitMetadata: updateConversation ? async ({ conversationId, title, autoTitle }) => {
+      const saved = await updateConversation(conversationId, current => {
+        if (isManuallyRenamed(conversationId) || current.titleSource === 'manual'
+          || (current.autoTitle?.turns || 0) >= autoTitle.turns) return false;
+        current.title = title;
+        current.autoTitle = autoTitle;
+        return true;
+      }, { signal: AbortSignal.timeout(10000) });
+      return Boolean(saved);
+    } : null,
     enqueueSave: conversationSaver?.enqueue ? operation => conversationSaver.enqueue(operation) : null,
     isManuallyRenamed,
     onTitleUpdated: onAutoTitleUpdated,
@@ -155,11 +217,13 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   function reconcileBackgroundRun(conversation) {
     if (!backgroundReply || !conversation?.id || !Array.isArray(conversation.messages)) return null;
     const activeRun = backgroundReply.getActiveRun?.(conversation.id);
-    if (activeRun && runner.active()?.ref?.runId !== activeRun.ref?.runId) {
+    const activeRunId = activeRun?.ref?.runId;
+    const releasedObserver = activeRunId && backgroundReply.wasDelegated?.(activeRunId) && !backgroundReply.isDelegated?.(activeRunId);
+    if (activeRun && !releasedObserver && runner.active()?.ref?.runId !== activeRunId) {
       const assistant = conversation.messages.find(item => item.id === activeRun.ref.assistantId && item.role === 'assistant');
       const user = conversation.messages.find(item => item.id === activeRun.ref.userId && item.role === 'user')
         || (assistant ? conversation.messages.slice(0, conversation.messages.indexOf(assistant)).findLast(item => item.role === 'user') : null);
-      if (assistant && user) {
+      if (assistant && user && (!assistant.runId || assistant.runId === activeRun.ref.runId)) {
         syncAssistantSnapshot(assistant, activeRun.assistant);
         assistant.status = 'streaming';
         if (activeRun.contextSummary) conversation.contextSummary = structuredClone(activeRun.contextSummary);
@@ -176,18 +240,29 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     const recentRun = backgroundReply.getRecentRun?.(conversation.id);
     if (recentRun?.ref?.assistantId && recentRun.assistant) {
       const assistant = conversation.messages.find(item => item.id === recentRun.ref.assistantId && item.role === 'assistant');
-      if (assistant && (
-        assistant.status === 'streaming'
+      const connectionLost = assistant?.errorCode === 'BACKGROUND_CONNECTION_LOST';
+      if (assistant && (!assistant.runId || assistant.runId === recentRun.ref.runId) && (
+        connectionLost || assistant.status === 'streaming'
         || assistant.status === 'stopped'
         || (assistant.runRevision || 0) < (recentRun.assistant.runRevision || 0)
         || assistant.terminalRunId !== recentRun.assistant.terminalRunId
+        || (recentRun.assistant.suggestions?.length && !assistant.suggestions?.length)
       )) {
-        syncAssistantSnapshot(assistant, recentRun.assistant);
-        if (recentRun.contextSummary) conversation.contextSummary = structuredClone(recentRun.contextSummary);
-        if (recentRun.title && !isManuallyRenamed(conversation.id) && conversation.titleSource !== 'manual') {
-          conversation.title = recentRun.title;
+        const revision = assistant.runRevision || 0;
+        if (connectionLost) {
+          delete assistant.errorCode;
+          delete assistant.errorMessage;
         }
-        if (recentRun.autoTitle) conversation.autoTitle = structuredClone(recentRun.autoTitle);
+        syncAssistantSnapshot(assistant, recentRun.assistant);
+        assistant.runRevision = Math.max(revision, assistant.runRevision || 0);
+        if (conversation.messages.at(-1) === assistant) {
+          if (recentRun.contextSummary) conversation.contextSummary = structuredClone(recentRun.contextSummary);
+          if (recentRun.title && !isManuallyRenamed(conversation.id) && conversation.titleSource !== 'manual'
+            && (recentRun.autoTitle?.turns || 0) >= (conversation.autoTitle?.turns || 0)) {
+            conversation.title = recentRun.title;
+            if (recentRun.autoTitle) conversation.autoTitle = structuredClone(recentRun.autoTitle);
+          }
+        }
         return { status: 'settled', ref: recentRun.ref };
       }
     }
@@ -207,16 +282,11 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     dispose({ preserveBackground = false } = {}) {
-      const keepBackground = Boolean(preserveBackground && backgroundReply?.hasActiveRun?.());
-      if (keepBackground) {
-        runner.dispose({ detach: true });
-        conversations.dispose({ preserveBackground: true });
-        backgroundReply.detach?.();
-      } else {
-        backgroundReply?.dispose?.({ preserveBackground: false });
-        conversations.dispose();
-        runner.dispose();
-      }
+      const activeRun = runner.active();
+      const detachTurn = Boolean(preserveBackground && activeRun && backgroundReply?.isDelegated?.(activeRun.runId));
+      conversations.dispose({ preserveBackground: detachTurn });
+      runner.dispose({ detach: detachTurn });
+      backgroundReply?.dispose?.({ preserveBackground });
       videoNotes.dispose(); videoIllustration.dispose(); conversationAutoTitle.dispose(); diagnostics.dispose(); chatService.dispose(); contextService.dispose(); void contextAssembler.dispose(); listeners.clear();
     },
   });

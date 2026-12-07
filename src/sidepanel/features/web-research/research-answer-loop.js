@@ -244,8 +244,9 @@ export async function runResearchAnswer({ connection, run, messages, createTools
             // Redelivering an old failed call preserves its tool result, but
             // cannot erase a complete body supplied by a later search.
             if (source.readError === 'upstream-unavailable' && known?.readStatus === 'body' && !known.truncated) continue;
-            sources.set(source.url, { title: source.title, url: source.url, domain: new URL(source.url).hostname,
-              favicon: `${new URL(source.url).origin}/favicon.ico`, capturedAt: source.capturedAt,
+            const evidenceUrl = new URL(source.resolvedUrl || source.url);
+            sources.set(source.url, { title: source.title, url: evidenceUrl.href, domain: evidenceUrl.hostname,
+              favicon: `${evidenceUrl.origin}/favicon.ico`, capturedAt: source.capturedAt,
               readStatus: source.readStatus, truncated: source.truncated === true,
               ...(source.readError === 'upstream-unavailable' ? { readError: source.readError } : {}) });
           }

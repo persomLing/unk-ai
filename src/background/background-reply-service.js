@@ -4,7 +4,6 @@ import { createChatService } from '../app/chat-service.js';
 import { createContextService } from '../app/context-service.js';
 import { createContextAssembler } from '../app/context-assembler.js';
 import { createModelGateway } from '../app/model-gateway.js';
-import { createConversationSaver } from '../sidepanel/features/storage/conversation-save.js';
 import { createSkillContextProvider } from '../sidepanel/features/skills/skill-context.js';
 import { createVideoContextProvider } from '../sidepanel/features/video-notes/transcript-context.js';
 import { createVideoNotesCommand } from '../sidepanel/features/video-notes/video-notes-command.js';
@@ -16,7 +15,8 @@ import { createConversationAutoTitle } from '../sidepanel/features/history/conve
 import { readNextExploration, NEXT_EXPLORATION_KEY } from '../sidepanel/features/messages/suggestion-preference.js';
 import { McpClientError } from '../utils/mcp-http-client.js';
 import { directImageForMessage } from '../utils/image-generation-command.js';
-import { loadConversation as defaultLoadConversation, saveConversationByStorage as defaultSaveConversationByStorage } from '../utils/conversation-store.js';
+import { loadConversation as defaultLoadConversation, updateConversationByStorage } from '../utils/conversation-store.js';
+import { awaitWithTimeout } from '../utils/abortable.js';
 import { executeMcpProxyRequest, abortMcpProxyRequest } from './mcp-proxy.js';
 import {
   BACKGROUND_REPLY_KEEPALIVE_MS,
@@ -72,7 +72,7 @@ function serializeError(error) {
 async function readSuggestionsEnabled(storage, fallback = true) {
   if (!storage?.get) return Boolean(fallback);
   try {
-    const result = await storage.get(NEXT_EXPLORATION_KEY);
+    const result = await awaitWithTimeout(storage.get(NEXT_EXPLORATION_KEY), { timeoutMs: 3000 });
     if (result?.[NEXT_EXPLORATION_KEY] === undefined) return Boolean(fallback);
     return readNextExploration(result[NEXT_EXPLORATION_KEY]);
   } catch {
@@ -84,7 +84,7 @@ async function readManuallyRenamed(storage, conversationId, fallback = false) {
   if (fallback) return true;
   if (!storage?.get || !conversationId) return false;
   try {
-    const result = await storage.get(CONVERSATION_ORGANIZATION_KEY);
+    const result = await awaitWithTimeout(storage.get(CONVERSATION_ORGANIZATION_KEY), { timeoutMs: 3000 });
     return Boolean(result?.[CONVERSATION_ORGANIZATION_KEY]?.titles?.[conversationId]);
   } catch {
     return false;
@@ -100,7 +100,12 @@ export function createBackgroundReplyService({
   chrome = globalThis.chrome,
   fetchImpl = globalThis.fetch,
   loadConversation = defaultLoadConversation,
-  writeConversation = defaultSaveConversationByStorage,
+  writeConversation = null,
+  updateConversation = writeConversation ? async (id, mutate, { signal } = {}) => {
+    const latest = await loadConversation(id);
+    signal?.throwIfAborted();
+    return latest && mutate(latest) ? writeConversation(latest) : null;
+  } : updateConversationByStorage,
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -118,7 +123,9 @@ export function createBackgroundReplyService({
   const ports = new Set();
   const activeJobs = new Map();
   const recentSettled = new Map();
+  const cancelledStarts = new Map();
   const pendingEffects = new Set();
+  const resourceJobs = new Set();
   let keepaliveTimer = null;
   let disposed = false;
 
@@ -138,6 +145,9 @@ export function createBackgroundReplyService({
 
   function pruneRecent() {
     const current = now();
+    for (const [key, stoppedAt] of cancelledStarts) {
+      if (current - stoppedAt > recentTtlMs) cancelledStarts.delete(key);
+    }
     for (const [conversationId, entry] of recentSettled) {
       if (current - entry.settledAt > recentTtlMs) recentSettled.delete(conversationId);
     }
@@ -168,10 +178,11 @@ export function createBackgroundReplyService({
   function trackEffect(promise) {
     pendingEffects.add(promise);
     syncKeepalive();
-    promise.finally(() => {
+    const release = () => {
       pendingEffects.delete(promise);
       syncKeepalive();
-    });
+    };
+    promise.then(release, release);
     return promise;
   }
 
@@ -259,6 +270,17 @@ export function createBackgroundReplyService({
       }
       return;
     }
+    pruneRecent();
+    const settled = recentSettled.get(conversationId);
+    if (settled?.ref?.runId === ref.runId) {
+      sendTo(port, { type: 'started', requestId, ref: settled.ref });
+      sendTo(port, { type: 'terminal', ...settled });
+      return;
+    }
+    if (cancelledStarts.has(JSON.stringify([conversationId, ref.runId]))) {
+      sendTo(port, { type: 'start-rejected', requestId, code: 'START_CANCELLED', message: '后台任务启动已取消。' });
+      return;
+    }
 
     const conversation = structuredClone(payload.conversation);
     const profile = structuredClone(payload.profile);
@@ -290,42 +312,22 @@ export function createBackgroundReplyService({
     assistantMessage.status = 'streaming';
 
     const kind = payload.kind === 'image' || directImageForMessage(userMessage) ? 'image' : 'chat';
-    let saveQueue = Promise.resolve();
-    const jobSaver = createConversationSaver({
-      getConversation: () => conversation,
-      loadConversation,
-      writeConversation,
-      getQueue: () => saveQueue,
-      setQueue: next => { saveQueue = next; },
-      now: () => new Date(now()).toISOString(),
-      setTimer,
-      clearTimer,
-      onSaved: (savedConvId, saved) => {
-        broadcast({
-          type: 'saved',
-          conversationId: savedConvId,
-          syncStatus: saved?.syncStatus || 'synced',
-          syncError: saved?.syncError || '',
-          syncDirectoryName: saved?.syncDirectoryName || '',
-        });
+    let checkpointTimer = null;
+    const saver = {
+      schedule(_conversation, { message: assistant } = {}) {
+        if (assistant?.status !== 'streaming' || checkpointTimer !== null) return;
+        checkpointTimer = setTimer(() => {
+          checkpointTimer = null;
+          const latest = repository.get(boundRef)?.assistant;
+          if (latest?.status === 'streaming' && !disposed) void trackEffect(persistAssistant(structuredClone(latest)));
+        }, 450);
       },
-    });
-
+    };
     const repository = createConversationRepository({
       getConversation: () => conversation,
-      saver: jobSaver,
+      saver,
       createId: makeId,
       now: () => new Date(now()).toISOString(),
-      onChange: event => {
-        if (event.kind === 'decorate') {
-          const snapshot = safeAssistantSnapshot(event.assistant);
-          const settled = recentSettled.get(conversationId);
-          if (settled && settled.ref.runId === event.ref.runId) {
-            settled.assistant = snapshot;
-          }
-          broadcast({ type: 'decorated', ref: event.ref, assistant: snapshot });
-        }
-      },
     });
 
     const runner = createTurnRunner({
@@ -345,6 +347,38 @@ export function createBackgroundReplyService({
 
     let suggestionsOn = Boolean(payload.suggestionsEnabled);
     let manuallyRenamed = Boolean(payload.isManuallyRenamed);
+    let suggestionTask;
+    let generationWork;
+    let autoTitle;
+    const effectsController = new AbortController();
+    let mutationQueue = Promise.resolve();
+    function saveMutation(mutate) {
+      const pending = mutationQueue.then(() => performMutation(mutate));
+      mutationQueue = pending.catch(() => {});
+      return pending;
+    }
+
+    async function performMutation(mutate) {
+      const signal = effectsController.signal;
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+      try {
+        deadline.throwIfAborted();
+        const saved = await awaitWithTimeout(updateConversation(conversationId, mutate, { signal: deadline }), {
+          signal: deadline, timeoutMs: 10000, message: '保存后台对话超时。',
+        });
+        if (saved) {
+          broadcast({ type: 'saved', conversationId, syncStatus: saved.syncStatus || 'synced',
+            syncError: saved.syncError || '', syncDirectoryName: saved.syncDirectoryName || '',
+            writeRevision: saved.writeRevision, writeTimelineRevision: saved.writeTimelineRevision });
+        }
+        return saved;
+      } catch (error) {
+        if (!signal.aborted) {
+          broadcast({ type: 'saved', conversationId, syncStatus: 'error', syncError: error.message });
+        }
+        return null;
+      }
+    }
 
     const contextAssembler = createContextAssembler({
       providers: [createSkillContextProvider(), createVideoContextProvider()],
@@ -370,7 +404,7 @@ export function createBackgroundReplyService({
             contextSummary: structuredClone(target.contextSummary),
           });
         }
-        return jobSaver.save(target, { required: false });
+        // The summary is saved together with the terminal response below.
       },
     });
 
@@ -386,6 +420,7 @@ export function createBackgroundReplyService({
       clearInterval: clearIntervalImpl,
       replyPolicyFor: videoNotes.replyPolicy,
       suggestionsEnabled: () => suggestionsOn && !disposed,
+      onSuggestionTask: task => { suggestionTask = task; },
       compress: contextService.compress,
       fundTools: resolvedFundTools,
       researchTools: researchTools ? options => researchTools({
@@ -400,11 +435,22 @@ export function createBackgroundReplyService({
       makeId,
     });
 
-    const turnMutation = {
-      userId: userMessage.id,
-      baseMessageIds: conversation.messages.map(item => item.id),
-      messageIds: conversation.messages.map(item => item.id),
-    };
+    const originalMessageIds = conversation.messages.map(item => item.id);
+    const sameTimeline = latest => latest.messages.length === originalMessageIds.length
+      && latest.messages.every((item, index) => item.id === originalMessageIds[index]);
+    function persistAssistant(assistant) {
+      return saveMutation(latest => {
+        const index = latest.messages.findIndex(item => item.id === boundRef.assistantId && item.runId === boundRef.runId);
+        if (index < 0 || !latest.messages.some(item => item.id === boundRef.userId)) return false;
+        const previous = latest.messages[index];
+        if (previous.terminalRunId === boundRef.runId) return false;
+        if (assistant.status === 'streaming' && (previous.runRevision || 0) > assistant.runRevision) return false;
+        latest.messages[index] = assistant;
+        if (sameTimeline(latest) && conversation.contextSummary) latest.contextSummary = structuredClone(conversation.contextSummary);
+        latest.updatedAt = new Date(now()).toISOString();
+        return true;
+      });
+    }
 
     const run = runner.begin({
       commandId,
@@ -412,6 +458,7 @@ export function createBackgroundReplyService({
       runId: ref.runId,
       startedAt,
       timeoutMs,
+      deadlineAt: startedAt + timeoutMs,
     });
     const boundRef = run.bind({ conversation, user: userMessage, assistant: assistantMessage });
     const job = {
@@ -423,17 +470,20 @@ export function createBackgroundReplyService({
       conversation,
       repository,
       runner,
-      saver: jobSaver,
-      turn: turnMutation,
       lastAssistant: safeAssistantSnapshot(assistantMessage),
       lastError: null,
       disposeResources() {
+        if (!resourceJobs.delete(job)) return;
+        if (checkpointTimer !== null) clearTimer(checkpointTimer);
+        effectsController.abort();
+        autoTitle?.dispose();
         chatService.dispose();
         contextService.dispose();
         videoNotes.dispose();
         void contextAssembler.dispose();
       },
     };
+    resourceJobs.add(job);
 
     let lastBroadcasted = safeAssistantSnapshot(assistantMessage) || {};
     const buildDeltaPatch = current => {
@@ -473,6 +523,8 @@ export function createBackgroundReplyService({
         return;
       }
       if (event.type === 'terminal') {
+        if (checkpointTimer !== null) clearTimer(checkpointTimer);
+        checkpointTimer = null;
         const pair = repository.get(boundRef);
         const finalAssistant = safeAssistantSnapshot(pair?.assistant || job.lastAssistant);
         if (finalAssistant) {
@@ -485,28 +537,19 @@ export function createBackgroundReplyService({
           ? (job.lastError || { name: 'Error', message: finalAssistant?.errorMessage || '执行失败，请重试。', ...(finalAssistant?.errorCode ? { code: finalAssistant.errorCode } : {}) })
           : null;
 
-        pruneRecent();
-        recentSettled.set(conversationId, {
-          ref: boundRef,
-          status: event.status,
-          assistant: structuredClone(finalAssistant),
-          ...(terminalError ? { error: terminalError } : {}),
-          ...(conversation.contextSummary ? { contextSummary: structuredClone(conversation.contextSummary) } : {}),
-          settledAt: now(),
-        });
-
-        activeJobs.delete(conversationId);
-        syncKeepalive();
         unsubscribe();
-
-        const settleSave = trackEffect((async () => {
-          try {
-            if (pair) {
-              await jobSaver.save(conversation, { required: false, message: pair.assistant, turn: turnMutation });
-            }
-          } catch {
-            // Persistence errors are surfaced via saver onError / outbox state.
-          }
+        void trackEffect((async () => {
+          if (pair) await persistAssistant(structuredClone(pair.assistant));
+          if (disposed) return;
+          const recent = {
+            ref: boundRef, status: event.status, assistant: structuredClone(finalAssistant),
+            ...(terminalError ? { error: terminalError } : {}),
+            ...(conversation.contextSummary ? { contextSummary: structuredClone(conversation.contextSummary) } : {}),
+            settledAt: now(),
+          };
+          pruneRecent();
+          recentSettled.set(conversationId, recent);
+          if (activeJobs.get(conversationId) === job) activeJobs.delete(conversationId);
           broadcast({
             type: 'terminal',
             ref: boundRef,
@@ -514,38 +557,57 @@ export function createBackgroundReplyService({
             assistant: finalAssistant,
             ...(terminalError ? { error: terminalError } : {}),
           });
-          if (event.status === 'completed' && payload.autoTitleEnabled && !disposed) {
-            const autoTitle = createConversationAutoTitle({
+          if (event.status !== 'completed') return;
+
+          async function saveSuggestions() {
+            await generationWork;
+            await suggestionTask;
+            const decorated = safeAssistantSnapshot(repository.get(boundRef)?.assistant);
+            if (disposed || !decorated?.suggestions?.length) return;
+            suggestionsOn = await readSuggestionsEnabled(chrome?.storage?.local, suggestionsOn);
+            if (!suggestionsOn || disposed) return;
+            const saved = await saveMutation(latest => {
+              const target = latest.messages.find(item => item.id === boundRef.assistantId);
+              if (target?.terminalRunId !== boundRef.runId || target?.status !== 'complete' || target.content !== decorated.content) return false;
+              target.suggestions = structuredClone(decorated.suggestions);
+              target.runRevision = Math.max(target.runRevision || 0, decorated.runRevision || 0);
+              return true;
+            });
+            if (!saved || disposed) return;
+            const patch = { suggestions: decorated.suggestions, runRevision: decorated.runRevision };
+            Object.assign(recent.assistant, patch);
+            broadcast({ type: 'decorated', ref: boundRef, assistant: patch });
+          }
+
+          async function nameConversation() {
+            if (!payload.autoTitleEnabled || disposed) return;
+            autoTitle = createConversationAutoTitle({
               modelGateway,
               getProfile: () => profile,
-              getConversation: () => conversation,
-              loadConversation,
-              writeConversation,
-              enqueueSave: op => jobSaver.enqueue(op),
+              commitMetadata: async ({ title, autoTitle: meta }) => {
+                manuallyRenamed = await readManuallyRenamed(chrome?.storage?.local, conversationId, manuallyRenamed);
+                if (manuallyRenamed || disposed) return false;
+                return Boolean(await saveMutation(latest => {
+                  if (!sameTimeline(latest) || latest.titleSource === 'manual' || (latest.autoTitle?.turns || 0) >= meta.turns) return false;
+                  latest.title = title;
+                  latest.autoTitle = meta;
+                  return true;
+                }));
+              },
               isManuallyRenamed: id => Boolean(manuallyRenamed || id !== conversationId),
               onTitleUpdated: ({ conversationId: updatedId, title, autoTitle: meta }) => {
-                const recent = recentSettled.get(updatedId);
-                if (recent) {
-                  recent.title = title;
-                  recent.autoTitle = structuredClone(meta);
-                }
-                broadcast({ type: 'auto-title', conversationId: updatedId, title, autoTitle: meta });
+                recent.title = title;
+                recent.autoTitle = structuredClone(meta);
+                broadcast({ type: 'auto-title', ref: boundRef, conversationId: updatedId, title, autoTitle: meta });
               },
               enabled: () => !disposed,
               makeId,
               now: () => new Date(now()).toISOString(),
             });
-            try {
-              await autoTitle.maybeTitle(conversation, { trigger: 'turn-complete' });
-            } finally {
-              autoTitle.dispose();
-            }
+            await autoTitle.maybeTitle(conversation, { trigger: 'turn-complete' });
           }
-          // Let post-turn suggestions/auto-title finish cleanly without holding SW forever.
-          await saveQueue.catch(() => {});
-          job.disposeResources();
-        })());
-        void settleSave;
+          await Promise.allSettled([saveSuggestions(), nameConversation()]);
+        })().finally(job.disposeResources));
       }
     });
 
@@ -553,10 +615,11 @@ export function createBackgroundReplyService({
     syncKeepalive();
     sendTo(port, { type: 'started', requestId, ref: boundRef });
 
-    void trackEffect((async () => {
+    generationWork = trackEffect((async () => {
       try {
         suggestionsOn = await readSuggestionsEnabled(chrome?.storage?.local, payload.suggestionsEnabled);
         manuallyRenamed = await readManuallyRenamed(chrome?.storage?.local, conversationId, payload.isManuallyRenamed);
+        run.assertCurrent();
         const modelRun = modelGateway.createRun({
           runId: boundRef.runId,
           profile,
@@ -633,7 +696,11 @@ export function createBackgroundReplyService({
         return;
       }
       if (message.type === 'CANCEL') {
-        cancelRun(message.conversationId, message.runId);
+        const { conversationId, runId } = message;
+        if (!conversationId || !runId || cancelRun(conversationId, runId)) return;
+        pruneRecent();
+        cancelledStarts.set(JSON.stringify([conversationId, runId]), now());
+        if (cancelledStarts.size > BACKGROUND_REPLY_RECENT_LIMIT * 4) cancelledStarts.delete(cancelledStarts.keys().next().value);
       }
     });
   }
@@ -647,12 +714,11 @@ export function createBackgroundReplyService({
     dispose() {
       disposed = true;
       chrome?.runtime?.onConnect?.removeListener?.(handlePort);
-      for (const job of [...activeJobs.values()]) {
-        job.runner.cancel(new DOMException('后台服务已关闭。', 'AbortError'));
-        job.disposeResources();
-      }
+      for (const job of [...activeJobs.values()]) job.runner.cancel(new DOMException('后台服务已关闭。', 'AbortError'));
+      for (const job of [...resourceJobs]) job.disposeResources();
       activeJobs.clear();
       recentSettled.clear();
+      cancelledStarts.clear();
       pendingEffects.clear();
       syncKeepalive();
       for (const port of [...ports]) {

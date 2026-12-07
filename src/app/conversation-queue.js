@@ -12,6 +12,8 @@ export function createConversationQueue({
   if (!state) throw new TypeError('Conversation queue requires state.');
   if (typeof send !== 'function') throw new TypeError('Conversation queue requires a sender.');
   if (!Array.isArray(state.messageQueue)) state.messageQueue = [];
+  let dispatch = null;
+  let generation = 0;
 
   const notify = () => { try { onChange(); } catch {} };
 
@@ -21,6 +23,7 @@ export function createConversationQueue({
   }
 
   function clear() {
+    generation += 1;
     state.messageQueue = [];
   }
 
@@ -34,8 +37,10 @@ export function createConversationQueue({
   }
 
   function process() {
-    if (isDisposed() || !state.messageQueue.length || isBusy()) return;
-    const head = state.messageQueue[0];
+    if (isDisposed() || dispatch || isBusy()) return;
+    const index = state.messageQueue.findIndex(item => !item.dispatchFailed);
+    if (index < 0) return;
+    const head = state.messageQueue[index];
     if (Object.hasOwn(head, 'conversationId') && head.conversationId !== getConversationId()) {
       notify();
       return;
@@ -44,9 +49,28 @@ export function createConversationQueue({
       notify();
       return;
     }
-    const next = state.messageQueue.shift();
+    const currentGeneration = generation;
+    dispatch = head;
+    state.messageQueue.splice(index, 1);
     notify();
-    if (next) void send(next.content, { ...next, fromQueue: true });
+    void Promise.resolve().then(() => {
+      if (isDisposed() || currentGeneration !== generation) return true;
+      if (isBusy() || (Object.hasOwn(head, 'conversationId') && head.conversationId !== getConversationId())) {
+        state.messageQueue.splice(index, 0, head);
+        notify();
+        return true;
+      }
+      let restored = false;
+      return Promise.resolve(send(head.content, { ...head, fromQueue: true, onDraftRestored: () => { restored = true; } }))
+        .then(accepted => accepted || restored);
+    }).catch(() => false).then(accepted => {
+      if (!accepted && !isDisposed() && currentGeneration === generation) {
+        state.messageQueue.splice(index, 0, { ...head, dispatchFailed: true });
+        notify();
+      }
+      dispatch = null;
+      process();
+    });
   }
 
   return Object.freeze({

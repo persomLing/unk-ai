@@ -6,6 +6,7 @@ const TARGET_PHRASES = Object.freeze({
   image: '进入生成图片模式',
   agent: '开启页面操作',
   video: '使用视频笔记',
+  summary: '总结当前页',
 });
 
 /** Return the currently active exclusive composer mode, if any. */
@@ -59,7 +60,7 @@ export function modeConflictReason(target, snapshot = {}) {
   if (!targetPhrase) return '';
 
   const hasSkill = Boolean(skillScope || skillName);
-  if (target !== 'skill' && hasSkill) {
+  if (target !== 'skill' && target !== 'summary' && hasSkill) {
     return `${activeSkillPrefix(skillName, skillScope)}${targetPhrase}。`;
   }
   if (target !== 'fund' && fundMode) {

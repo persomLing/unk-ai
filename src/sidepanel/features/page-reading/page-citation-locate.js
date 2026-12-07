@@ -123,7 +123,7 @@ export function decoratePageCitations(container, {
       } else if (pdfNum) {
         flushText();
         const pageNum = Number(pdfNum);
-        if (Number.isInteger(pageNum) && pageNum >= 1 && maxPdfPages > 0 && pageNum <= maxPdfPages) {
+        if (Number.isSafeInteger(pageNum) && pageNum >= 1 && (exportMode || pageNum <= maxPdfPages)) {
           fragment.appendChild(createCitationNode(doc, {
             kind: 'pdf',
             number: pageNum,

@@ -1,11 +1,13 @@
 .export-paper {
   --ink: #24332c;
+  --ink-secondary: #4d6155;
   --muted: #69766e;
   --teal: #20685d;
   --teal-dark: #1b594f;
   --surface: #fff;
   --surface-alt: #f3f6f3;
   --line: #dfe6df;
+  --line-strong: #c7d3ca;
   display: block;
   box-sizing: border-box;
   width: 800px;
@@ -23,6 +25,10 @@
   word-wrap: break-word;
   word-break: normal;
   isolation: isolate;
+}
+.export-paper .mermaid-vis-stage {
+  --mermaid-bg: var(--surface);
+  --mermaid-muted: var(--muted);
 }
 .export-paper *, .export-paper *::before, .export-paper *::after { box-sizing: border-box; animation: none !important; transition: none !important; }
 .export-paper .export-heading { margin: 0 0 30px; padding-bottom: 22px; border-bottom: 2px solid #dfe6df; }
@@ -336,6 +342,7 @@
 .export-paper .svg-vis-stage { padding: 10px 12px; text-align: center; background: #fff; border-radius: 9px; }
 .export-paper .mermaid-vis-svg,
 .export-paper .svg-vis-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.export-paper .svg-vis-stage > img.export-svg-raster { max-height: none; }
 .export-paper .svg-vis-svg [data-say-state="past"] { opacity: 0.34; }
 .export-paper .svg-vis-svg [data-step-state="hidden"],
 .export-paper .svg-vis-svg [data-say-state="hidden"] { opacity: 0; visibility: hidden; pointer-events: none; }
