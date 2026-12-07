@@ -23,18 +23,18 @@ type VideoNotesCommand = PageCommandDescriptor<VideoRequest> & {
   dispose(): void;
 };
 
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
-import { assertPageTarget } from '../../../utils/page-target.js';
-import { IMAGE_MODEL_REQUIRED } from '../../../utils/image-generation-command.js';
-import { estimateMessagesTokens } from '../../../utils/token-usage.js';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
+import { assertPageTarget } from '../../../utils/page-target.ts';
+import { IMAGE_MODEL_REQUIRED } from '../../../utils/image-generation-command.ts';
+import { estimateMessagesTokens } from '../../../utils/token-usage.ts';
 import { captureVideoRequest, validateVideoResult, validateVideoBundleResult, isMultiVideoTranscript,
   hasVideoTranscript, selectedVideoTranscript, createVideoAttachment, createVideoBundleAttachment,
-  VIDEO_PROVIDER_ID, VIDEO_CONTEXT_MAX_CHARS, VIDEO_LIMITS, videoError, videoTimestamp } from './video-request.js';
+  VIDEO_PROVIDER_ID, VIDEO_CONTEXT_MAX_CHARS, VIDEO_LIMITS, videoError, videoTimestamp } from './video-request.ts';
 import { unavailableVideoReply, invalidPartsVideoReply, multiUnavailableVideoReply,
-  formatVideoAnswer, videoHeading, videoSource } from './transcript-context.js';
-import { prepareVideoContext } from './video-summary.js';
-import { canScanFrames, FRAME_SCAN } from './video-scan-protocol.js';
-import { transcribeVideoFrames } from './video-frame-transcript.js';
+  formatVideoAnswer, videoHeading, videoSource } from './transcript-context.ts';
+import { prepareVideoContext } from './video-summary.ts';
+import { canScanFrames, FRAME_SCAN } from './video-scan-protocol.ts';
+import { transcribeVideoFrames } from './video-frame-transcript.ts';
 
 export const VIDEO_NOTES_LABEL = '整理当前视频的笔记';
 export const VIDEO_FRAME_LABEL = '从画面识别字幕';

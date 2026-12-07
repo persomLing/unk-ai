@@ -4,8 +4,8 @@ interface PublicResearchOptions {
   deadlineAt?: number;
 }
 
-import { awaitWithAbort } from './abortable.js';
-import { publicResearchUrl } from './public-research-url.js';
+import { awaitWithAbort } from './abortable.ts';
+import { publicResearchUrl } from './public-research-url.ts';
 
 const MAX_BYTES = 128 * 1024;
 const TIMEOUT_MS = 12000;

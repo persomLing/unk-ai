@@ -5,11 +5,11 @@ interface BlockTreeNode extends BlockTreeRoot { type: string; token: Token }
 interface CopyTextMessage { content?: string; reasoning?: string }
 
 import MarkdownIt from 'markdown-it';
-import { cjkFriendlyEmphasis, safeDetailsBlock } from '../../../utils/markdown.js';
-import { parseFundKpiSpec, parseFundStepsSpec } from '../fund-mode/fund-markdown-view.js';
-import { formatChartSpecPlainText, parseChartSpec } from '../charts/chart-spec.js';
-import { parseExampleSpec, parseQuizSpec, parseStepsSpec, READING_ALERT_LABELS } from './reading-enhancements.js';
-import { stripPageCitationTokens } from '../page-reading/page-citation-locate.js';
+import { cjkFriendlyEmphasis, safeDetailsBlock } from '../../../utils/markdown.ts';
+import { parseFundKpiSpec, parseFundStepsSpec } from '../fund-mode/fund-markdown-view.ts';
+import { formatChartSpecPlainText, parseChartSpec } from '../charts/chart-spec.ts';
+import { parseExampleSpec, parseQuizSpec, parseStepsSpec, READING_ALERT_LABELS } from './reading-enhancements.ts';
+import { stripPageCitationTokens } from '../page-reading/page-citation-locate.ts';
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false, typographer: false })
   .enable(['table', 'strikethrough'])

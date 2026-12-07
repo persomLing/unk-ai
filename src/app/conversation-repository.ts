@@ -51,7 +51,7 @@ interface RepositoryDependencies {
   onChange?: (event: TurnChange) => void;
 }
 
-import { messagesForRetry } from '../sidepanel/features/messages/retry-flow.js';
+import { messagesForRetry } from '../sidepanel/features/messages/retry-flow.ts';
 
 const TERMINAL_STATUSES = new Set(['complete', 'error', 'stopped']);
 const MUTABLE_FIELDS = new Set([

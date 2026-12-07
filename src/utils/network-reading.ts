@@ -11,7 +11,7 @@ type NetworkSettingsOptions = WaitOptions & { storage?: SettingsStorage; locks?:
 type RedactionState = { redactions: number };
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
-import { awaitWithTimeout } from './abortable.js';
+import { awaitWithTimeout } from './abortable.ts';
 
 export const NETWORK_READING_SETTINGS_KEY = 'networkReadingPermissions';
 export const NETWORK_READING_LIMITS = Object.freeze({

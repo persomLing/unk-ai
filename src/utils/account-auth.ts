@@ -36,8 +36,8 @@ type AccountInput = Partial<Record<keyof AccountSession, unknown>> & { user?: Pa
 type AccountStorageValues = Partial<{ accountSession: AccountInput; providerConfig: RawProviderConfig; localProviderConfigBackup: { config: RawProviderConfig | null }; accountProviderConfigCache: { config: RawProviderConfig | null } }>;
 declare const process: { env?: { VITE_UNK_ACCOUNT_SERVER_URL?: string } } | undefined;
 
-import { normalizeProviderConfig } from './profiles.js';
-import { awaitWithTimeout } from './abortable.js';
+import { normalizeProviderConfig } from './profiles.ts';
+import { awaitWithTimeout } from './abortable.ts';
 
 export const ACCOUNT_SESSION_KEY = 'accountSession';
 export const LOCAL_CONFIG_BACKUP_KEY = 'localProviderConfigBackup';
@@ -247,7 +247,7 @@ async function requestJson(url: string, { method = 'GET', token = '', body, sign
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
     return { ok: response.ok, status: response.status, data, text };
   } catch (error) {
-    if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error;
+    if ((error as Error)?.name === 'AbortError' || (error as Error)?.name === 'TimeoutError') throw error;
     throw new Error('无法连接到账号服务，请检查网络或稍后重试。', { cause: error });
   } finally {
     signal?.removeEventListener?.('abort', onAbort);
@@ -592,9 +592,9 @@ export async function syncAccountProfile({
       fetchImpl,
     });
   } catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    if (error?.status === 401 || error?.status === 403) {
-      const nextStatus = error.code === 'unk_account_disabled' ? 'disabled' : 'expired';
+    if ((error as Error)?.name === 'AbortError') throw error;
+    if ((error as { status?: number })?.status === 401 || (error as { status?: number })?.status === 403) {
+      const nextStatus = (error as { code: string }).code === 'unk_account_disabled' ? 'disabled' : 'expired';
       const updated = await serialize(async () => {
         const current = await getAccountSession(storage);
         if (current.mode !== 'account' || current.token !== initial.token) return current;
@@ -602,9 +602,9 @@ export async function syncAccountProfile({
         await storage!.set({ [ACCOUNT_SESSION_KEY]: next });
         return next;
       });
-      return { ok: false, status: nextStatus, message: error.message, session: updated };
+      return { ok: false, status: nextStatus, message: (error as Error).message, session: updated };
     }
-    return { ok: false, offline: true, message: error?.message || '无法连接账号服务器。', session: initial };
+    return { ok: false, offline: true, message: (error as Error)?.message || '无法连接账号服务器。', session: initial };
   }
 
   return serialize(async () => {

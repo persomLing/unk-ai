@@ -10,8 +10,8 @@ type DraftSnapshot = {
 type PendingChoice = { snapshot: DraftSnapshot; text: string; options: SubmissionOptions };
 type ChoicePorts = { snapshot(): DraftSnapshot; render(choice: { title?: string } | null): void; submit(text: string, options: SubmissionOptions): unknown; enablePage(): void };
 
-import { asksForCurrentPage } from '../../../utils/page-intent.js';
-import { isReadablePageUrl } from './page-control-state.js';
+import { asksForCurrentPage } from '../../../utils/page-intent.ts';
+import { isReadablePageUrl } from './page-control-state.ts';
 
 /** Suggestions may ask for a source; they never grant permission to read it. */
 export function needsPageQuestionChoice({ question, enabled, active, messages = [], attachments = [], selection,

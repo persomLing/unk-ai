@@ -35,7 +35,7 @@ interface CanvasOptions {
   maxBytes?: number;
 }
 
-import { resizeStitchPlanForPixelLimit } from "./page-capture.js";
+import { resizeStitchPlanForPixelLimit } from "./page-capture.ts";
 
 export function normalizeCropRect(value: CropRect | null | undefined, viewport?: ViewportInput | null) {
   if (!value || typeof value !== "object") return null;

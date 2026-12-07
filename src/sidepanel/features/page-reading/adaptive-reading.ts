@@ -27,10 +27,10 @@ type EvidenceTable = { truncated?: boolean; rowCount?: number; rows?: unknown[];
 type Plan = { mode: ReadingMode; reason: string; deep: boolean; required: boolean; rechecked: boolean; visualRecommended: boolean; networkRecommended: boolean; gaps: string[]; judge: boolean };
 type Decision = { action: 'none' | 'visual' | 'network' } | { action: 'deep'; gap: string };
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
-import { normalizeReadingAssessment, normalizeReadingMode } from '../../../utils/reading-assessment.js';
-import { estimateMessagesTokens } from '../../../utils/context.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
+import { normalizeReadingAssessment, normalizeReadingMode } from '../../../utils/reading-assessment.ts';
+import { estimateMessagesTokens } from '../../../utils/context.ts';
 
 export const ADAPTIVE_READING_TIMEOUT_MS = 16000;
 const DECISION_TIMEOUT_MS = 8000;

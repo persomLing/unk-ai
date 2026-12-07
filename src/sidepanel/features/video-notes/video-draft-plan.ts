@@ -9,7 +9,7 @@ type VideoDraftPlan = { parts: number[]; explicitUrl: boolean; pillHint: string 
   | { ok: true; warning: false; mode: 'single' | 'merge' | 'queue'; explicitParts: boolean; items: DraftItem[] }
 );
 
-import { parseVideoUrl, videoPageUrl } from './video-request.js';
+import { parseVideoUrl, videoPageUrl } from './video-request.ts';
 
 export const VIDEO_MULTI_MERGE_LIMIT = 5;
 export const VIDEO_MULTI_QUEUE_LIMIT = 10;

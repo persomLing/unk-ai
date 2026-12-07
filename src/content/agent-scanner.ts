@@ -1309,7 +1309,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
         traceStage(trace, 'events', element);
         dispatchInput(element);
       } catch (error) {
-        traceFailure(trace, error);
+        traceFailure(trace, error as Parameters<typeof traceFailure>[1]);
         return { ok: false, error: "ERR_ACTION_FAILED", message: "无法写入这个输入框。" };
       }
     } else {
@@ -1547,7 +1547,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       transfer = new root.DataTransfer();
       transfer.items.add(file);
       if (transfer.files.length !== 1 || file.size !== payload.size) return unavailable();
-    } catch (error) { traceFailure(trace, error); return unavailable(); }
+    } catch (error) { traceFailure(trace, error as Parameters<typeof traceFailure>[1]); return unavailable(); }
     if (!guard()) return { ok: false, error: guardFailure || 'ERR_UPLOAD_SCOPE', message: '任务、文件输入框或可见上传区域已变化，尚未选择文件。' };
     let receiptScope = found.record!.fileOverlayParent || found.record!.uploadAnchor || element;
     for (let depth = 0; depth < 2; depth++) {
@@ -1744,7 +1744,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       });
       return finish({ ok: false, error: "ERR_ACTION_FAILED", message: "页面扫描器不支持这个动作。" });
     } catch (error) {
-      traceFailure(trace, error);
+      traceFailure(trace, error as Parameters<typeof traceFailure>[1]);
       return finish({
         ok: false,
         error: "ERR_ACTION_FAILED",

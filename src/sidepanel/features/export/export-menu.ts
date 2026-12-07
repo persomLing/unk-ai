@@ -1,4 +1,4 @@
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 type MenuState = { conversationId?: string | null; hasTurns?: boolean; markdownBlocked?: boolean; diagnosticBusy?: boolean };
 type MenuScope = Readonly<{ signal: AbortSignal; isCurrent(): boolean }>;
@@ -64,7 +64,7 @@ export function createConversationExportMenu({ button, menu, document = globalTh
         signal: scope.signal, timeoutMs: 60000, message: '等待保存窗口超时，请检查浏览器下载列表。',
       });
     } catch (error) {
-      if (isCurrent() && error?.name !== 'AbortError') notify('导出未完成，请重试。', 'error');
+      if (isCurrent() && (error as Error | null | undefined)?.name !== 'AbortError') notify('导出未完成，请重试。', 'error');
     } finally {
       operation.controller.abort();
       if (pendingMarkdown === operation) {

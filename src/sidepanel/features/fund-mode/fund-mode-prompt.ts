@@ -1,4 +1,4 @@
-import { disclaimerForSkill, FUND_DISCLAIMERS, getFundSkill } from './fund-skills.js';
+import { disclaimerForSkill, FUND_DISCLAIMERS, getFundSkill } from './fund-skills.ts';
 
 export const FUND_DISCLAIMER_TEXT = FUND_DISCLAIMERS.research;
 export { disclaimerForSkill };

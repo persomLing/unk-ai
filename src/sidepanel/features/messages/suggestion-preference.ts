@@ -7,7 +7,7 @@ interface WatchOptions {
 
 type ExplorationPreference = { version?: number; enabled?: boolean };
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 export const NEXT_EXPLORATION_KEY = 'nextExploration';
 

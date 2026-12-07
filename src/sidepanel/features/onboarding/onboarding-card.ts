@@ -4,9 +4,9 @@ type OnboardingState = { config?: Parameters<typeof normalizeProviderConfig>[0];
 type OnboardingOptions = { host?: HTMLElement | null; onOpenOptions?: (mode: OnboardingMode) => void; onRequestLogin?: () => void; onResumeAccount?: () => void | PromiseLike<void> };
 type Card = { sync(state?: OnboardingState): boolean | void; setMode(nextMode?: unknown): void; getMode(): OnboardingMode; dispose(): void };
 
-import { hasSavedAccountSession } from '../../../utils/account-auth.js';
-import { normalizeProviderConfig } from '../../../utils/profiles.js';
-import { icon } from '../../icons.js';
+import { hasSavedAccountSession } from '../../../utils/account-auth.ts';
+import { normalizeProviderConfig } from '../../../utils/profiles.ts';
+import { icon } from '../../icons.ts';
 
 export function shouldShowOnboarding({ config, accountSession, hasConversation = false }: OnboardingState = {}): boolean {
   if (hasConversation) return false;

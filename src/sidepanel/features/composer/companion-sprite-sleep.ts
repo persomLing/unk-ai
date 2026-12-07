@@ -5,7 +5,7 @@ export interface SleepAtlasData {
   frames: { path: string; crown: number; center: number }[];
 }
 
-import { parseContour } from './companion-sprite-mesh.js';
+import { parseContour } from './companion-sprite-mesh.ts';
 
 // Each neighbouring pair already shares matching ink landmarks. Interpolate
 // just that pair in premultiplied colour, including the transparent perimeter.

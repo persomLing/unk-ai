@@ -1,5 +1,5 @@
-import type { summarizeRegionReadings } from '../../../utils/agent-region-data.js';
-import type { TokenMessage } from '../../../utils/token-usage.js';
+import type { summarizeRegionReadings } from '../../../utils/agent-region-data.ts';
+import type { TokenMessage } from '../../../utils/token-usage.ts';
 
 type Reading = NonNullable<Parameters<typeof boundedPageReadings>[0]>[number] & {
   documentId?: string;
@@ -10,7 +10,7 @@ type Reading = NonNullable<Parameters<typeof boundedPageReadings>[0]>[number] & 
 type RegionData = ReturnType<typeof summarizeRegionReadings>;
 type RankedDirection = 'highest' | 'lowest';
 
-import { boundedPageReadings } from '../../../utils/agent-evidence.js';
+import { boundedPageReadings } from '../../../utils/agent-evidence.ts';
 
 const normalizedText = (value: unknown) => String(value || '').replace(/\r\n?/g, '\n').trim();
 

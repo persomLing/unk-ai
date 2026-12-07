@@ -1,5 +1,5 @@
-import { awaitWithAbort } from './abortable.js';
-import { IMAGE_PROMPT_LIMIT, imageReferenceData } from './image-generation-command.js';
+import { awaitWithAbort } from './abortable.ts';
+import { IMAGE_PROMPT_LIMIT, imageReferenceData } from './image-generation-command.ts';
 
 const MAX_ERROR_LENGTH = 1000;
 const ENDPOINT_SUFFIX = /\/(?:chat\/completions|images\/(?:generations|edits)|models|web_search|web_fetch)\/?$/i;
@@ -266,8 +266,8 @@ function createTransportDiagnostics(onDiagnostic: DiagnosticObserver | undefined
         emit('completed', { reason: failureReason === 'empty' || failureReason === 'reasoning-only' ? failureReason : 'complete' });
         return result;
       } catch (error) {
-        const cancelled = error?.name === 'AbortError' || signal?.aborted && signal.reason?.name !== 'TimeoutError';
-        const reason = cancelled ? 'aborted' : error?.name === 'TimeoutError' || signal?.reason?.name === 'TimeoutError'
+        const cancelled = (error as Error)?.name === 'AbortError' || signal?.aborted && signal.reason?.name !== 'TimeoutError';
+        const reason = cancelled ? 'aborted' : (error as Error)?.name === 'TimeoutError' || signal?.reason?.name === 'TimeoutError'
           ? 'timeout' : failureReason || 'network';
         emit(cancelled ? 'cancelled' : 'failed', { reason });
         throw error;
@@ -699,7 +699,7 @@ async function gatewayWebSearch({
       signal: controller.signal,
     });
   } catch (error) {
-    throw researchNetworkError(error, '搜索请求失败。');
+    throw researchNetworkError(error as Error | null | undefined, '搜索请求失败。');
   } finally {
     signal?.removeEventListener('abort', cancel);
   }
@@ -756,7 +756,7 @@ async function gatewayWebFetch({
       signal: controller.signal,
     });
   } catch (error) {
-    throw researchNetworkError(error, '网页抓取请求失败。');
+    throw researchNetworkError(error as Error | null | undefined, '网页抓取请求失败。');
   } finally {
     signal?.removeEventListener('abort', cancel);
   }
@@ -835,11 +835,11 @@ export async function probeResearchCapabilities({
         endpointName: researchEndpointName(endpointName, DEFAULT_WEB_FETCH_ENDPOINT),
         engine: result.engine, message: `可用${result.title ? `：${result.title}` : ''}` };
     } catch (error) {
-      if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error;
+      if ((error as Error)?.name === 'AbortError' || (error as Error)?.name === 'TimeoutError') throw error;
       return { supported: false,
         endpoint: researchApiUrl(endpointUrl, endpointName, kind === 'search' ? DEFAULT_WEB_SEARCH_ENDPOINT : DEFAULT_WEB_FETCH_ENDPOINT),
         endpointName: researchEndpointName(endpointName, kind === 'search' ? DEFAULT_WEB_SEARCH_ENDPOINT : DEFAULT_WEB_FETCH_ENDPOINT),
-        status: Number(error?.status) || null, message: boundedResearchText(error?.message || '接口不可用', 500) };
+        status: Number((error as { status?: number })?.status) || null, message: boundedResearchText((error as Error)?.message || '接口不可用', 500) };
     }
   };
   const probe = async (kind: ResearchKind, preferred: string) => {
@@ -1489,8 +1489,8 @@ async function textCompletion({
     try { return await fetchImpl(url, { method: 'POST', headers, body: encoded, signal }); }
     catch (error) {
       signal?.throwIfAborted();
-      if (!['TypeError', 'NetworkError'].includes(error?.name)) throw error;
-      throw Object.assign(new Error(error.message, { cause: error }), { name: error.name, networkFailure: true });
+      if (!['TypeError', 'NetworkError'].includes((error as Error)?.name)) throw error;
+      throw Object.assign(new Error((error as Error).message, { cause: error }), { name: (error as Error).name, networkFailure: true });
     }
   };
   let response = await send(body);

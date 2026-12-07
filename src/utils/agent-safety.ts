@@ -34,8 +34,8 @@ interface RiskInput {
   uploadReferences?: { referenceId: string; size: number; mime: string }[];
 }
 
-import { AGENT_ACTIONS, findElement, isSearchForm } from './agent-schema.js';
-import { acceptsAgentUpload } from './agent-upload.js';
+import { AGENT_ACTIONS, findElement, isSearchForm } from './agent-schema.ts';
+import { acceptsAgentUpload } from './agent-upload.ts';
 
 const PAYMENT = /pay|purchase|buy|order|checkout|billing|payment|subscribe|充值|支付|付款|购买|下单|订单|结算|立即购买|确认支付|订阅/i;
 const DESTRUCTIVE = /delete|remove|destroy|discard|注销|删除|移除|清空/i;

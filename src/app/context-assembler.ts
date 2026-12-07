@@ -28,8 +28,8 @@ export type ContextCollection = { blocks: CollectedContextBlock[]; issues: Colle
 type CollectionOptions = { required?: readonly string[]; maxChars?: number };
 type AssemblerOptions = { providers?: ContextProviderDescriptor[]; maxChars?: number; maxBlocks?: number; signal?: AbortSignal; initializationTimeoutMs?: number; cleanupTimeoutMs?: number };
 
-import { awaitWithAbort } from '../utils/abortable.js';
-import { createCapabilityHost } from './capability-host.js';
+import { awaitWithAbort } from '../utils/abortable.ts';
+import { createCapabilityHost } from './capability-host.ts';
 
 const TRUST_LEVELS = new Set<TrustLevel>(['user', 'configured-skill', 'external-data']);
 
@@ -219,7 +219,7 @@ export function createContextAssembler({
         if (!collectionChars || !totalBlocks || !policy.maxChars || !policy.maxBlocks) throw new Error('上下文预算为零');
         const result = await collectOne(policy, input, run);
         return { policy, ...result };
-      } catch (error) { return { policy, error }; }
+      } catch (error) { return { policy, error: error as ProviderFailure }; }
     })), run.signal);
     run.signal?.throwIfAborted();
     application.signal.throwIfAborted();

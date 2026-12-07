@@ -7,7 +7,7 @@ type Eye = {
   iris?: HTMLCanvasElement; left?: number; top?: number; white?: CanvasGradient;
 };
 
-import { paintBlink } from './companion-sprite-blink.js';
+import { paintBlink } from './companion-sprite-blink.ts';
 
 // The lid openings and iris ellipses were traced on each open-eyed 336 × 232 drawing.
 // Keep them in source pixels. Some expressions tilt the eyes or partially cover them

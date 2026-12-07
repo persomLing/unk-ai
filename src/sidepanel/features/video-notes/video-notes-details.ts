@@ -1,6 +1,6 @@
 import type { VideoNotesScope } from './transcript-context.ts';
 
-import { escapeHtml } from '../../core/dom.js';
+import { escapeHtml } from '../../core/dom.ts';
 
 export function videoNotesDetailsMarkup(scope: VideoNotesScope | null | undefined) {
   if (!scope) return '';

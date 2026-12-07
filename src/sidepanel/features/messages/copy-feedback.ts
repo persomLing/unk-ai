@@ -1,7 +1,7 @@
 type TimeoutHandle = ReturnType<typeof setTimeout>;
 
-import { reveal } from '../../core/motion.js';
-import { icon } from '../../icons.js';
+import { reveal } from '../../core/motion.ts';
+import { icon } from '../../icons.ts';
 
 const pending = new WeakMap<HTMLButtonElement, TimeoutHandle>();
 

@@ -247,7 +247,7 @@ export function createAgentRuntime(storage: RuntimeStorage) {
         if (entry) entry.result = result;
         return result;
       } catch (error) {
-        const result = { error: error.code || 'ERR_AGENT_FAILED', message: error.message || '页面操作失败。', ...(error.origin ? { origin: error.origin } : {}) };
+        const result = { error: (error as { code: string }).code || 'ERR_AGENT_FAILED', message: (error as Error).message || '页面操作失败。', ...((error as { origin?: string }).origin ? { origin: (error as { origin?: string }).origin } : {}) };
         if (entry) entry.result = result;
         return result;
       } finally {

@@ -1,5 +1,5 @@
-import { isBuiltInAccountMcpProxyUrl } from './account-auth.js';
-import { awaitWithAbort } from './abortable.js';
+import { isBuiltInAccountMcpProxyUrl } from './account-auth.ts';
+import { awaitWithAbort } from './abortable.ts';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const DEFAULT_CLIENT_INFO = Object.freeze({ name: 'unk-ai', version: '0.20.0' });
@@ -249,10 +249,10 @@ export function createFetchMcpTransport(fetchImpl = globalThis.fetch): McpTransp
       };
     } catch (error) {
       if (error instanceof McpClientError) throw error;
-      if (timedOut || error?.name === 'TimeoutError') {
+      if (timedOut || (error as Error)?.name === 'TimeoutError') {
         throw new McpClientError('MCP 服务请求超时，请稍后重试。', { code: 'MCP_TIMEOUT', retryable: true, cause: error });
       }
-      if (signal?.aborted || error?.name === 'AbortError') {
+      if (signal?.aborted || (error as Error)?.name === 'AbortError') {
         const abortError = new DOMException('已取消 MCP 请求。', 'AbortError');
         throw abortError;
       }

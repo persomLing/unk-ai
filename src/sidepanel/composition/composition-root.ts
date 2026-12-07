@@ -1,6 +1,6 @@
-import type { CapabilityLifetime } from '../../app/capability-host.js';
+import type { CapabilityLifetime } from '../../app/capability-host.ts';
 import type { AgentSlot, ReadingOptions, ReadingSlot, VisualSlot } from '../../types/slots.ts';
-import type { SidepanelSlots } from './slots.js';
+import type { SidepanelSlots } from './slots.ts';
 
 type SlotName = keyof SidepanelSlots;
 type SlotImplementations = SidepanelSlots[SlotName];
@@ -36,12 +36,12 @@ type AgentMethod<Method extends keyof AgentSlot> = (...args: Parameters<AgentSlo
  * - agent        -> features/agent/agent-slot.js
  * Attachments and context currently remain helper modules outside the registry.
  */
-import { createAgentSlot } from '../features/agent/agent-slot.js';
-import { createAutoVisualSlot } from '../features/visual-context/auto-visual-slot.js';
-import { createPageReaderSlot } from '../features/page-reading/page-reader-slot.js';
-import { createSlotRegistry, SLOT_NAMES, SLOT_CONTRACTS } from './slots.js';
-import { createCapabilityHost } from '../../app/capability-host.js';
-import { awaitWithAbort } from '../../utils/abortable.js';
+import { createAgentSlot } from '../features/agent/agent-slot.ts';
+import { createAutoVisualSlot } from '../features/visual-context/auto-visual-slot.ts';
+import { createPageReaderSlot } from '../features/page-reading/page-reader-slot.ts';
+import { createSlotRegistry, SLOT_NAMES, SLOT_CONTRACTS } from './slots.ts';
+import { createCapabilityHost } from '../../app/capability-host.ts';
+import { awaitWithAbort } from '../../utils/abortable.ts';
 
 const DEFAULT_FACTORIES = Object.freeze({
   reading: createPageReaderSlot,

@@ -46,18 +46,18 @@ type PlanAcrossOptions = { batches: CueBatch[]; allCues: CueWithPause[]; cueInde
 type DiagnosticContext = NonNullable<Parameters<typeof safeDiagnostic>[1]['context']>;
 type IllustrationEvent = { [Field in keyof TurnRef]?: TurnRef[Field] | null } & { type: string; status?: string; mode?: string };
 
-import { normalizeProviderConfig, requestProfile, selectedImageModel } from '../../../utils/profiles.js';
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { isMultiVideoTranscript, selectedVideoTranscript, videoTimestamp } from './video-request.js';
-import { safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { safeDiagnostic } from '../../../utils/diagnostic-observer.js';
-import { IMAGE_TURN_TIMEOUT_MS } from '../../../utils/image-generation-command.js';
-import { createIllustrationScope, illustrationFailure, illustrationKey, illustrationStage } from '../illustration/illustration-lifecycle.js';
-import { createIllustrationPlacement } from '../illustration/illustration-placement.js';
+import { normalizeProviderConfig, requestProfile, selectedImageModel } from '../../../utils/profiles.ts';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { isMultiVideoTranscript, selectedVideoTranscript, videoTimestamp } from './video-request.ts';
+import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { safeDiagnostic } from '../../../utils/diagnostic-observer.ts';
+import { IMAGE_TURN_TIMEOUT_MS } from '../../../utils/image-generation-command.ts';
+import { createIllustrationScope, illustrationFailure, illustrationKey, illustrationStage } from '../illustration/illustration-lifecycle.ts';
+import { createIllustrationPlacement } from '../illustration/illustration-placement.ts';
 import { createIllustrationLayout, illustrationDimensions, illustrationGenerationPrompt,
-  ILLUSTRATION_LAYOUT_INSTRUCTIONS } from '../illustration/illustration-layout.js';
-import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.js';
-import { validateVideoStill, VIDEO_STILL_TIMEOUT_MS } from './video-scan-protocol.js';
+  ILLUSTRATION_LAYOUT_INSTRUCTIONS } from '../illustration/illustration-layout.ts';
+import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.ts';
+import { validateVideoStill, VIDEO_STILL_TIMEOUT_MS } from './video-scan-protocol.ts';
 
 export const MAX_VIDEO_FRAME_ITEMS = 8;
 const MAX_GENERATE_ITEMS = 3;

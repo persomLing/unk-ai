@@ -9,8 +9,8 @@ type EntryPorts = {
   leaveAgent?(): void; getModeBlockReason?(): string; closeMenu?(): void; onNotice?(message: string, tone: 'info' | 'error'): void; createId?(): string;
 };
 
-import { parseVideoUrl, captureVideoRequest, VIDEO_ILLUSTRATION_MODES } from './video-request.js';
-import { IMAGE_MODEL_REQUIRED } from '../../../utils/image-generation-command.js';
+import { parseVideoUrl, captureVideoRequest, VIDEO_ILLUSTRATION_MODES } from './video-request.ts';
+import { IMAGE_MODEL_REQUIRED } from '../../../utils/image-generation-command.ts';
 
 const MODE_LABELS = Object.freeze({ off: '配图·关', frame: '截帧', generate: '生图' });
 const MODE_NAMES = Object.freeze({ off: '关', frame: '方案A·视频截帧', generate: '生成图片' });

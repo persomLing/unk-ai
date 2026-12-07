@@ -19,8 +19,8 @@ type ResearchResult = {
 };
 
 import MarkdownIt from 'markdown-it';
-import { awaitWithAbort } from './abortable.js';
-import { normalizeReadingPolicy, permitsSiteReading, scoreReadingCandidate } from './reading-plan.js';
+import { awaitWithAbort } from './abortable.ts';
+import { normalizeReadingPolicy, permitsSiteReading, scoreReadingCandidate } from './reading-plan.ts';
 
 const markdown = new MarkdownIt({ html: false, linkify: false });
 const MAX_LINKS = 160;
@@ -498,7 +498,7 @@ export async function readSiteResearch({ page, question, discovery, signal, read
         plan = planSiteResearch({ page, question, discovery, maxPages, readingPolicy: policy, directory: markdownLinks(directory.raw, plan.directoryUrl) });
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error;
-        failed(plan.directoryUrl, error);
+        failed(plan.directoryUrl, error as Parameters<typeof failed>[1]);
         result.message = '未能读取公开目录，继续基于当前页回答。';
         return result;
       }
@@ -534,7 +534,7 @@ export async function readSiteResearch({ page, question, discovery, signal, read
         result.truncated ||= content.truncated;
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error;
-        failed(candidate.url, error);
+        failed(candidate.url, error as Parameters<typeof failed>[1]);
         if (controller.signal.aborted) break;
       }
     }

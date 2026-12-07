@@ -28,8 +28,8 @@ import {
   enterAccountMode,
   loginAccount,
   normalizeServerUrl,
-} from '../utils/account-auth.js';
-import { icon } from '../sidepanel/icons.js';
+} from '../utils/account-auth.ts';
+import { icon } from '../sidepanel/icons.ts';
 
 const BUILTIN_NOTICE = '还没有账号？请联系管理员获取专属账号与密码。本地对话仅保存在你的本地目录，不上传账号服务。';
 const CUSTOM_SERVER_NOTICE = '还没有账号？请联系管理员获取专属账号、密码与服务地址。本地对话仅保存在你的本地目录，不上传账号服务。';
@@ -292,8 +292,8 @@ export function createAccountLoginModal({
       await onSuccess?.(session, loginResult);
       if (!disposed) close();
     } catch (error) {
-      if (error?.name === 'AbortError' || disposed) return;
-      setFeedback(error?.message || '登录失败，请检查账号与密码。', 'error');
+      if ((error as Error | null | undefined)?.name === 'AbortError' || disposed) return;
+      setFeedback((error as Error | null | undefined)?.message || '登录失败，请检查账号与密码。', 'error');
     } finally {
       busy = false;
       activeController = null;

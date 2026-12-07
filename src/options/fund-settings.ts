@@ -1,4 +1,4 @@
-import type { FundModeConfig } from '../sidepanel/features/fund-mode/fund-mode-config.js';
+import type { FundModeConfig } from '../sidepanel/features/fund-mode/fund-mode-config.ts';
 
 import {
   clearCachedMcpTools,
@@ -10,9 +10,9 @@ import {
   saveFundModeConfig,
   syncFundModeWithAccount,
   testFundModeConnection,
-} from '../sidepanel/features/fund-mode/fund-mode-config.js';
-import { clearDailyMarketTemperature, loadDailyFundUsage } from '../sidepanel/features/fund-mode/fund-tool-cache.js';
-import { icon } from '../sidepanel/icons.js';
+} from '../sidepanel/features/fund-mode/fund-mode-config.ts';
+import { clearDailyMarketTemperature, loadDailyFundUsage } from '../sidepanel/features/fund-mode/fund-tool-cache.ts';
+import { icon } from '../sidepanel/icons.ts';
 
 export function installFundSettings(document: Document = globalThis.document) {
   const section = document.querySelector('#fund-section');
@@ -104,7 +104,7 @@ export function installFundSettings(document: Document = globalThis.document) {
         setFeedback('已清除盈米 API Key。', 'success');
       }
     } catch (error) {
-      setFeedback(error?.message || '保存配置失败。', 'error');
+      setFeedback((error as Error | null | undefined)?.message || '保存配置失败。', 'error');
     }
   };
 
@@ -159,8 +159,8 @@ export function installFundSettings(document: Document = globalThis.document) {
       await refreshSummary(saved);
       setFeedback(`连接成功！已发现 ${result.toolCount} 个只读基金工具（耗时 ${result.latencyMs} ms）${usingServerDefault ? '（使用后台默认密钥）' : '，配置已自动保存'}。`, 'success');
     } catch (error) {
-      if (disposed || error?.name === 'AbortError') return;
-      setFeedback(error?.message || '连接盈米 MCP 失败，请检查密钥与网络。', 'error');
+      if (disposed || (error as Error | null | undefined)?.name === 'AbortError') return;
+      setFeedback((error as Error | null | undefined)?.message || '连接盈米 MCP 失败，请检查密钥与网络。', 'error');
     } finally {
       busy = false;
       testController = null;

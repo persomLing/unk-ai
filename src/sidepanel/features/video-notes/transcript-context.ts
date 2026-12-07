@@ -12,9 +12,9 @@ type VideoHeadingSource = { video: (VideoMetadata | BundleMetadata) & { parts?: 
 
 import MarkdownIt from 'markdown-it';
 import { VIDEO_PROVIDER_ID, VIDEO_CONTEXT_MAX_CHARS, selectedVideoTranscript, isMultiVideoTranscript,
-  videoTimestamp, videoError, videoDisplayTitle, videoCaptionTitle, videoPageUrl } from './video-request.js';
-import { linkVideoReferences } from './video-timestamps.js';
-import { verifyVideoCodeSources } from './video-code-sources.js';
+  videoTimestamp, videoError, videoDisplayTitle, videoCaptionTitle, videoPageUrl } from './video-request.ts';
+import { linkVideoReferences } from './video-timestamps.ts';
+import { verifyVideoCodeSources } from './video-code-sources.ts';
 
 const wireCues = (transcript: ReadyVideo) => transcript.cues.map(cue => [cue.id, videoTimestamp(cue.startMs), cue.text]);
 

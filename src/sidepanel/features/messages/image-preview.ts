@@ -2,8 +2,8 @@ type PreviewOptions = { document?: Document; onError?: (message: string, tone: '
 type ImageInput = { src?: unknown; name?: string | null; trigger?: Element | null };
 type Preview = { dialog: HTMLDialogElement; image: HTMLImageElement; trigger: Element | null; removers: (() => void)[] };
 
-import { safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { createImagePreviewViewport } from './image-preview-viewport.js';
+import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { createImagePreviewViewport } from './image-preview-viewport.ts';
 
 /** View existing attachment pixels without changing the conversation or its source. */
 export function createImagePreview({ document = globalThis.document, onError = () => {},

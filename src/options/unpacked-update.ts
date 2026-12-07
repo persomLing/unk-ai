@@ -14,7 +14,7 @@ interface Snapshot { name: string; bytes: PackageBytes; previous?: ArrayBuffer }
 type ResolvedFile = { directory: FileSystemDirectoryHandle; filename: string; file: FileSystemFileHandle };
 
 import { Unzip, UnzipInflate, unzipSync } from 'fflate';
-import { awaitWithTimeout } from '../utils/abortable.js';
+import { awaitWithTimeout } from '../utils/abortable.ts';
 
 const BUILD_ROOTS = new Set(['_locales', 'assets', 'content', 'icons', 'pdfjs', 'src', 'third-party']);
 const RELEASE_FILES = new Set(['RELEASE-NOTES.md', 'RELEASE-INFO.json', 'USER-GUIDE.html']);
@@ -199,7 +199,7 @@ export async function writeUnpackedUpdate(root: FileSystemDirectoryHandle, entri
       if (backupSize > MAX_TOTAL_SIZE) throw new Error('当前安装需要备份的文件过大。');
       snapshots.push({ name, bytes, previous: await disk(previous.arrayBuffer()) });
     } catch (error) {
-      if (error?.name !== 'NotFoundError') throw error;
+      if ((error as Error | null | undefined)?.name !== 'NotFoundError') throw error;
       snapshots.push({ name, bytes });
     }
   }
@@ -218,7 +218,7 @@ export async function writeUnpackedUpdate(root: FileSystemDirectoryHandle, entri
         else await disk(item.directory.removeEntry(item.filename));
       } catch { restored = false; }
     }
-    if (!restored || error?.name === 'TimeoutError') throw new Error('安装目录写入结果需要核对。请解压已校验的新版安装包到原目录后重新加载。');
+    if (!restored || (error as Error | null | undefined)?.name === 'TimeoutError') throw new Error('安装目录写入结果需要核对。请解压已校验的新版安装包到原目录后重新加载。');
     throw new Error('浏览器未能写入安装目录，已回退本次写入。可以下载安装包手动更新。');
   }
 }

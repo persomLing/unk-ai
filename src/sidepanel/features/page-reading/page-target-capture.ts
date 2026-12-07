@@ -10,9 +10,9 @@ export interface CapturePageTargetOptions<T extends ReadableTab = ReadableTab> {
   expectedTarget?: PageTarget | null;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
-import { isPdfUrl } from '../../../utils/pdf-reader.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
+import { isPdfUrl } from '../../../utils/pdf-reader.ts';
 
 /** Capture identity before configuration/storage waits; this reads no page body. */
 export async function capturePageTarget<T extends ReadableTab = ReadableTab>({ queryActiveTab, sendMessage, bindDocument = true, signal, expectedTarget }: CapturePageTargetOptions<T> = {} as CapturePageTargetOptions<T>): Promise<T | null> {

@@ -10,7 +10,7 @@ type RepositorySummaryInput = {
 import {
   parseGithubRepoUrl,
   readGithubRepository,
-} from './github-repo.js';
+} from './github-repo.ts';
 
 const PROVIDER_CONFIG = {
   github: {

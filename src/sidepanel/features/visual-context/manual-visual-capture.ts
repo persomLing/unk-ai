@@ -1,9 +1,9 @@
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
-import { prepareImageDataUrl } from '../../../utils/attachments.js';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
-import { cropImageDataUrl } from '../../../utils/image-crop.js';
-import { capturePageTarget } from '../page-reading/page-target-capture.js';
-export { selectionToImageRect } from './region-selection.js';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
+import { prepareImageDataUrl } from '../../../utils/attachments.ts';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
+import { cropImageDataUrl } from '../../../utils/image-crop.ts';
+import { capturePageTarget } from '../page-reading/page-target-capture.ts';
+export { selectionToImageRect } from './region-selection.ts';
 
 import type { ImageAttachment, PageTarget } from '../../../types/domain.ts';
 

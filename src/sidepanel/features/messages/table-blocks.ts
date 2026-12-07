@@ -3,9 +3,9 @@ export interface TablePreviewOptions {
   notify?: (message: string, level: 'error') => void;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { icon } from '../../icons.js';
-import { showCopied } from './copy-feedback.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { icon } from '../../icons.ts';
+import { showCopied } from './copy-feedback.ts';
 
 const TALL_ROW_THRESHOLD = 8;
 const WIDE_COL_THRESHOLD = 4;

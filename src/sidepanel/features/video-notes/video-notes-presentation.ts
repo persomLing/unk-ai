@@ -1,9 +1,9 @@
 import type { Attachment, Message } from '../../../types/domain.ts';
 
-import { assertPageTarget } from '../../../utils/page-target.js';
+import { assertPageTarget } from '../../../utils/page-target.ts';
 import { captureVideoRequest, isMultiVideoTranscript, selectedVideoTranscript, videoCaptionTitle,
-  validateVideoResult, validateVideoBundleResult } from './video-request.js';
-import { appendVideoNotesScope, upgradeVideoAnswer, videoNotesScope } from './transcript-context.js';
+  validateVideoResult, validateVideoBundleResult } from './video-request.ts';
+import { appendVideoNotesScope, upgradeVideoAnswer, videoNotesScope } from './transcript-context.ts';
 
 export function videoTranscriptForMessage(message: Message | null | undefined, messages: readonly Message[] | null | undefined) {
   if (message?.role !== 'assistant' || message.videoNotesVersion !== 1) return null;

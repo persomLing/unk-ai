@@ -62,7 +62,7 @@ export type VideoOwnerOptions = { signal?: AbortSignal; deadlineAt?: number; run
 type PageReference = Pick<ParsedVideo, 'part'> & Partial<Pick<ParsedVideo, 'bvid' | 'aid'>>;
 type CaptionVideo = { title?: string; partTitle?: string; part: number; partCount?: number; parts?: number[] };
 
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
 
 export const VIDEO_READING_PORT = 'unk-ai-video-notes';
 export const VIDEO_PROVIDER_ID = 'video-transcript';

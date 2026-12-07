@@ -31,10 +31,10 @@ interface TurnNavigatorOptions {
   now?: () => number;
 }
 
-import { icon } from '../../icons.js';
-import { formatTime } from '../../core/format.js';
-import { renderTurnPreview } from './turn-preview.js';
-import { presentVideoNotesMessage } from '../video-notes/video-notes-presentation.js';
+import { icon } from '../../icons.ts';
+import { formatTime } from '../../core/format.ts';
+import { renderTurnPreview } from './turn-preview.ts';
+import { presentVideoNotesMessage } from '../video-notes/video-notes-presentation.ts';
 
 const MAX_PREVIEW = 220;
 const HIDE_DELAY = 120;

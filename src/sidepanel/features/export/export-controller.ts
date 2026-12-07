@@ -1,11 +1,11 @@
-import { icon } from '../../icons.js';
-import { markdownToPlainText } from '../messages/copy-text.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { createExportSnapshot, selectExportSnapshot, exportSelectionIssue, exportFilename, recommendExportFormat } from './export-model.js';
+import { icon } from '../../icons.ts';
+import { markdownToPlainText } from '../messages/copy-text.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { createExportSnapshot, selectExportSnapshot, exportSelectionIssue, exportFilename, recommendExportFormat } from './export-model.ts';
 
 
 import type { Conversation } from '../../../types/domain.ts';
-import type { ExportFormat, ExportSnapshot } from './export-model.js';
+import type { ExportFormat, ExportSnapshot } from './export-model.ts';
 
 type ExportView = 'selection' | 'preview';
 interface ExportSession {
@@ -26,7 +26,7 @@ interface ExportControllerOptions {
   document?: Document;
   download?: (options: { blob: Blob; filename: string; signal?: AbortSignal }) => unknown;
   notify?: (message: string, level?: string) => void;
-  loadRenderer?: () => Promise<typeof import('./export-renderer.js')>;
+  loadRenderer?: () => Promise<typeof import('./export-renderer.ts')>;
 }
 
 const compact = (value: unknown) => String(value || '').replace(/\s+/g, ' ').trim();
@@ -40,7 +40,7 @@ const FORMAT_NOTES = Object.freeze({
 
 /** UI-owned export sessions are snapshots, never owners of a live chat turn. */
 export function createExportController({ document = globalThis.document, download, notify = () => {},
-  loadRenderer = () => import('./export-renderer.js') }: ExportControllerOptions = {}) {
+  loadRenderer = () => import('./export-renderer.ts') }: ExportControllerOptions = {}) {
   if (!document || typeof download !== 'function') throw new TypeError('Export requires a document and download adapter.');
   const dialog = document.createElement('dialog');
   dialog.className = 'export-dialog';
@@ -181,7 +181,7 @@ export function createExportController({ document = globalThis.document, downloa
     close({ restoreFocus: false });
     let snapshot;
     try { snapshot = createExportSnapshot(conversation); }
-    catch (error) { notify(error.message, 'error'); return; }
+    catch (error) { notify((error as Error).message, 'error'); return; }
     if (!snapshot.turns.length) { notify('当前没有可导出的问答回合。'); return; }
     const selected = new Set(snapshot.turns.map(turn => turn.id));
     const rec = recommendExportFormat(snapshot, selected, { includeQuestions: true });
@@ -236,7 +236,7 @@ export function createExportController({ document = globalThis.document, downloa
         .then(() => { if (active(session) && version === previewVersion) { renderer.fitExportDocument?.(paper, { format: session.format }); layoutPreview(); } })
         .catch(() => {});
     } catch (error) {
-      if (active(session) && version === previewVersion) status(error.message || '预览失败，请重试。', true);
+      if (active(session) && version === previewVersion) status((error as Error).message || '预览失败，请重试。', true);
     }
   }
   function showView(view: ExportView): void {
@@ -288,7 +288,7 @@ export function createExportController({ document = globalThis.document, downloa
       if (active(session)) {
         session.busy = false;
         refresh();
-        status(error.message || '导出失败，请重试。', true);
+        status((error as Error).message || '导出失败，请重试。', true);
       }
     } finally {
       operation.abort();

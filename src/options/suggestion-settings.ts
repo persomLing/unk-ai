@@ -5,8 +5,8 @@ interface SuggestionSettingsOptions {
   changes: Pick<typeof chrome.storage.onChanged, 'addListener' | 'removeListener'>;
 }
 
-import { NEXT_EXPLORATION_KEY, watchNextExploration } from '../sidepanel/features/messages/suggestion-preference.js';
-import { awaitWithTimeout } from '../utils/abortable.js';
+import { NEXT_EXPLORATION_KEY, watchNextExploration } from '../sidepanel/features/messages/suggestion-preference.ts';
+import { awaitWithTimeout } from '../utils/abortable.ts';
 
 export function installSuggestionSettings({ toggle, feedback, storage, changes }: SuggestionSettingsOptions): () => void {
   const controller = new AbortController();
@@ -45,7 +45,7 @@ export function installSuggestionSettings({ toggle, feedback, storage, changes }
       if (revision === previousRevision) enabled = next;
       if (available) feedback.textContent = '已保存。';
     } catch (error) {
-      if (!controller.signal.aborted) feedback.textContent = error.name === 'TimeoutError' ? error.message : '保存失败，请重试。';
+      if (!controller.signal.aborted) feedback.textContent = (error as Error).name === 'TimeoutError' ? (error as Error).message : '保存失败，请重试。';
     } finally {
       saving = false;
       if (!controller.signal.aborted) render();

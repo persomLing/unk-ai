@@ -71,7 +71,7 @@ interface RunOptions {
   deadlineAt?: number;
 }
 
-import { awaitWithAbort } from '../utils/abortable.js';
+import { awaitWithAbort } from '../utils/abortable.ts';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const PHASES = new Set(['preparing', 'reading', 'reading-index', 'reading-related', 'checking-evidence', 'reading-deep', 'reading-network', 'researching', 'checking-research', 'web-research', 'saving', 'compressing', 'collecting-context', 'waiting-model', 'reasoning', 'answering', 'scanning-video', 'recognizing-video', 'generating-image']);

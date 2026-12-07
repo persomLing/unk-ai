@@ -3,8 +3,8 @@ import type { ReadyVideo, VideoCue, VideoTranscript } from './video-request.ts';
 type MarkdownToken = ReturnType<MarkdownIt['parse']>[number];
 
 import MarkdownIt from 'markdown-it';
-import { isMultiVideoTranscript } from './video-request.js';
-import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.js';
+import { isMultiVideoTranscript } from './video-request.ts';
+import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.ts';
 
 const markdown = new MarkdownIt({ html: false });
 const originalLabel = /^[ \t>*_-]*(?:(?:代码)?来源[ \t*_]*[:：][ \t*_]*)?((?:视频字幕|字幕|视频)原文)(?=\s|[*_[(（。！：:、]|$)/;

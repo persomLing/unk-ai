@@ -1,6 +1,6 @@
-import { $, escapeHtml, toast } from '../../core/dom.js';
-import { icon } from '../../icons.js';
-import { agentElapsedLabel, formatElapsedSeconds } from '../messages/reply-progress.js';
+import { $, escapeHtml, toast } from '../../core/dom.ts';
+import { icon } from '../../icons.ts';
+import { agentElapsedLabel, formatElapsedSeconds } from '../messages/reply-progress.ts';
 import {
   AGENT_ACTIONS,
   actionSignature,
@@ -11,8 +11,8 @@ import {
   findElement,
   normalizeAgentAction,
   parseJsonAction,
-} from '../../../utils/agent-schema.js';
-import { assessAgentAction } from '../../../utils/agent-safety.js';
+} from '../../../utils/agent-schema.ts';
+import { assessAgentAction } from '../../../utils/agent-safety.ts';
 import {
   agentPageError,
   clearTaskGrants,
@@ -21,24 +21,24 @@ import {
   grantOrigin,
   originOf,
   saveAgentSettings,
-} from '../../../utils/agent-permissions.js';
-import { createModelGateway } from '../../../app/model-gateway.js';
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
-import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../../../utils/agent-reference-images.js';
-import { estimateMessagesTokens } from '../../../utils/context.js';
-import { mergeRegionReadings, summarizeRegionReadings, regionReadingSources } from '../../../utils/agent-region-data.js';
-import { agentReadingSources, boundedPageReadings, observationFeedback, assessChapterCompletion } from '../../../utils/agent-evidence.js';
-import { createAgentDiagnosticReporter, agentDiagnosticError } from '../../../utils/agent-diagnostics.js';
-import { agentDiagnosticFingerprint } from '../../../utils/agent-diagnostic-fields.js';
+} from '../../../utils/agent-permissions.ts';
+import { createModelGateway } from '../../../app/model-gateway.ts';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
+import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../../../utils/agent-reference-images.ts';
+import { estimateMessagesTokens } from '../../../utils/context.ts';
+import { mergeRegionReadings, summarizeRegionReadings, regionReadingSources } from '../../../utils/agent-region-data.ts';
+import { agentReadingSources, boundedPageReadings, observationFeedback, assessChapterCompletion } from '../../../utils/agent-evidence.ts';
+import { createAgentDiagnosticReporter, agentDiagnosticError } from '../../../utils/agent-diagnostics.ts';
+import { agentDiagnosticFingerprint } from '../../../utils/agent-diagnostic-fields.ts';
 import { agentTargetKey, verifyAgentAction, verifyAgentState, needsAgentPlan, agentRecoveryProfile,
-  canVerifyConsumedAgentUpload, verifyAgentUploadAcceptance } from './action-verification.js';
-import { compactAgentPageReadings, compactAgentRegionData, sameAgentReadingContent, agentDecisionInputMetrics } from './decision-context.js';
-import { createAgentVisualObservation, selectAgentVisualTarget } from './visual-observation.js';
+  canVerifyConsumedAgentUpload, verifyAgentUploadAcceptance } from './action-verification.ts';
+import { compactAgentPageReadings, compactAgentRegionData, sameAgentReadingContent, agentDecisionInputMetrics } from './decision-context.ts';
+import { createAgentVisualObservation, selectAgentVisualTarget } from './visual-observation.ts';
 import {
   createTaskProgress, taskProgressScope, setTaskProgressTarget, updateTaskPlan, hasTaskExecutionOutcome,
   recordTaskDecision, recordTaskOutcome, recordTaskEvidence, assessTaskProgress,
   assessTaskCompletion, taskProgressContext, taskProgressCheckpoint, restoreTaskProgress,
-} from './task-progress.js';
+} from './task-progress.ts';
 import {
   agentTurnForMessage,
   agentFailureForMessage,
@@ -46,19 +46,19 @@ import {
   createAgentTurn,
   fallbackAgentSummary,
   finishAgentTurn,
-} from '../../../utils/agent-conversation.js';
+} from '../../../utils/agent-conversation.ts';
 
 
 import type { Message, PageTarget, RequestProfile } from '../../../types/domain.ts';
-import type { ModelGateway, ModelRun } from '../../../app/model-gateway.js';
-import type { AgentActionArguments, AgentActionName } from '../../../utils/agent-schema.js';
-import type { AgentSettings } from '../../../utils/agent-permissions.js';
-import type { VisualCapture } from './visual-observation.js';
-import type { AgentTurn } from '../../../utils/agent-conversation.js';
-import type { AgentReferenceImage, ReferenceImageInput } from '../../../utils/agent-reference-images.js';
-import type { AgentObservation } from './action-verification.js';
-import type { AgentTurnUpdate } from './agent-turn-callbacks.js';
-import type { TaskProgress } from './task-progress.js';
+import type { ModelGateway, ModelRun } from '../../../app/model-gateway.ts';
+import type { AgentActionArguments, AgentActionName } from '../../../utils/agent-schema.ts';
+import type { AgentSettings } from '../../../utils/agent-permissions.ts';
+import type { VisualCapture } from './visual-observation.ts';
+import type { AgentTurn } from '../../../utils/agent-conversation.ts';
+import type { AgentReferenceImage, ReferenceImageInput } from '../../../utils/agent-reference-images.ts';
+import type { AgentObservation } from './action-verification.ts';
+import type { AgentTurnUpdate } from './agent-turn-callbacks.ts';
+import type { TaskProgress } from './task-progress.ts';
 
 type Status = 'preparing' | 'running' | 'paused' | 'finished' | 'failed' | 'cancelled';
 type TerminalStatus = 'finished' | 'failed' | 'cancelled';
@@ -389,7 +389,7 @@ export function createAgentSlot({
       assertTask(task, owner);
       return result;
     } catch (error) {
-      if (error.name === 'TimeoutError') task.skipSummary = true;
+      if ((error as Error).name === 'TimeoutError') task.skipSummary = true;
       throw error;
     }
   }
@@ -927,8 +927,8 @@ export function createAgentSlot({
     try {
       await waitTask(task, () => grantOrigin(origin, { scope: value as 'task' | 'always', taskId: task.id }), { phase: 'authorizing' });
     } catch (error) {
-      if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
-      toast(error.message || '无法保存站点授权。', 'error');
+      if ((error as Error).name === 'AbortError' || (error as Error).name === 'TimeoutError') throw error;
+      toast((error as Error).message || '无法保存站点授权。', 'error');
       return false;
     }
     addStep('info', `已授权 ${origin}`, value === 'always' ? '始终允许' : '仅本次任务');
@@ -1052,9 +1052,9 @@ export function createAgentSlot({
       state.running = false;
       void runLoop();
     } catch (error) {
-      if (state.task === task && state.owner === owner && error.name !== 'AbortError') {
+      if (state.task === task && state.owner === owner && (error as Error).name !== 'AbortError') {
         task.skipSummary = true;
-        await finishTask(error.message || '后台执行器无法恢复。', 'failed', task);
+        await finishTask((error as Error).message || '后台执行器无法恢复。', 'failed', task);
       }
     } finally {
       if (state.owner === owner && state.loopOwner !== owner) state.running = false;
@@ -1223,9 +1223,9 @@ export function createAgentSlot({
         }, response?.error ? agentDiagnosticError(response, 'scan') : null, { snapshotId: response?.snapshotId });
       } catch (error) {
         diagnose(task, owner, 'agent.observe.failed', { attempt, durationMs: performance.now() - startedAt,
-          late: state.owner !== owner || owner!.controller.signal.aborted }, agentDiagnosticError(error, 'request'));
-        if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
-        throw new Error(error?.message || '后台无法连接。');
+          late: state.owner !== owner || owner!.controller.signal.aborted }, agentDiagnosticError(error as Parameters<typeof agentDiagnosticError>[0], 'request'));
+        if ((error as Error).name === 'AbortError' || (error as Error).name === 'TimeoutError') throw error;
+        throw new Error((error as Error | null | undefined)?.message || '后台无法连接。');
       }
       if (!response?.error) return response as Observation;
       if (['ERR_TASK_PAUSED', 'ERR_TASK_CANCELLED', 'ERR_PAGE_CHANGED'].includes(response.error)) {
@@ -1325,16 +1325,16 @@ export function createAgentSlot({
           }
         } catch (error) {
           assertTask(task, owner);
-          if (error.name === 'AbortError') throw error;
-          if (VISUAL_INTERRUPTION_ERRORS.has(error.code)) {
-            pauseTask(error.message || '局部视觉观察的页面目标或控制许可已失效。');
+          if ((error as Error).name === 'AbortError') throw error;
+          if (VISUAL_INTERRUPTION_ERRORS.has((error as { code: string }).code)) {
+            pauseTask((error as Error).message || '局部视觉观察的页面目标或控制许可已失效。');
             return null;
           }
-          pushRecent({ action: 'visual-recovery', ok: false, error: error.code || 'ERR_VISUAL_CAPTURE_FAILED',
+          pushRecent({ action: 'visual-recovery', ok: false, error: (error as { code: string }).code || 'ERR_VISUAL_CAPTURE_FAILED',
             message: '局部视觉资料暂不可用，请使用当前元素资料推进操作或请求接管。' });
           addStep('warning', '局部视觉恢复失败', '局部视觉资料暂不可用，请使用当前元素资料推进操作或请求接管。');
           diagnose(task, owner, 'agent.read.failed', { action: AGENT_ACTIONS.inspectVisual, strategy: 'visual', imageCount: 0 },
-            agentDiagnosticError(error, 'inspect'), { snapshotId: observation.snapshotId });
+            agentDiagnosticError(error as Parameters<typeof agentDiagnosticError>[0], 'inspect'), { snapshotId: observation.snapshotId });
         }
         }
     }
@@ -1384,7 +1384,7 @@ export function createAgentSlot({
       let requestMessages;
       try { requestMessages = fitAgentMessagesToBudget(messages, budget); }
       catch (error) {
-        if (!optionalVisualMessage || error.code !== 'ERR_AGENT_CONTEXT_BUDGET') throw error;
+        if (!optionalVisualMessage || (error as { code: string }).code !== 'ERR_AGENT_CONTEXT_BUDGET') throw error;
         // Automatic perception is optional. Keep explicit reference/inspect
         // images and all current DOM/task identity when the extra crop cannot fit.
         messages = messages.filter(message => message !== optionalVisualMessage);
@@ -1393,7 +1393,7 @@ export function createAgentSlot({
         requestMessages = fitAgentMessagesToBudget(messages, budget);
         addStep('warning', '本轮使用页面元素资料', '自动局部截图超出当前模型的上下文预算，已省略该截图。');
         diagnose(task, owner, 'agent.read.failed', { action: AGENT_ACTIONS.inspectVisual, strategy: 'visual', imageCount: 0 },
-          agentDiagnosticError(error, 'request'), { snapshotId: observation.snapshotId });
+          agentDiagnosticError(error as Parameters<typeof agentDiagnosticError>[0], 'request'), { snapshotId: observation.snapshotId });
       }
       const controller = new AbortController();
       state.controller = controller;
@@ -1425,10 +1425,10 @@ export function createAgentSlot({
         return normalized;
       } catch (error) {
         diagnose(task, owner, 'agent.decision.failed', { attempt, durationMs: performance.now() - startedAt,
-          late: state.owner !== owner || owner!.controller.signal.aborted, ...inputMetrics }, agentDiagnosticError(error, receivedDecision ? 'parse' : 'request'), { snapshotId: observation.snapshotId });
+          late: state.owner !== owner || owner!.controller.signal.aborted, ...inputMetrics }, agentDiagnosticError(error as Parameters<typeof agentDiagnosticError>[0], receivedDecision ? 'parse' : 'request'), { snapshotId: observation.snapshotId });
         if (state.cancelled || state.task?.status !== 'running') return null;
-        if (error.name === 'TimeoutError') { task.skipSummary = true; throw new Error('模型响应超时。'); }
-        if (error?.name === 'AbortError') return null;
+        if ((error as Error).name === 'TimeoutError') { task.skipSummary = true; throw new Error('模型响应超时。'); }
+        if ((error as Error | null | undefined)?.name === 'AbortError') return null;
         if (!receivedDecision) throw error;
         if (attempt === 0) {
           messages = [...messages, {
@@ -1493,7 +1493,7 @@ export function createAgentSlot({
       return result;
     } catch (error) {
       diagnose(task, owner, 'agent.action.failed', { ...details, durationMs: performance.now() - startedAt,
-        failureStage: 'request', late: state.owner !== owner || owner!.controller.signal.aborted }, agentDiagnosticError(error, 'request'), context);
+        failureStage: 'request', late: state.owner !== owner || owner!.controller.signal.aborted }, agentDiagnosticError(error as Parameters<typeof agentDiagnosticError>[0], 'request'), context);
       throw error;
     }
   }
@@ -1515,7 +1515,7 @@ export function createAgentSlot({
         try {
           task.settings = await waitTask(task, () => getAgentSettings(), { phase: 'settings' });
         } catch (error) {
-          if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
+          if ((error as Error).name === 'AbortError' || (error as Error).name === 'TimeoutError') throw error;
           // Keep the last known settings if storage is temporarily unavailable.
         }
         if (state.task !== task || task.status !== 'running') return;
@@ -1530,9 +1530,9 @@ export function createAgentSlot({
           observation = reusableObservation || await observeWithRecovery(task);
           reusableObservation = null;
         } catch (error) {
-          if (state.task !== task || state.owner !== owner || task.status !== 'running' || error.name === 'AbortError') return;
+          if (state.task !== task || state.owner !== owner || task.status !== 'running' || (error as Error).name === 'AbortError') return;
           task.skipSummary = true;
-          await finishTask(error.message || '无法读取当前页面。', 'failed', task);
+          await finishTask((error as Error).message || '无法读取当前页面。', 'failed', task);
           break;
         }
         if (state.task !== task || task.status !== 'running') return;
@@ -1615,7 +1615,7 @@ export function createAgentSlot({
           action = await decideAction(observation);
         } catch (error) {
           if (state.task !== task || state.owner !== owner || task.status !== 'running') return;
-          await finishTask(error.message || '模型没有返回可执行动作。', 'failed', task, 'model-failure');
+          await finishTask((error as Error).message || '模型没有返回可执行动作。', 'failed', task, 'model-failure');
           break;
         }
         if (state.task !== task || state.owner !== owner || task.status !== 'running') return;
@@ -1644,8 +1644,8 @@ export function createAgentSlot({
           try { result = await inspectTaskVisual(task, observation, action.args.elementId, { refresh: true }); }
           catch (error) {
             assertTask(task, owner);
-            if (error.name === 'AbortError') return;
-            await finishTask(error.message || '局部视觉观察失败，请核对页面后继续。', 'failed', task);
+            if ((error as Error).name === 'AbortError') return;
+            await finishTask((error as Error).message || '局部视觉观察失败，请核对页面后继续。', 'failed', task);
             return;
           }
           assertTask(task, owner);
@@ -1751,7 +1751,7 @@ export function createAgentSlot({
           try { result = region ? await readRegion(task, observation, action.args) : await readPage(task, observation, action.args.query); }
           catch (error) {
             diagnose(task, owner, 'agent.read.failed', { action: action.action, late: state.owner !== owner || owner!.controller.signal.aborted },
-              agentDiagnosticError(error, 'request'), { snapshotId: observation.snapshotId });
+              agentDiagnosticError(error as Parameters<typeof agentDiagnosticError>[0], 'request'), { snapshotId: observation.snapshotId });
             throw error;
           }
           assertTask(task, owner);
@@ -1854,12 +1854,12 @@ export function createAgentSlot({
         try {
           result = await executeAction(action.action, action.args, observation, actionId, approved);
         } catch (error) {
-          if (state.task !== task || state.owner !== owner || task.status !== 'running' || error.name === 'AbortError') return;
-          if (error.name === 'TimeoutError') {
-            await finishTask(error.message, 'failed', task);
+          if (state.task !== task || state.owner !== owner || task.status !== 'running' || (error as Error).name === 'AbortError') return;
+          if ((error as Error).name === 'TimeoutError') {
+            await finishTask((error as Error).message, 'failed', task);
             return;
           }
-          result = { ok: false, error: 'ERR_BACKGROUND_UNREACHABLE', message: error.message || '后台操作失败。' };
+          result = { ok: false, error: 'ERR_BACKGROUND_UNREACHABLE', message: (error as Error).message || '后台操作失败。' };
         }
         if (!result || typeof result !== 'object') result = { ok: false, error: 'ERR_ACTION_FAILED', message: '没有收到执行结果。' };
         if (state.task !== task || state.owner !== owner || task.status !== 'running') return;
@@ -1882,7 +1882,7 @@ export function createAgentSlot({
             try {
               accepted = await verifyConsumedUpload(task, owner, { id: actionId, action: action.action, args: action.args, result, observation });
             } catch (error) {
-              if (state.task !== task || state.owner !== owner || task.status !== 'running' || error.name === 'AbortError') return;
+              if (state.task !== task || state.owner !== owner || task.status !== 'running' || (error as Error).name === 'AbortError') return;
             }
             assertTask(task, owner);
             if (accepted) {
@@ -1954,8 +1954,8 @@ export function createAgentSlot({
         await awaitWithAbort(delay(280), owner.controller.signal);
       }
     } catch (error) {
-      if (state.task === task && state.owner === owner && task.status === 'running' && error.name !== 'AbortError') {
-        await finishTask(error.message || '任务执行失败。', 'failed', task);
+      if (state.task === task && state.owner === owner && task.status === 'running' && (error as Error).name !== 'AbortError') {
+        await finishTask((error as Error).message || '任务执行失败。', 'failed', task);
       }
     } finally {
       if (state.loopOwner === owner) {
@@ -1982,7 +1982,7 @@ export function createAgentSlot({
       images = normalizeAgentReferenceImages(referenceImages);
       assertAgentVision(images, profile);
       if (target) assertAgentReferenceTarget(images, target);
-    } catch (error) { toast(error.message, 'error'); return false; }
+    } catch (error) { toast((error as Error).message, 'error'); return false; }
     clearInteraction(true);
     const task: AgentTask = {
       id: makeId('task'), goal: content, tabId: target?.id ?? null, currentUrl: target?.url || '', startDocumentId: target?.documentId || '', origin: '', currentOrigin: '',
@@ -2049,8 +2049,8 @@ export function createAgentSlot({
       void runLoop();
       return true;
     } catch (error) {
-      if (state.task !== task || state.owner !== owner || error.name === 'AbortError') return false;
-      await abortPreparation(error.message || '无法启动浏览器任务。', task, 'failed');
+      if (state.task !== task || state.owner !== owner || (error as Error).name === 'AbortError') return false;
+      await abortPreparation((error as Error).message || '无法启动浏览器任务。', task, 'failed');
       return false;
     }
   }

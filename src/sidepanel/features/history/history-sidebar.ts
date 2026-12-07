@@ -1,7 +1,7 @@
-import type { ConversationOrganization, createConversationOrganizationStore } from '../../../utils/conversation-organization.js';
-import type { restoreTrashedConversations, trashSavedConversations } from '../../../utils/conversation-store.js';
-import type { HistoryEntry, HistoryView, ProjectedHistoryEntry } from './history-model.js';
-import type { HistoryDragKind, HistoryDragPoint } from './history-press-drag.js';
+import type { ConversationOrganization, createConversationOrganizationStore } from '../../../utils/conversation-organization.ts';
+import type { restoreTrashedConversations, trashSavedConversations } from '../../../utils/conversation-store.ts';
+import type { HistoryEntry, HistoryView, ProjectedHistoryEntry } from './history-model.ts';
+import type { HistoryDragKind, HistoryDragPoint } from './history-press-drag.ts';
 
 type AsyncAction = () => unknown;
 type FocusKey = [name: string, value: string | null];
@@ -40,11 +40,11 @@ interface ViewState {
 }
 interface HistoryProjectionInput { entries: HistoryEntry[]; activeId?: string | null; query?: string; snapshot?: ConversationOrganization | null }
 
-import { icon } from '../../icons.js';
-import { emptyState } from '../../../ui/empty-state.js';
-import { projectHistory, historySelection, toggleHistorySelection } from './history-model.js';
-import { installPressDrag } from './history-press-drag.js';
-import { createHistoryFeedback } from './history-feedback.js';
+import { icon } from '../../icons.ts';
+import { emptyState } from '../../../ui/empty-state.ts';
+import { projectHistory, historySelection, toggleHistorySelection } from './history-model.ts';
+import { installPressDrag } from './history-press-drag.ts';
+import { createHistoryFeedback } from './history-feedback.ts';
 
 const escape = (value: unknown): string => String(value ?? '').replace(/[&<>"']/g, char => (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[char]!));
 
@@ -138,7 +138,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (disposed || state.busy || state.working || (!state.organization && !allowUninitialized) || state.form) return;
     state.working = true; state.menu = null; onBusy(true); render();
     try { await action(); }
-    catch (error) { if (!disposed) { announce(error.message || '整理失败，请重试。'); onError(error); } }
+    catch (error) { if (!disposed) { announce((error as Error).message || '整理失败，请重试。'); onError(error as Parameters<typeof onError>[0]); } }
     finally { if (!disposed) { state.working = false; onBusy(false); render(); } }
   }
   function editMarkup() {
@@ -301,7 +301,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       state.organization = snapshot; state.form = null;
       if (form.kind === 'chat') onRenamed(form.id!, value);
       announce(form.id ? '名称已保存' : '分组已创建');
-    } catch (error) { if (!disposed) form.error = error.message; }
+    } catch (error) { if (!disposed) form.error = (error as Error).message; }
     finally { if (!disposed) { state.working = false; onBusy(false); render(); if (state.form) list.querySelector<HTMLInputElement>('[data-name-input]')?.focus(); } }
   }
   function selectMany(ids: readonly string[] = []) { if (blocked()) return; state.multi = true; state.menu = null; ids.forEach(id => state.selected.add(id)); render(); }

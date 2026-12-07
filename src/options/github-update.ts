@@ -3,7 +3,7 @@ interface ReleasePayload { tag_name?: string; draft?: boolean; prerelease?: bool
 interface FetchOptions { fetchImpl?: typeof fetch; signal?: AbortSignal }
 export interface GitHubUpdate { version: string; name: string; url: string; size: number; sha256: string; notesUrl: string }
 
-import { awaitWithAbort } from '../utils/abortable.js';
+import { awaitWithAbort } from '../utils/abortable.ts';
 
 const REPOSITORY = 'persomLing/unk-ai';
 const GITHUB = `https://github.com/${REPOSITORY}`;

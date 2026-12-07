@@ -9,8 +9,8 @@ type CompareOptions = {
   notify?: (text: string) => void;
 };
 
-import { icon } from '../../icons.js';
-import { pageFaviconUrl } from './page-control-state.js';
+import { icon } from '../../icons.ts';
+import { pageFaviconUrl } from './page-control-state.ts';
 
 export const MULTI_TAB_MIN = 1;
 export const MULTI_TAB_MAX = 4;

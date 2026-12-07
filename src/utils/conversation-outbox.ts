@@ -1,5 +1,5 @@
 import type { Conversation, Message } from '../types/domain.ts';
-import type { ConversationDirectoryHandle } from './local-directory.js';
+import type { ConversationDirectoryHandle } from './local-directory.ts';
 
 export interface PendingConversationWrite {
   alreadyRestored?: false;

@@ -27,7 +27,7 @@ interface DirectoryMeta {
   configuredAt: string;
 }
 
-import { externalizeConversationImages, withConversationImageLock } from './conversation-images.js';
+import { externalizeConversationImages, withConversationImageLock } from './conversation-images.ts';
 
 const DB_NAME = 'unk-ai-file-storage';
 const DB_VERSION = 1;
@@ -256,8 +256,8 @@ export async function readConversationRecord(id: string, { directoryHandle }: Di
     const file = await directory.getFileHandle(conversationFilename(id));
     return JSON.parse(await (await file.getFile()).text());
   } catch (error) {
-    if (error?.name === 'NotFoundError' || error?.message?.includes('本地对话存储位置')) return null;
-    throw new Error(`读取本地会话失败：${error.message || '文件不可用'}`);
+    if ((error as Error)?.name === 'NotFoundError' || (error as Error)?.message?.includes('本地对话存储位置')) return null;
+    throw new Error(`读取本地会话失败：${(error as Error).message || '文件不可用'}`);
   }
 }
 
@@ -267,8 +267,8 @@ export async function deleteConversationRecord(id: string, { directoryHandle }: 
     await directory.removeEntry(conversationFilename(id));
     return true;
   } catch (error) {
-    if (error?.name === 'NotFoundError' || error?.message?.includes('本地对话存储位置')) return false;
-    throw new Error(`删除本地会话失败：${error.message || '文件不可用'}`);
+    if ((error as Error)?.name === 'NotFoundError' || (error as Error)?.message?.includes('本地对话存储位置')) return false;
+    throw new Error(`删除本地会话失败：${(error as Error).message || '文件不可用'}`);
   }
 }
 

@@ -12,8 +12,8 @@ type LibraryViewOptions = {
   onNotice?: (message: string, kind: string) => void;
 };
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { parseSkillMarkdown, SKILL_LIMITS } from './skill-format.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { parseSkillMarkdown, SKILL_LIMITS } from './skill-format.ts';
 
 export function skillCompatibilityLabel(status: SkillStatus | unknown): string {
   return status === 'compatible' ? '未发现已知依赖' : status === 'unsupported' ? '当前无法运行' : '需要检查';
@@ -161,7 +161,7 @@ export function createSkillLibraryView({ root, store, onApply,
     busy = true; feedback.textContent = ''; feedback.hidden = true; feedback.classList.remove('is-error'); stateControls();
     try { await action(); }
     catch (error) {
-      if (current(operation) && error.name !== 'AbortError') notice(error.message || '技能库操作失败。');
+      if (current(operation) && (error as Error).name !== 'AbortError') notice((error as Error).message || '技能库操作失败。');
     } finally {
       if (current(operation)) { busy = false; stateControls(); }
     }
@@ -226,7 +226,7 @@ export function createSkillLibraryView({ root, store, onApply,
         if (parsed.compatibility.status !== 'compatible') { notice('这个技能有未满足或待核对的依赖，当前只能查看。'); return; }
         onApply(structuredClone(record));
         close();
-      } catch (error) { if (current(operation)) notice(error.message || '无法选择这个技能。'); }
+      } catch (error) { if (current(operation)) notice((error as Error).message || '无法选择这个技能。'); }
     }
   };
   const change = () => {

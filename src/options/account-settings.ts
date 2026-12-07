@@ -1,4 +1,4 @@
-import type { AccountSession } from '../utils/account-auth.js';
+import type { AccountSession } from '../utils/account-auth.ts';
 import type { ProviderConfig } from '../types/domain.ts';
 
 type AccountMode = AccountSession['mode'];
@@ -15,8 +15,8 @@ import {
   switchToAccountMode,
   switchToLocalMode,
   syncAccountProfile,
-} from '../utils/account-auth.js';
-import { createAccountLoginModal } from '../ui/account-login-modal.js';
+} from '../utils/account-auth.ts';
+import { createAccountLoginModal } from '../ui/account-login-modal.ts';
 
 function formatTime(iso: string | null | undefined): string {
   if (!iso) return '尚未同步';
@@ -208,7 +208,7 @@ export function installAccountSettings({ root, onStateChange, builtInServerUrl =
         onStateChange?.(session);
         setFeedback('已切回 API 接入模式，账号登录状态已保留，随时可切回。', 'success');
       } catch (error) {
-        setFeedback(error?.message || '切换到 API 接入模式失败，请重试。', 'error');
+        setFeedback((error as Error | null | undefined)?.message || '切换到 API 接入模式失败，请重试。', 'error');
       } finally {
         busy = false;
       }
@@ -247,7 +247,7 @@ export function installAccountSettings({ root, onStateChange, builtInServerUrl =
           );
         }
       } catch (error) {
-        if (!disposed) setFeedback(error?.message || '切回账户登录失败，请重试。', 'error');
+        if (!disposed) setFeedback((error as Error | null | undefined)?.message || '切回账户登录失败，请重试。', 'error');
         return;
       } finally {
         busy = false;
@@ -317,8 +317,8 @@ export function installAccountSettings({ root, onStateChange, builtInServerUrl =
         setFeedback(result.message || '同步失败，请稍后重试。', 'error');
       }
     } catch (error) {
-      if (error?.name === 'AbortError' || disposed) return;
-      setFeedback(error?.message || '同步失败。', 'error');
+      if ((error as Error | null | undefined)?.name === 'AbortError' || disposed) return;
+      setFeedback((error as Error | null | undefined)?.message || '同步失败。', 'error');
     } finally {
       busy = false;
       activeController = null;
@@ -368,7 +368,7 @@ export function installAccountSettings({ root, onStateChange, builtInServerUrl =
       await refresh();
       setFeedback('密码已修改，新会话凭证已自动更新。', 'success');
     } catch (error) {
-      if (!disposed) setFeedback(error?.message || '修改密码失败。', 'error');
+      if (!disposed) setFeedback((error as Error | null | undefined)?.message || '修改密码失败。', 'error');
     } finally {
       busy = false;
       if (!disposed && pwdSubmitBtn) pwdSubmitBtn.disabled = false;
@@ -392,7 +392,7 @@ export function installAccountSettings({ root, onStateChange, builtInServerUrl =
         'success',
       );
     } catch (error) {
-      if (!disposed) setFeedback(error?.message || '退出登录失败，请重试。', 'error');
+      if (!disposed) setFeedback((error as Error | null | undefined)?.message || '退出登录失败，请重试。', 'error');
     } finally {
       busy = false;
     }

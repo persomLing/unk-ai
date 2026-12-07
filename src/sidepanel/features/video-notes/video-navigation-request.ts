@@ -18,7 +18,7 @@ export type VideoNavigationResult = { tabId: number; outcome: 'focused' | 'opene
 export type VideoCaptureResult = { outcome: 'captured'; tabId: number; startMs: number; restored: true; blackFrame: boolean;
   currentTime: number; width: number; height: number; dataUrl: string };
 
-import { parseVideoUrl, videoTarget, videoError } from './video-request.js';
+import { parseVideoUrl, videoTarget, videoError } from './video-request.ts';
 
 export const VIDEO_NAVIGATION_PORT = 'unk-ai-video-navigation';
 export const VIDEO_NAVIGATION_TIMEOUT_MS = 6000;

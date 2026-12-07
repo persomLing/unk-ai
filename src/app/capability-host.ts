@@ -33,7 +33,7 @@ type CapabilityRecord<T extends object> = {
   cleanupStarted: boolean;
 };
 
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
 
 const MAX_TIMEOUT_MS = 60000;
 

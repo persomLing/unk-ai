@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import { renderMarkdown } from '../../../utils/markdown.js';
+import { renderMarkdown } from '../../../utils/markdown.ts';
 
 const MAX_SOURCE_CHARS = 12000;
 const MAX_VISIBLE_CHARS = 220;

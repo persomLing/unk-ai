@@ -7,9 +7,9 @@ interface MermaidDecorationOptions { streaming?: boolean; exportMode?: boolean |
 
 import { renderMermaidSVG } from 'beautiful-mermaid';
 import DOMPurify from 'dompurify';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { icon } from '../../icons.js';
-import { showCopied } from './copy-feedback.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { icon } from '../../icons.ts';
+import { showCopied } from './copy-feedback.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_MERMAID_CHARS = 24_000;

@@ -19,10 +19,10 @@ interface RewindOptions {
   timeoutMs?: number;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { stripAutoVisualAttachments } from '../../../utils/attachments.js';
-import { normalizeDraftSource } from '../welcome/draft-source.js';
-import { captureRewoundCommand } from './rewound-command.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { stripAutoVisualAttachments } from '../../../utils/attachments.ts';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
+import { captureRewoundCommand } from './rewound-command.ts';
 
 /** One edit action captures its conversation before touching the draft or save queue. */
 export function createMessageRewind({ getConversation, getBlockReason = () => '', applyDraft,

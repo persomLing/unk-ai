@@ -11,11 +11,11 @@ type NavigationPorts = {
 };
 type NavigationEntry = { conversation: Conversation; message: Message; runId?: string; action: 'seek' | 'open'; target: VideoTarget; controller: AbortController };
 
-import { videoTranscriptForMessage } from './video-notes-presentation.js';
-import { videoEpisodeTimeForLink, videoTimeForLink } from './video-timestamps.js';
-import { isMultiVideoTranscript, videoTimestamp, videoDisplayTitle } from './video-request.js';
-import { matchesVideoPage } from './video-navigation-request.js';
-import { navigateVideoTimestamp } from './video-navigation-client.js';
+import { videoTranscriptForMessage } from './video-notes-presentation.ts';
+import { videoEpisodeTimeForLink, videoTimeForLink } from './video-timestamps.ts';
+import { isMultiVideoTranscript, videoTimestamp, videoDisplayTitle } from './video-request.ts';
+import { matchesVideoPage } from './video-navigation-request.ts';
+import { navigateVideoTimestamp } from './video-navigation-client.ts';
 
 const TRANSCRIPT_UNAVAILABLE = '这条笔记的字幕记录不可用，暂时无法控制播放进度。';
 

@@ -6,7 +6,7 @@
  * runs structured institutional-grade fund research locally in Chrome MV3.
  */
 
-import type { FundToolSchema } from './fund-tool-registry.js';
+import type { FundToolSchema } from './fund-tool-registry.ts';
 
 export type FundSkillId = keyof typeof FUND_SKILLS;
 type HoldingInput = { fundCode?: unknown; code?: unknown; amount?: unknown; weight?: unknown };

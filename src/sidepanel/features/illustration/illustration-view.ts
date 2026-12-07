@@ -8,11 +8,11 @@ type BadgeImage = Pick<ImageAttachment, 'videoFrame' | 'videoGenerated'>;
 type FailureView = { reason?: string; httpStatus?: number };
 type OwnedGallery = { groups: Element[]; entries: IllustrationEntry[] };
 
-import { escapeHtml } from '../../core/dom.js';
-import { imageAttachmentLoadError, safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { copyIllustrationPlacement, placeIllustrationNodes } from './illustration-placement.js';
-import { illustrationDimensions, illustrationLayoutStyle } from './illustration-layout.js';
-import { icon } from '../../icons.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { imageAttachmentLoadError, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { copyIllustrationPlacement, placeIllustrationNodes } from './illustration-placement.ts';
+import { illustrationDimensions, illustrationLayoutStyle } from './illustration-layout.ts';
+import { icon } from '../../icons.ts';
 
 const ownedIllustrations = new WeakMap<Element, OwnedGallery>();
 const MAX_VIDEO_ILLUSTRATION_ITEMS = 8;

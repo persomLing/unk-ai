@@ -31,7 +31,7 @@ export interface SpriteMotion {
   note: number; noteProgress: number; mode?: CompanionMode; modePulse: number;
 }
 
-import { COMPANION_GESTURES } from './reading-companion-state.js';
+import { COMPANION_GESTURES } from './reading-companion-state.ts';
 
 export const SPRITE_NAMES = Object.freeze([
   'neutral', 'read-start', 'read-end', 'look', 'think', 'write', 'draw', 'page',

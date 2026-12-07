@@ -1,5 +1,5 @@
-import { handleQuizOptionClick } from './reading-quiz-interaction.js';
-import { icon } from '../../icons.js';
+import { handleQuizOptionClick } from './reading-quiz-interaction.ts';
+import { icon } from '../../icons.ts';
 
 const MAX_STEPS = 5;
 const MAX_OPTIONS = 5;

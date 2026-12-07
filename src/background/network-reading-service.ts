@@ -53,8 +53,8 @@ interface DebugEventParameters {
 type EventListener = (...args: never[]) => void;
 type ChromeEvent = { addListener(listener: EventListener): void; removeListener(listener: EventListener): void };
 
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
-import { assertPageTarget, pageTargetFields } from '../utils/page-target.js';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { assertPageTarget, pageTargetFields } from '../utils/page-target.ts';
 import {
   NETWORK_READING_LIMITS,
   NETWORK_READING_SETTINGS_KEY,
@@ -64,7 +64,7 @@ import {
   networkResponseSource,
   normalizeNetworkReadingSettings,
   sanitizeNetworkJson,
-} from '../utils/network-reading.js';
+} from '../utils/network-reading.ts';
 
 const coordinators = new WeakMap<DebugApi, PageDebuggerCoordinator>();
 export const NETWORK_READING_PORT = 'unk-ai-network-reading';
@@ -427,7 +427,7 @@ export function createNetworkReadingService(options: NetworkServiceOptions = {})
       await validate(session);
       return snapshot(session);
     } catch (error) {
-      await end(session, error.code || error.name || 'NETWORK_CAPTURE_FAILED');
+      await end(session, (error as { code: string }).code || (error as Error).name || 'NETWORK_CAPTURE_FAILED');
       throw error;
     }
   }
@@ -439,7 +439,7 @@ export function createNetworkReadingService(options: NetworkServiceOptions = {})
     }
     if (session.status === 'listening' || session.status === 'starting') {
       try { await validate(session); }
-      catch (error) { await end(session, error.code || 'NETWORK_CAPTURE_FAILED'); throw error; }
+      catch (error) { await end(session, (error as { code: string }).code || 'NETWORK_CAPTURE_FAILED'); throw error; }
     } else if (session.status === 'complete') {
       try {
         const deadline = Date.now() + ioTimeoutMs;
@@ -500,10 +500,10 @@ export function createNetworkReadingService(options: NetworkServiceOptions = {})
       session.truncated ||= result.truncated;
     } catch (error) {
       if (session.controller.signal.aborted) return;
-      if (['NETWORK_RESPONSE_LIMIT', 'NETWORK_RESPONSE_FORMAT'].includes(error.code)) { session.truncated = true; return; }
+      if (['NETWORK_RESPONSE_LIMIT', 'NETWORK_RESPONSE_FORMAT'].includes((error as { code: string }).code)) { session.truncated = true; return; }
       // An unavailable/evicted body is an explicit gap, not a request to fetch it again.
-      if (phase === 'validate' || error.code === 'PAGE_CHANGED' || error.code === 'NETWORK_PERMISSION_DENIED' || error.name === 'TimeoutError') {
-        await end(session, error.code || 'NETWORK_RESPONSE_TIMEOUT');
+      if (phase === 'validate' || (error as { code: string }).code === 'PAGE_CHANGED' || (error as { code: string }).code === 'NETWORK_PERMISSION_DENIED' || (error as Error).name === 'TimeoutError') {
+        await end(session, (error as { code: string }).code || 'NETWORK_RESPONSE_TIMEOUT');
       } else { session.truncated = true; }
     }
   }
@@ -605,9 +605,9 @@ export function createNetworkReadingService(options: NetworkServiceOptions = {})
         clearTimeout(bindTimer);
         port.postMessage({ type: 'NETWORK_READING_BOUND', sessionId: binding.id });
       } catch (error) {
-        const code = error.code || 'NETWORK_BIND_FAILED';
+        const code = (error as { code: string }).code || 'NETWORK_BIND_FAILED';
         port.postMessage({ type: 'NETWORK_READING_BIND_ERROR', sessionId: message.sessionId,
-          error: code, code, message: error.message || '接口读取连接建立失败。' });
+          error: code, code, message: (error as Error).message || '接口读取连接建立失败。' });
         port.disconnect();
       }
     };

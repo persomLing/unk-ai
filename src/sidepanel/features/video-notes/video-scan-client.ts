@@ -12,10 +12,10 @@ type ScanReply = ((ScanBlock & { type: 'block'; requestId: string; quality: numb
 type FrameReply = ({ type: 'frame'; requestId: string; result: unknown } | ErrorReply) | null | undefined;
 type ScanOptions = VideoOwnerOptions & { previous?: Partial<VideoScanResult> | null; onProgress?: (progress: VideoScanProgress) => void };
 
-import { videoError } from './video-request.js';
+import { videoError } from './video-request.ts';
 import { FRAME_SCAN, VIDEO_SCAN_PORT, VIDEO_STILL_TIMEOUT_MS, validateScanBlock, captureVideoStillRequest,
-  validateVideoStill } from './video-scan-protocol.js';
-import { createFrameSelection } from './frame-dedup.js';
+  validateVideoStill } from './video-scan-protocol.ts';
+import { createFrameSelection } from './frame-dedup.ts';
 
 export function scanVideoPage(connect: VideoPortConnector<ScanReply> | undefined, offer: UnavailableVideo, { signal, deadlineAt, runId, conversationId, turnId, previous, onProgress }: ScanOptions = {}): Promise<VideoScanResult> {
   signal?.throwIfAborted();

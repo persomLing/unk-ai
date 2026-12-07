@@ -3,9 +3,9 @@ import type { Attachment, Message } from '../../../types/domain.ts';
 interface QuoteCard { text: string; comment?: string; heading?: string; title?: string }
 export interface MessageFrameActions { hideRetry?: boolean }
 
-import { stripAutoVisualAttachments } from '../../../utils/attachments.js';
-import { escapeHtml } from '../../core/dom.js';
-import { icon } from '../../icons.js';
+import { stripAutoVisualAttachments } from '../../../utils/attachments.ts';
+import { escapeHtml } from '../../core/dom.ts';
+import { icon } from '../../icons.ts';
 
 export function visibleUserAttachments<T extends Attachment>(files: T[] | null = []) {
   return stripAutoVisualAttachments(files);

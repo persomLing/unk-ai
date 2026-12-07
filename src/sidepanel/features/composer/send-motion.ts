@@ -1,4 +1,4 @@
-import { allowsMotion, playMotion } from '../../core/motion.js';
+import { allowsMotion, playMotion } from '../../core/motion.ts';
 
 export function createSendMotion({ send, stop }: { send: HTMLButtonElement; stop: HTMLButtonElement }) {
   let busy = false;

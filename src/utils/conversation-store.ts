@@ -1,6 +1,6 @@
 import type { Conversation } from '../types/domain.ts';
-import type { ConversationDirectoryHandle } from './local-directory.js';
-import type { PendingConversationWrite, StageWriteOptions } from './conversation-outbox.js';
+import type { ConversationDirectoryHandle } from './local-directory.ts';
+import type { PendingConversationWrite, StageWriteOptions } from './conversation-outbox.ts';
 
 interface WaitOptions { timeoutMs?: number }
 interface SaveOptions extends StageWriteOptions, WaitOptions { signal?: AbortSignal }
@@ -23,14 +23,14 @@ import {
   listLegacyConversationRecords,
   removeLegacyConversationRecords,
   saveTemporaryConversation,
-} from './storage.js';
+} from './storage.ts';
 import {
   deleteConversationRecord,
   getConversationDirectoryHandle,
   readAllConversationRecords,
   readConversationRecord,
   writeConversationRecord,
-} from './local-directory.js';
+} from './local-directory.ts';
 import {
   acknowledgeConversationWrite,
   bindConversationWriteTarget,
@@ -48,15 +48,15 @@ import {
   updatePendingConversationWrite,
   updateConversationDeletion,
   withConversationSyncLock,
-} from './conversation-outbox.js';
-import { awaitWithAbort } from './abortable.js';
+} from './conversation-outbox.ts';
+import { awaitWithAbort } from './abortable.ts';
 import {
   collectConversationImageFilenames,
   hydrateConversationImages,
   pruneUnusedConversationImages,
   withConversationImageLock,
-} from './conversation-images.js';
-import { stripAutoVisualFromConversation } from './attachments.js';
+} from './conversation-images.ts';
+import { stripAutoVisualFromConversation } from './attachments.ts';
 
 const DEFAULT_SYNC_WAIT_MS = 1500;
 const syncJobs = new Map<string, { requested: boolean; promise: Promise<Conversation | null> }>();
@@ -303,7 +303,7 @@ async function synchronizeEntry(pending: PendingConversationWrite): Promise<Conv
     }
     return { ...pending.conversation, syncStatus: 'synced', syncError: '', syncDirectoryName: pending.directoryHandle?.name || '' };
   } catch (error) {
-    pending.error = error.message || '本地文件夹暂时不可写。';
+    pending.error = (error as Error).message || '本地文件夹暂时不可写。';
     // The original record is already durable even if recording this error fails.
     await updatePendingConversationWrite(pending).catch(() => {});
     return pendingConversation(pending);
@@ -477,7 +477,7 @@ async function deleteForHistory(id: string, token: string, directoryAtSubmission
       deleted = await stageConversationDeletion(id, candidate, target, { token, diskFingerprint: fingerprint, deletedAt, expectedPendingRevision: latest?.revision || null });
       break;
     } catch (error) {
-      if (error.code !== 'CONVERSATION_REVISION_CHANGED' || attempt === 2) throw error;
+      if ((error as { code: string }).code !== 'CONVERSATION_REVISION_CHANGED' || attempt === 2) throw error;
       if (guard.expired) throw new Error('删除提交未完成且等待已超时，请重新核对会话。');
       guard.phase = 'reading';
       checkHistoryOperation(guard);
@@ -492,8 +492,8 @@ async function deleteForHistory(id: string, token: string, directoryAtSubmission
   } catch (error) {
     // The backup+tombstone transaction already committed. A diagnostic failure
     // cannot turn a deleted/unknown disk result into a successful deletion.
-    await updateConversationDeletion(id, token, { state: 'pending', error: error?.message || '文件夹删除尚未完成。' }).catch(() => {});
-    return { kind: 'pending', message: error?.message || '文件夹删除尚未完成，恢复记录已保留。' };
+    await updateConversationDeletion(id, token, { state: 'pending', error: (error as Error)?.message || '文件夹删除尚未完成。' }).catch(() => {});
+    return { kind: 'pending', message: (error as Error)?.message || '文件夹删除尚未完成，恢复记录已保留。' };
   }
 }
 
@@ -637,8 +637,8 @@ export async function updateConversationByStorage(id: string, mutate: (conversat
     try {
       return await saveLocalConversation(current, { expectedRevision: revision, loadedTimeline, signal });
     } catch (error) {
-      if (error.code === 'CONVERSATION_DELETED' || error.code === 'CONVERSATION_GENERATION_MISMATCH') return null;
-      if (error.code !== 'CONVERSATION_REVISION_CHANGED' || attempt === 2) throw error;
+      if ((error as { code: string }).code === 'CONVERSATION_DELETED' || (error as { code: string }).code === 'CONVERSATION_GENERATION_MISMATCH') return null;
+      if ((error as { code: string }).code !== 'CONVERSATION_REVISION_CHANGED' || attempt === 2) throw error;
     }
   }
   return null;

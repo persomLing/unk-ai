@@ -17,8 +17,8 @@ interface AddMenuOptions {
 
 type MenuSession = { controller: AbortController; signal: AbortSignal; contextKey: unknown };
 
-import { parseSkillMarkdown } from '../skills/skill-format.js';
-import { icon } from '../../icons.js';
+import { parseSkillMarkdown } from '../skills/skill-format.ts';
+import { icon } from '../../icons.ts';
 
 /** A composer menu owns selection only; file, Agent and send actions keep their existing owners. */
 export function createComposerAddMenu({ root, trigger, store, getContextKey = () => '',
@@ -116,7 +116,7 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
       const blocked = getSkillBlockReason();
       if (blocked) { onNotice(blocked, 'info'); return; }
       try { onApplySkill(structuredClone(record)); close(); }
-      catch (error) { onNotice(error.message || '无法选用此技能。', 'error'); }
+      catch (error) { onNotice((error as Error).message || '无法选用此技能。', 'error'); }
       return;
     }
     if (button.dataset.menuAction === 'skills') { close(); onOpenSkills(); return; }

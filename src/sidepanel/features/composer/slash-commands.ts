@@ -17,7 +17,7 @@ interface SlashPaletteOptions<T extends SlashCommand> {
   onExecute: (command: T) => void;
 }
 
-import { icon } from '../../icons.js';
+import { icon } from '../../icons.ts';
 
 /** Parse a leading single-line `/query` from composer text. Returns null when not in slash mode. */
 export function parseSlashQuery(value: unknown): string | null {

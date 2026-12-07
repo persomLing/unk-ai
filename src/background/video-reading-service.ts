@@ -12,12 +12,12 @@ interface VideoReadingJob {
 interface ReadingOptions { chrome?: ReadingApi; fetch?: typeof fetch; timeoutMs?: number; requestMs?: number; ioTimeoutMs?: number; partDelayMs?: number }
 interface ReadRequest { type?: string; requestId?: string; runId?: string; conversationId?: string; turnId?: string; target?: PageTarget; explicit?: boolean; parts?: unknown; deadlineAt?: number }
 
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
-import { assertPageTarget } from '../utils/page-target.js';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { assertPageTarget } from '../utils/page-target.ts';
 import { VIDEO_READING_PORT, VIDEO_LIMITS, videoTarget, videoError, parseVideoUrl, videoPageUrl,
-  validateVideoResult, validateVideoBundleResult } from '../sidepanel/features/video-notes/video-request.js';
+  validateVideoResult, validateVideoBundleResult } from '../sidepanel/features/video-notes/video-request.ts';
 import { biliApiData, biliVideoMetadata, biliSubtitleTrack, biliSubtitleBody,
-  readBilibiliPageIdentity } from '../sidepanel/features/video-notes/bilibili-adapter.js';
+  readBilibiliPageIdentity } from '../sidepanel/features/video-notes/bilibili-adapter.ts';
 
 const token = (value: unknown): value is string => typeof value === 'string' && /^[\w:-]{1,160}$/.test(value);
 function trusted(api: ReadingApi, sender: chrome.runtime.MessageSender | undefined): boolean {
@@ -269,7 +269,7 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
           parts = [parseVideoUrl(target.url)!.part];
         }
       } catch (error) {
-        try { port.postMessage({ requestId: request?.requestId, error: error.code || 'VIDEO_REQUEST_INVALID', message: error.message }); } catch {}
+        try { port.postMessage({ requestId: request?.requestId, error: (error as { code: string }).code || 'VIDEO_REQUEST_INVALID', message: (error as Error).message }); } catch {}
         disconnect(); port.disconnect(); return;
       }
       const effectiveTimeoutMs = explicit && parts?.length! > 1 ? timeoutMs * Math.min(3, parts!.length) : timeoutMs;

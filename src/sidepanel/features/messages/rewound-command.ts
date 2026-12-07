@@ -11,8 +11,8 @@ interface DraftState {
 }
 type DraftOptions = Partial<Record<'fromQueue' | 'pageCommand' | 'requestSource' | 'agentTask' | 'directModelRequest' | 'requirePage', unknown>>;
 
-import { captureVideoRequest, parseVideoUrl } from '../video-notes/video-request.js';
-import { normalizeDraftSource } from '../welcome/draft-source.js';
+import { captureVideoRequest, parseVideoUrl } from '../video-notes/video-request.ts';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
 function capturePageCommand(request: PageCommandRequest | null | undefined): CapturedVideoRequest {
   if (request?.kind !== 'video-notes') throw new Error('这条提问的页面入口暂不支持恢复，请重新选择对应功能。');

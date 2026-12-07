@@ -4,13 +4,13 @@ import type { VideoDraft } from '../composer/composer-submission.ts';
 import type { ReadableTab } from './page-control-state.ts';
 import type { PageReadActivity } from './page-read-state.ts';
 
-import { normalizePageContext } from '../../../utils/reading-context.js';
-import { normalizeDraftSource } from '../welcome/draft-source.js';
-import { rewoundCommandForDraft, rewoundCommandHint } from '../messages/rewound-command.js';
-import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.js';
-import { hasVideoTranscript } from '../video-notes/video-request.js';
-import { isReadablePageUrl, pageContextEnabledForNavigation, pageControlState, pageFaviconUrl } from './page-control-state.js';
-import { pageSelectionBelongsToTab } from './page-selection-sync.js';
+import { normalizePageContext } from '../../../utils/reading-context.ts';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
+import { rewoundCommandForDraft, rewoundCommandHint } from '../messages/rewound-command.ts';
+import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.ts';
+import { hasVideoTranscript } from '../video-notes/video-request.ts';
+import { isReadablePageUrl, pageContextEnabledForNavigation, pageControlState, pageFaviconUrl } from './page-control-state.ts';
+import { pageSelectionBelongsToTab } from './page-selection-sync.ts';
 
 type PageControlState = ConversationState & { draftPageTarget?: PageTarget | null; videoDraft?: VideoDraft | null };
 type SyncPort = { sync(): void };

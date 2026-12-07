@@ -3,11 +3,11 @@
  * Zero ECharts runtime dependency so unit tests and SSR callers can inspect options cleanly.
  */
 
-import { formatChartValue, gaugeGridColumns, shouldEnableDataZoom } from './chart-spec.js';
+import { formatChartValue, gaugeGridColumns, shouldEnableDataZoom } from './chart-spec.ts';
 
 
 import type { EChartsOption } from 'echarts';
-import type { CategorySpec, ChartSpec, GaugeSpec, HeatmapSpec, ItemSpec, RadarSpec, SankeySpec, ScatterSpec, TreemapSpec } from './chart-spec.js';
+import type { CategorySpec, ChartSpec, GaugeSpec, HeatmapSpec, ItemSpec, RadarSpec, SankeySpec, ScatterSpec, TreemapSpec } from './chart-spec.ts';
 
 type PaletteColor = Exclude<keyof typeof EXPORT_CHART_PALETTE, 'dark' | 'series'>;
 export type ChartPalette = Readonly<Record<PaletteColor, string> & { dark: boolean; series: readonly string[] }>;

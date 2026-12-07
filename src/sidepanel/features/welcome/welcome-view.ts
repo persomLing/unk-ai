@@ -4,9 +4,9 @@ type WelcomeItem = { action: string; icon: string; label: string; description: s
 type WelcomeData = ReturnType<typeof welcomePromptsFor>;
 type Globe = { setActive(next: boolean): void; dispose(): void };
 
-import { icon } from '../../icons.js';
-import { createTopicCarousel } from './topic-carousel.js';
-import { mountWelcomeSky } from './welcome-sky.js';
+import { icon } from '../../icons.ts';
+import { createTopicCarousel } from './topic-carousel.ts';
+import { mountWelcomeSky } from './welcome-sky.ts';
 
 function paintCard(button: HTMLElement, item: WelcomeItem): void {
   button.dataset.action = item.action;

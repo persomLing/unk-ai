@@ -2,9 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023", "DOM"],
-    "types": ["node"],
-    "allowJs": true,
-    "checkJs": false
+    "types": ["node"]
   },
   "files": [],
   "include": ["tests/**/*.ts", "tests/**/*.d.ts"]

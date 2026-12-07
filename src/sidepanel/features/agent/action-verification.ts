@@ -1,5 +1,5 @@
-import type { PageTarget } from '../../../types/domain.js';
-import type { AgentActionArguments, AgentElement } from '../../../utils/agent-schema.js';
+import type { PageTarget } from '../../../types/domain.ts';
+import type { AgentActionArguments, AgentElement } from '../../../utils/agent-schema.ts';
 
 type EvidenceObservation = NonNullable<Parameters<typeof observationFeedback>[0]>;
 export type ObservedAgentElement = AgentElement & {
@@ -22,7 +22,7 @@ type UploadReceipt = { version?: number; accepted?: boolean; kind?: string; serv
   referenceId?: string; taskId?: string; tabId?: number; epoch?: number; documentId?: string; frameId?: number; url?: string; snapshotId?: string };
 type VerifiedScope = { taskId?: string; tabId?: number };
 
-import { observationFeedback } from '../../../utils/agent-evidence.js';
+import { observationFeedback } from '../../../utils/agent-evidence.ts';
 
 export function agentTargetKey(action: AgentAction, observation: ObservationInput) {
   const target = observation?.elements?.find(item => item.id === action.args?.elementId);

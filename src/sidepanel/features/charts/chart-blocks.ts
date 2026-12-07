@@ -7,17 +7,17 @@
  * conversation message actually renders a chart.
  */
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { icon } from '../../icons.js';
-import { showCopied } from '../messages/copy-feedback.js';
-import { chartKindLabel, gaugeGridColumns, parseAsciiBarChartSpec, parseChartSpec, recommendedChartHeight } from './chart-spec.js';
-import { resolveChartPalette } from './chart-option.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { icon } from '../../icons.ts';
+import { showCopied } from '../messages/copy-feedback.ts';
+import { chartKindLabel, gaugeGridColumns, parseAsciiBarChartSpec, parseChartSpec, recommendedChartHeight } from './chart-spec.ts';
+import { resolveChartPalette } from './chart-option.ts';
 
 
-import type { ChartSpec } from './chart-spec.js';
-import type { mountEChartInstance, renderEChartSvgString } from './echarts-runtime.js';
+import type { ChartSpec } from './chart-spec.ts';
+import type { mountEChartInstance, renderEChartSvgString } from './echarts-runtime.ts';
 
-type ChartRuntime = Pick<typeof import('./echarts-runtime.js'), 'mountEChartInstance'>;
+type ChartRuntime = Pick<typeof import('./echarts-runtime.ts'), 'mountEChartInstance'>;
 type RuntimeLoader = () => Promise<ChartRuntime>;
 type ChartInstance = ReturnType<typeof mountEChartInstance>;
 type ChartContainer = Element | DocumentFragment;
@@ -35,7 +35,7 @@ interface MountedChart {
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const defaultLoadRuntime = () => import('./echarts-runtime.js');
+const defaultLoadRuntime = () => import('./echarts-runtime.ts');
 
 /**
  * Mounted live ECharts instances keyed by stage element.
@@ -758,7 +758,7 @@ async function openChartPreview(triggerButton: HTMLElement, { writeText, notify,
         await awaitWithTimeout(writeText(sourceText), { timeoutMs: 3000, message: '复制等待超时，请检查剪贴板。' });
         showCopied(copyBtn, { lock: true });
       } catch (err) {
-        notify?.(err?.message || '复制失败，请手动复制。', 'error');
+        notify?.((err as Error | null | undefined)?.message || '复制失败，请手动复制。', 'error');
       }
     });
     actions.append(copyBtn);
@@ -882,7 +882,7 @@ export async function handleChartAction(button: HTMLButtonElement, { writeText, 
       if (button.isConnected && !button.closest?.('[inert]')) showCopied(button, { lock: true });
     } catch (error) {
       if (button.isConnected && !button.closest?.('[inert]')) {
-        notify?.(error?.name === 'TimeoutError' ? error.message : '复制失败，请手动复制配置。', 'error');
+        notify?.((error as Error | null | undefined)?.name === 'TimeoutError' ? (error as Error).message : '复制失败，请手动复制配置。', 'error');
       }
     }
     return true;

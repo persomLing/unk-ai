@@ -33,15 +33,15 @@ type UsageData = NonNullable<ModelEvent['inputUsage']> & { source?: string };
 type UsageSnapshot = { conversationId: string; assistantId: string; turnId: string; runId: string; requestId: string; usage: UsageData; at: number };
 type TrackerOptions = { getActiveRun(): TurnRun | null | undefined; onChange?: (conversationId: string) => void; limit?: number };
 
-import { contextUsageFor, contextWindowFor } from '../../../utils/context.js';
-import { applyTokenCalibration, calibrationFromMessage, reconcileActualTokenUsage, requestTokenUsage } from '../../../utils/token-usage.js';
-import { messageWithSelection } from '../../../utils/selection.js';
-import { readingPolicyForTurn } from '../../../utils/reading-plan.js';
-import { pageSourceFor, sourceMatchesPage } from '../../../utils/turn-source.js';
-import { providerContextMessage } from '../../../app/context-request.js';
-import { createSkillContextProvider } from '../skills/skill-context.js';
-import { createVideoContextProvider } from '../video-notes/transcript-context.js';
-import { initialResearchContext } from '../web-research/research-answer-loop.js';
+import { contextUsageFor, contextWindowFor } from '../../../utils/context.ts';
+import { applyTokenCalibration, calibrationFromMessage, reconcileActualTokenUsage, requestTokenUsage } from '../../../utils/token-usage.ts';
+import { messageWithSelection } from '../../../utils/selection.ts';
+import { readingPolicyForTurn } from '../../../utils/reading-plan.ts';
+import { pageSourceFor, sourceMatchesPage } from '../../../utils/turn-source.ts';
+import { providerContextMessage } from '../../../app/context-request.ts';
+import { createSkillContextProvider } from '../skills/skill-context.ts';
+import { createVideoContextProvider } from '../video-notes/transcript-context.ts';
+import { initialResearchContext } from '../web-research/research-answer-loop.ts';
 
 const previewProviders = [createSkillContextProvider(), createVideoContextProvider()] as PreviewProvider[];
 

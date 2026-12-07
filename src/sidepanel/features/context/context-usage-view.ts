@@ -26,9 +26,9 @@ interface MeterUsage {
 }
 type MeterOptions = { find(selector: string): HTMLElement | null | undefined; usage: MeterUsage; hasModel: boolean; hasRequest: boolean; hasRealRequest?: boolean };
 
-import { formatTokenCount } from '../../../utils/context.js';
-import { tokenShares } from '../../../utils/token-usage.js';
-import { tickNumber } from '../../core/motion.js';
+import { formatTokenCount } from '../../../utils/context.ts';
+import { tokenShares } from '../../../utils/token-usage.ts';
+import { tickNumber } from '../../core/motion.ts';
 
 function formatPercentText(usage: Pick<MeterUsage, 'percent' | 'exactPercent' | 'used'>, isReal: boolean): string {
   if (!isReal || !Number.isFinite(usage.exactPercent) || usage.used <= 0) return `${usage.percent}%`;

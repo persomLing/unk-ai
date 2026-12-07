@@ -1,14 +1,14 @@
 import { compact } from 'lodash-es';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { createModelGateway, createModelTransport } from '../../../app/model-gateway.js';
-import { localVisualDecision, needsVisualPreflight, parseVisualDecision } from '../../../utils/visual-intent.js';
-import { selectPdfVisualPages } from '../../../utils/pdf-reader.js';
-import { visualAttachmentsFromResponse, visualDecisionMessages } from './visual-slot.js';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { createModelGateway, createModelTransport } from '../../../app/model-gateway.ts';
+import { localVisualDecision, needsVisualPreflight, parseVisualDecision } from '../../../utils/visual-intent.ts';
+import { selectPdfVisualPages } from '../../../utils/pdf-reader.ts';
+import { visualAttachmentsFromResponse, visualDecisionMessages } from './visual-slot.ts';
 
 import type { ImageAttachment, PageContext, ModelProfile, PageTarget, RequestProfile } from '../../../types/domain.ts';
 import type { VisualDecision, VisualSlot } from '../../../types/slots.ts';
-import type { ModelGateway, ModelRun } from '../../../app/model-gateway.js';
+import type { ModelGateway, ModelRun } from '../../../app/model-gateway.ts';
 
 type VisualRequest = NonNullable<Parameters<VisualSlot['resolve']>[2]>;
 type Run = NonNullable<VisualRequest['modelRun']>;
@@ -121,7 +121,7 @@ export function createAutoVisualSlot({
           signal.throwIfAborted();
           return compact(visualAttachmentsFromResponse(response, page, 'pdf-page'));
         } catch (error) {
-          if (error?.name === 'AbortError' || signal.aborted) throw error;
+          if ((error as Error | null | undefined)?.name === 'AbortError' || signal.aborted) throw error;
           signal.throwIfAborted();
           return [];
         }

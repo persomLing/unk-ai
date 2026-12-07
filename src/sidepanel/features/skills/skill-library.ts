@@ -11,8 +11,8 @@ type SkillSignal = { signal?: AbortSignal };
 type Operation<T> = (snapshot: SkillLibrarySnapshot, signal: AbortSignal) => Promise<{ snapshot: SkillLibrarySnapshot; value: T }>;
 type LibraryListener = (snapshot: SkillLibrarySnapshot) => unknown;
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { parseSkillMarkdown } from './skill-format.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { parseSkillMarkdown } from './skill-format.ts';
 
 export const SKILL_LIBRARY_KEY = 'importedSkills';
 export const SKILL_LIBRARY_VERSION = 1;

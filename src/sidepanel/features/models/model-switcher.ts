@@ -3,9 +3,9 @@ import type { ModelProfile } from '../../../types/domain.ts';
 type ModelSwitcherOptions = { config: Parameters<typeof normalizeProviderConfig>[0]; selectedModelId?: string; selectedEffort: string; generating: boolean; onClose?: () => void };
 
 import { includes, map } from 'lodash-es';
-import { normalizeProviderConfig } from '../../../utils/profiles.js';
-import { $, escapeHtml } from '../../core/dom.js';
-import { hydrateIcons, icon } from '../../icons.js';
+import { normalizeProviderConfig } from '../../../utils/profiles.ts';
+import { $, escapeHtml } from '../../core/dom.ts';
+import { hydrateIcons, icon } from '../../icons.ts';
 
 const EFFORT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   default: '默认',

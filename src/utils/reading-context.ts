@@ -29,10 +29,10 @@ type CaptureInput = {
 };
 type VisualCaptureInput = CaptureInput & { images?: (CaptureInput | string | null)[]; page?: { title?: unknown; url?: unknown } };
 
-import { normalizeResearch, researchContextForModel } from './research-context.js';
-import { normalizeReadingPolicy } from './reading-plan.js';
-import { normalizeReadingAssessment, readingAssessmentForModel } from './reading-assessment.js';
-import { normalizeNetworkReading, networkReadingForModel } from './network-reading-context.js';
+import { normalizeResearch, researchContextForModel } from './research-context.ts';
+import { normalizeReadingPolicy } from './reading-plan.ts';
+import { normalizeReadingAssessment, readingAssessmentForModel } from './reading-assessment.ts';
+import { normalizeNetworkReading, networkReadingForModel } from './network-reading-context.ts';
 
 const MAX_SECTIONS = 120;
 const MAX_TREE_NODES = 160;

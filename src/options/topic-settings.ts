@@ -1,4 +1,4 @@
-import type { WelcomeTopic } from '../sidepanel/features/welcome/topic-preferences.js';
+import type { WelcomeTopic } from '../sidepanel/features/welcome/topic-preferences.ts';
 interface TopicSettingsOptions {
   root: HTMLElement;
   storage: Parameters<typeof loadWelcomeTopics>[0];
@@ -6,8 +6,8 @@ interface TopicSettingsOptions {
 }
 type TopicEditor = HTMLFormElement & { elements: HTMLFormControlsCollection & { title: HTMLInputElement; subtitle: HTMLInputElement; prompt: HTMLTextAreaElement } };
 
-import { icon } from '../sidepanel/icons.js';
-import { decodeWelcomeTopics, loadWelcomeTopics, saveWelcomeTopic, TOPIC_LIMITS, WELCOME_TOPICS_KEY } from '../sidepanel/features/welcome/topic-preferences.js';
+import { icon } from '../sidepanel/icons.ts';
+import { decodeWelcomeTopics, loadWelcomeTopics, saveWelcomeTopic, TOPIC_LIMITS, WELCOME_TOPICS_KEY } from '../sidepanel/features/welcome/topic-preferences.ts';
 
 export function installTopicSettings({ root, storage, storageChanges }: TopicSettingsOptions) {
   const doc = root.ownerDocument;
@@ -99,7 +99,7 @@ export function installTopicSettings({ root, storage, storageChanges }: TopicSet
       announce(deleting ? '话题已删除。' : '话题已保存。');
     } catch (error) {
       if (signal.aborted) return;
-      announce(error.name === 'TimeoutError' ? '话题保存尚未确认，请检查列表后再试。' : error.message || '话题保存失败。', true);
+      announce((error as Error).name === 'TimeoutError' ? '话题保存尚未确认，请检查列表后再试。' : (error as Error).message || '话题保存失败。', true);
     } finally {
       saving = false;
       if (!signal.aborted) fields.disabled = false;
@@ -110,7 +110,7 @@ export function installTopicSettings({ root, storage, storageChanges }: TopicSet
     if (area !== 'local' || !Object.hasOwn(changes, WELCOME_TOPICS_KEY) || signal.aborted) return;
     storageRevision += 1;
     try { topics = decodeWelcomeTopics(changes[WELCOME_TOPICS_KEY]!.newValue as Parameters<typeof decodeWelcomeTopics>[0]); }
-    catch (error) { topics = null; announce(error.message, true); }
+    catch (error) { topics = null; announce((error as Error).message, true); }
     render();
   }
 

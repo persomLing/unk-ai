@@ -36,7 +36,7 @@ type ReferenceMessagePart = { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail: 'auto' } };
 
 import type { ImageAttachment, PageTarget } from '../types/domain.ts';
-import { assertPageTarget } from './page-target.js';
+import { assertPageTarget } from './page-target.ts';
 
 export const MAX_AGENT_REFERENCE_IMAGES = 3;
 export const MAX_AGENT_REFERENCE_BYTES = 8 * 1024 * 1024;

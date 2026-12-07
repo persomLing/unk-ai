@@ -1,4 +1,4 @@
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 const GRAPHICS = 'g, path, line, rect, circle, ellipse, polygon, polyline, text, tspan, use, image';
 const PRESENTATION = [

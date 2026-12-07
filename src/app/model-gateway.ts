@@ -147,9 +147,9 @@ import {
   requestTextCompletion,
   streamChatCompletion,
   streamChatToolCompletion,
-} from '../utils/llm-client.js';
-import { requestTokenUsage, reconcileActualTokenUsage } from '../utils/token-usage.js';
-import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.js';
+} from '../utils/llm-client.ts';
+import { requestTokenUsage, reconcileActualTokenUsage } from '../utils/token-usage.ts';
+import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.ts';
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',

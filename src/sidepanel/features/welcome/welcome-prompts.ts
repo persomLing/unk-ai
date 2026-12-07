@@ -4,9 +4,9 @@ type PageKind = 'repository' | 'pdf' | 'video' | 'qa' | 'search' | 'docs';
 type WelcomeTab = { url?: string; title?: string };
 type WelcomeAction = { id: string; label: string; description: string; icon: string; prompt: string };
 
-import { isReadablePageUrl } from '../page-reading/page-control-state.js';
-import { normalizeDraftSource } from './draft-source.js';
-import { DEFAULT_WELCOME_TOPICS, TOPIC_DATE_TOKEN, TOPIC_TIME_INSTRUCTIONS } from './topic-preferences.js';
+import { isReadablePageUrl } from '../page-reading/page-control-state.ts';
+import { normalizeDraftSource } from './draft-source.ts';
+import { DEFAULT_WELCOME_TOPICS, TOPIC_DATE_TOKEN, TOPIC_TIME_INSTRUCTIONS } from './topic-preferences.ts';
 
 /**
  * Welcome data uses tab metadata only. Rendering never reads the page or calls

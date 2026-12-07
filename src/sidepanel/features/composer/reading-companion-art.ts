@@ -14,12 +14,12 @@ export interface CompanionPainter {
   dispose?(): void;
 }
 
-import { SPRITE_NAMES, spriteMotion, sleepAnchors, SLEEP_BUBBLE_MS } from './companion-sprite-motion.js';
-import { makeMesh, paintMesh, parseContour, releaseMesh, warpedContour } from './companion-sprite-mesh.js';
-import { createSleepAtlas } from './companion-sprite-sleep.js';
-import { createEyePainter } from './companion-sprite-eyes.js';
+import { SPRITE_NAMES, spriteMotion, sleepAnchors, SLEEP_BUBBLE_MS } from './companion-sprite-motion.ts';
+import { makeMesh, paintMesh, parseContour, releaseMesh, warpedContour } from './companion-sprite-mesh.ts';
+import { createSleepAtlas } from './companion-sprite-sleep.ts';
+import { createEyePainter } from './companion-sprite-eyes.ts';
 
-export { COMPANION_GESTURES } from './reading-companion-state.js';
+export { COMPANION_GESTURES } from './reading-companion-state.ts';
 export { SLEEP_BUBBLE_MS };
 
 const W = 168, H = 116;

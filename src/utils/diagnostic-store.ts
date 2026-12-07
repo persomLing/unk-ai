@@ -1,5 +1,5 @@
-import type { DiagnosticErrorDetails, StoredDiagnostic } from './diagnostic-schema.js';
-import type { ConversationDirectoryHandle } from './local-directory.js';
+import type { DiagnosticErrorDetails, StoredDiagnostic } from './diagnostic-schema.ts';
+import type { ConversationDirectoryHandle } from './local-directory.ts';
 
 export interface DiagnosticEntry {
   id: string;
@@ -28,7 +28,7 @@ export interface DiagnosticStore {
   update<T>(mutator: (state: DiagnosticState) => T): Promise<T>;
 }
 
-import { DIAGNOSTIC_VERSION, diagnosticError } from './diagnostic-schema.js';
+import { DIAGNOSTIC_VERSION, diagnosticError } from './diagnostic-schema.ts';
 
 export function emptyDiagnosticState(): DiagnosticState {
   return { version: DIAGNOSTIC_VERSION, salt: '', ownerId: '', startedAt: null, links: [], entries: [], batches: [], dropped: { overflow: 0, expired: 0, unavailable: 0, associations: 0 }, lastWriteAt: null, lastError: null };

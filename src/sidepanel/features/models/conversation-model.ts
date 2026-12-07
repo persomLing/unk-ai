@@ -3,8 +3,8 @@ import type { Conversation, Message, ModelProfile } from '../../../types/domain.
 type ModelSelection = NonNullable<Conversation['modelSelection']>;
 type LegacyQuestion = Pick<Message, 'pageCommand' | 'agentTask' | 'displayContent' | 'content' | 'attachments'>;
 
-import { normalizeProviderConfig } from '../../../utils/profiles.js';
-import { directImageForMessage } from '../../../utils/image-generation-command.js';
+import { normalizeProviderConfig } from '../../../utils/profiles.ts';
+import { directImageForMessage } from '../../../utils/image-generation-command.ts';
 
 export function modelSelectionFor(model: ModelProfile | null | undefined, effort = model?.reasoningDefaultEffort): ModelSelection {
   const allowedEffort = model?.supportsReasoning && model.reasoningEfforts?.includes(effort!);

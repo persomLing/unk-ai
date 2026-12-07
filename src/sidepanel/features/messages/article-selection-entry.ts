@@ -1,7 +1,7 @@
 import type { ConversationState } from '../../../app/conversation-service.ts';
 
-import { appendArticleQuote } from './article-quote-draft.js';
-import { createArticleSelectionMenu } from './article-selection-menu.js';
+import { appendArticleQuote } from './article-quote-draft.ts';
+import { createArticleSelectionMenu } from './article-selection-menu.ts';
 
 type MenuOptions = Parameters<typeof createArticleSelectionMenu>[0];
 type ArticleSelectionState = Pick<ConversationState, 'conversation' | 'pageSelection' | 'draftSource' | 'rewoundCommand' | 'isSubmitting' | 'generatingId'>;

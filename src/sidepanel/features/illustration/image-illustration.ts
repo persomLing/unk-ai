@@ -18,15 +18,15 @@ interface IllustrationOptions {
 
 type IllustrationEvent = Omit<Partial<TurnEvent>, 'type'> & { type?: string };
 
-import { requestProfile, selectedImageModel } from '../../../utils/profiles.js';
-import { IMAGE_SIZES } from '../../../utils/llm-client.js';
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { IMAGE_MODEL_REQUIRED, parseDirectImageCommand } from '../../../utils/image-generation-command.js';
-import { createIllustrationScope, illustrationFailure, illustrationKey, illustrationStage } from './illustration-lifecycle.js';
-import { createIllustrationPlacement } from './illustration-placement.js';
+import { requestProfile, selectedImageModel } from '../../../utils/profiles.ts';
+import { IMAGE_SIZES } from '../../../utils/llm-client.ts';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { IMAGE_MODEL_REQUIRED, parseDirectImageCommand } from '../../../utils/image-generation-command.ts';
+import { createIllustrationScope, illustrationFailure, illustrationKey, illustrationStage } from './illustration-lifecycle.ts';
+import { createIllustrationPlacement } from './illustration-placement.ts';
 import { createIllustrationLayout, illustrationDimensions, illustrationGenerationPrompt, illustrationGenerationSize,
-  ILLUSTRATION_LAYOUT_INSTRUCTIONS } from './illustration-layout.js';
+  ILLUSTRATION_LAYOUT_INSTRUCTIONS } from './illustration-layout.ts';
 
 const PLAN_TIMEOUT_MS = 15000;
 const ANSWER_CHARS = 6000;
@@ -110,7 +110,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
     try { repository!.schedule(job.ref); }
     catch (error) {
       const info = job.owned()?.assistant.illustration as IllustrationInfo | null | undefined;
-      repository!.decorate(job.ref, { illustration: { ...info, ...illustrationFailure(error, 'save'),
+      repository!.decorate(job.ref, { illustration: { ...info, ...illustrationFailure(error as Parameters<typeof illustrationFailure>[0], 'save'),
         items: (info?.items || []).map(item => item.status === 'loading' ? { ...item, status: 'unavailable', reason: 'save-failed' } : item) } });
       return false;
     }
@@ -161,7 +161,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
     } catch (error) {
       if (!job.signal.aborted && job.owned()) {
         const info = job.owned()!.assistant.illustration as IllustrationInfo | null | undefined;
-        const failure = illustrationFailure(error, phase, profile);
+        const failure = illustrationFailure(error as Parameters<typeof illustrationFailure>[0], phase, profile);
         commit(job, { illustration: { ...info, ...failure,
           items: (info?.items || []).map(item => item.status === 'loading' ? { ...item, status: 'unavailable', reason: failure.reason } : item) } });
       }

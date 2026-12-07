@@ -27,12 +27,12 @@ interface SelectionChatOptions {
   flushTimeoutMs?: number;
 }
 
-import { createSidepanelApplication } from '../../composition/application-root.js';
-import { createConversationSaver } from '../storage/conversation-save.js';
-import { commitLocalConversation, loadConversation as loadStoredConversation } from '../../../utils/conversation-store.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { normalizeConversationSelection, shouldReleaseSelection } from '../../../utils/selection.js';
-import { directImageForMessage } from '../../../utils/image-generation-command.js';
+import { createSidepanelApplication } from '../../composition/application-root.ts';
+import { createConversationSaver } from '../storage/conversation-save.ts';
+import { commitLocalConversation, loadConversation as loadStoredConversation } from '../../../utils/conversation-store.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { normalizeConversationSelection, shouldReleaseSelection } from '../../../utils/selection.ts';
+import { directImageForMessage } from '../../../utils/image-generation-command.ts';
 
 const copy = <Value>(value: Value | null | undefined): Value | null => value == null ? null : structuredClone(value);
 const timestamp = () => new Date().toISOString();

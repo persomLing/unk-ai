@@ -4,7 +4,7 @@ type MotionSnapshot = { id: string | null; count: number; tail?: string };
 type MotionConversation = Pick<Conversation, 'id' | 'messages'>;
 type SceneMotion = { next: MotionSnapshot; scene: 'history' | 'first' | ''; arrivals: Conversation['messages'] };
 
-import { allowsMotion, playMotion, reveal } from '../../core/motion.js';
+import { allowsMotion, playMotion, reveal } from '../../core/motion.ts';
 
 export function conversationMotion(previous: MotionSnapshot | null | undefined, conversation: MotionConversation | null | undefined): SceneMotion {
   const messages = conversation?.messages || [];

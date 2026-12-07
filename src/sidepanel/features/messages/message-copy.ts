@@ -19,9 +19,9 @@ interface MessageCopySession {
   cleanup: () => void;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { messageCopyContent } from './copy-text.js';
-import { showCopied } from './copy-feedback.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { messageCopyContent } from './copy-text.ts';
+import { showCopied } from './copy-feedback.ts';
 
 let nextMenuId = 0;
 

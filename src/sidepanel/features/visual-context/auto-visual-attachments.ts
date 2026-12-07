@@ -1,6 +1,6 @@
 import type { VisualSlot } from '../../../types/slots.ts';
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
 
 type AutoVisualState = { autoVisualRunning: boolean };
 type VisualPage = Parameters<VisualSlot['resolve']>[1];

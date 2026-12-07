@@ -12,8 +12,8 @@ type ClientPorts = {
   timeoutMs?: number;
 };
 
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
-import { pageTargetFields, assertPageTarget } from '../../../utils/page-target.js';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
+import { pageTargetFields, assertPageTarget } from '../../../utils/page-target.ts';
 
 const networkError = (message: string, code = 'NETWORK_READING_FAILED') => Object.assign(new Error(message), { code });
 

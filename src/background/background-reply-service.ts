@@ -84,26 +84,26 @@ interface ReplyJob {
   disposeResources(): void;
 }
 
-import { createTurnRunner } from '../app/turn-runner.js';
-import { createConversationRepository } from '../app/conversation-repository.js';
-import { createChatService } from '../app/chat-service.js';
-import { createContextService } from '../app/context-service.js';
-import { createContextAssembler } from '../app/context-assembler.js';
-import { createModelGateway } from '../app/model-gateway.js';
-import { createSkillContextProvider } from '../sidepanel/features/skills/skill-context.js';
-import { createVideoContextProvider } from '../sidepanel/features/video-notes/transcript-context.js';
-import { createVideoNotesCommand } from '../sidepanel/features/video-notes/video-notes-command.js';
-import { createImageReply } from '../sidepanel/features/illustration/image-reply.js';
-import { createResearchToolSession } from '../sidepanel/features/web-research/research-tools.js';
-import { createPublicResearchTransport } from '../sidepanel/features/web-research/public-research-transport.js';
-import { createFundToolSession } from '../sidepanel/features/fund-mode/fund-answer-loop.js';
-import { createConversationAutoTitle } from '../sidepanel/features/history/conversation-auto-title.js';
-import { readNextExploration, NEXT_EXPLORATION_KEY } from '../sidepanel/features/messages/suggestion-preference.js';
-import { McpClientError } from '../utils/mcp-http-client.js';
-import { directImageForMessage } from '../utils/image-generation-command.js';
-import { loadConversation as defaultLoadConversation, updateConversationByStorage } from '../utils/conversation-store.js';
-import { awaitWithTimeout } from '../utils/abortable.js';
-import { executeMcpProxyRequest, abortMcpProxyRequest } from './mcp-proxy.js';
+import { createTurnRunner } from '../app/turn-runner.ts';
+import { createConversationRepository } from '../app/conversation-repository.ts';
+import { createChatService } from '../app/chat-service.ts';
+import { createContextService } from '../app/context-service.ts';
+import { createContextAssembler } from '../app/context-assembler.ts';
+import { createModelGateway } from '../app/model-gateway.ts';
+import { createSkillContextProvider } from '../sidepanel/features/skills/skill-context.ts';
+import { createVideoContextProvider } from '../sidepanel/features/video-notes/transcript-context.ts';
+import { createVideoNotesCommand } from '../sidepanel/features/video-notes/video-notes-command.ts';
+import { createImageReply } from '../sidepanel/features/illustration/image-reply.ts';
+import { createResearchToolSession } from '../sidepanel/features/web-research/research-tools.ts';
+import { createPublicResearchTransport } from '../sidepanel/features/web-research/public-research-transport.ts';
+import { createFundToolSession } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
+import { createConversationAutoTitle } from '../sidepanel/features/history/conversation-auto-title.ts';
+import { readNextExploration, NEXT_EXPLORATION_KEY } from '../sidepanel/features/messages/suggestion-preference.ts';
+import { McpClientError } from '../utils/mcp-http-client.ts';
+import { directImageForMessage } from '../utils/image-generation-command.ts';
+import { loadConversation as defaultLoadConversation, updateConversationByStorage } from '../utils/conversation-store.ts';
+import { awaitWithTimeout } from '../utils/abortable.ts';
+import { executeMcpProxyRequest, abortMcpProxyRequest } from './mcp-proxy.ts';
 import {
   BACKGROUND_REPLY_KEEPALIVE_MS,
   BACKGROUND_REPLY_PORT,
@@ -111,7 +111,7 @@ import {
   BACKGROUND_REPLY_RECENT_TTL_MS,
   isTrustedSidepanelSender,
   safeAssistantSnapshot,
-} from '../utils/background-reply-protocol.js';
+} from '../utils/background-reply-protocol.ts';
 
 const CONVERSATION_ORGANIZATION_KEY = 'conversationOrganization';
 
@@ -460,7 +460,7 @@ export function createBackgroundReplyService({
         return saved;
       } catch (error) {
         if (!signal.aborted) {
-          broadcast({ type: 'saved', conversationId, syncStatus: 'error', syncError: error.message });
+          broadcast({ type: 'saved', conversationId, syncStatus: 'error', syncError: (error as Error).message });
         }
         return null;
       }
@@ -749,13 +749,13 @@ export function createBackgroundReplyService({
             });
           }
         } catch (error) {
-          job.lastError = serializeError(error);
+          job.lastError = serializeError(error as Parameters<typeof serializeError>[0]);
           if (runner.active() === run) run.fail(error);
         } finally {
           modelRun.dispose();
         }
       } catch (error) {
-        job.lastError = serializeError(error);
+        job.lastError = serializeError(error as Parameters<typeof serializeError>[0]);
         if (runner.active() === run) run.fail(error);
       }
     })());

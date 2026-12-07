@@ -5,8 +5,8 @@ type NetworkRecordInput = { sourceUrl: string; text?: string; statusCode?: numbe
 type NetworkReadingInput = { version?: number; sessionId?: string; target?: PageTarget; records?: NetworkRecordInput[]; cache?: CacheInput; status?: string; truncated?: boolean };
 type NetworkStatus = 'disabled' | 'unavailable' | 'empty' | 'captured' | 'reused' | 'omitted';
 
-import { NETWORK_READING_LIMITS, networkReadingOrigin, networkResponseSource } from './network-reading.js';
-import { assertPageTarget } from './page-target.js';
+import { NETWORK_READING_LIMITS, networkReadingOrigin, networkResponseSource } from './network-reading.ts';
+import { assertPageTarget } from './page-target.ts';
 
 const notes = {
   disabled: '相关接口数据尚未读取：本站接口读取未启用。',

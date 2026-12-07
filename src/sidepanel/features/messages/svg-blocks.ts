@@ -8,11 +8,11 @@ interface SvgActions {
 }
 
 import DOMPurify from 'dompurify';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { icon } from '../../icons.js';
-import { showCopied } from './copy-feedback.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { icon } from '../../icons.ts';
+import { showCopied } from './copy-feedback.ts';
 
-import { createSvgStepper } from './svg-stepper.js';
+import { createSvgStepper } from './svg-stepper.ts';
 
 const {
   MAX_SVG_STEPS, parseStepRange, parseSayStep, normalizeStepMode, applySvgStepToNode,

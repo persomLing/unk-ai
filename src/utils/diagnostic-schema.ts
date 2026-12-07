@@ -32,7 +32,7 @@ export interface StoredDiagnostic {
   appVersion?: string;
 }
 
-import { diagnosticChangedFields, AGENT_EXECUTION_STATES, AGENT_STRATEGIES } from './agent-diagnostic-fields.js';
+import { diagnosticChangedFields, AGENT_EXECUTION_STATES, AGENT_STRATEGIES } from './agent-diagnostic-fields.ts';
 
 export const DIAGNOSTIC_VERSION = 1;
 export const DIAGNOSTIC_RETENTION_DAYS = 7;

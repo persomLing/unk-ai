@@ -2,11 +2,11 @@ type ActivityMessage = NonNullable<Parameters<typeof thinkingPresentation>[0]> &
 type Thinking = ReturnType<typeof thinkingPresentation>;
 type Phase = { phase: string; iconName: string; label: string; details: string };
 
-import { escapeHtml } from '../../core/dom.js';
-import { icon } from '../../icons.js';
-import { formatElapsedSeconds, replyActivity, replyElapsedLabel } from './reply-progress.js';
-import { thinkingPresentation } from './thinking-view.js';
-import { transitionReplyPhase } from './reply-motion.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { icon } from '../../icons.ts';
+import { formatElapsedSeconds, replyActivity, replyElapsedLabel } from './reply-progress.ts';
+import { thinkingPresentation } from './thinking-view.ts';
+import { transitionReplyPhase } from './reply-motion.ts';
 
 function phaseOf(message: ActivityMessage, thinking: Thinking, now: number): Phase | null {
   const progress = replyActivity(message, now);

@@ -14,7 +14,7 @@
  * createElementNS and textContent with strict schema validation.
  */
 
-import { buildChartCardElement } from '../charts/chart-blocks.js';
+import { buildChartCardElement } from '../charts/chart-blocks.ts';
 
 type ChartType = 'line' | 'bar' | 'hbar' | 'donut' | 'gauge' | 'scatter';
 type RawChartSeries = {

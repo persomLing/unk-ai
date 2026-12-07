@@ -1,11 +1,11 @@
-import { createMcpHttpClient, sanitizeMcpEndpoint } from '../../../utils/mcp-http-client.js';
+import { createMcpHttpClient, sanitizeMcpEndpoint } from '../../../utils/mcp-http-client.ts';
 import {
   ACCOUNT_SESSION_KEY,
   getAccountSession,
   normalizeAccountSession,
   syncAccountProfile,
-} from '../../../utils/account-auth.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+} from '../../../utils/account-auth.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 type FundStorage = Pick<chrome.storage.StorageArea, 'get' | 'set' | 'remove'> | null;
 type McpClient = ReturnType<typeof createMcpHttpClient>;

@@ -1,4 +1,4 @@
-import type { TurnRun, TurnResult } from '../../../app/turn-runner.js';
+import type { TurnRun, TurnResult } from '../../../app/turn-runner.ts';
 import type {
   ActiveRunStatus, BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent,
   BackgroundReplyRequest, Conversation, Message, RequestProfile, TerminalRunStatus, TurnRef,
@@ -45,7 +45,7 @@ export interface BackgroundReplyClientOptions {
   onRunsChanged?: (snapshot: BackgroundRunsSnapshot) => void;
 }
 
-import { ASSISTANT_SYNC_FIELDS, BACKGROUND_REPLY_PORT } from '../../../utils/background-reply-protocol.js';
+import { ASSISTANT_SYNC_FIELDS, BACKGROUND_REPLY_PORT } from '../../../utils/background-reply-protocol.ts';
 
 const START_TIMEOUT_MS = 5000;
 const SYNC_TIMEOUT_MS = 3000;

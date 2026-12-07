@@ -14,12 +14,12 @@ type ReadingPorts = {
   now?: () => number;
 };
 
-import { prepareAdaptiveReading, isExplicitNetworkRequest } from './adaptive-reading.js';
-import { normalizeNetworkReading } from '../../../utils/network-reading-context.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { assertPageTarget } from '../../../utils/page-target.js';
-import { createNetworkReadingCache } from './network-reading-cache.js';
-import { normalizeReadingAssessment } from '../../../utils/reading-assessment.js';
+import { prepareAdaptiveReading, isExplicitNetworkRequest } from './adaptive-reading.ts';
+import { normalizeNetworkReading } from '../../../utils/network-reading-context.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { assertPageTarget } from '../../../utils/page-target.ts';
+import { createNetworkReadingCache } from './network-reading-cache.ts';
+import { normalizeReadingAssessment } from '../../../utils/reading-assessment.ts';
 
 const propagate = (error: { name?: string; code?: string } | null | undefined) => ['AbortError', 'NotAllowedError', 'SecurityError'].includes(error?.name!)
   || /PAGE_CHANGED|DOCUMENT_CHANGED|PERMISSION|DENIED|FORBIDDEN|CANCELLED/i.test(error?.code || '');

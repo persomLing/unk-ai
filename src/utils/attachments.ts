@@ -48,7 +48,7 @@ interface AttachmentMessage {
   includeVisual?: boolean;
 }
 
-import { readPdfFromFile } from './pdf-reader.js';
+import { readPdfFromFile } from './pdf-reader.ts';
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const TEXT_EXTENSIONS = new Set([

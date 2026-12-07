@@ -5,8 +5,8 @@ type SelectionCapture = { selection?: Selection | null; root?: HTMLElement | nul
   now?: () => string };
 
 import { CONVERSATION_SELECTION_LIMITS, normalizeConversationSelection,
-  conversationSelectionContextForModel } from '../../../utils/selection.js';
-import { articleTextForRange, articleTextSnapshot, isArticleDecoration } from './article-text.js';
+  conversationSelectionContextForModel } from '../../../utils/selection.ts';
+import { articleTextForRange, articleTextSnapshot, isArticleDecoration } from './article-text.ts';
 
 export const ARTICLE_SELECTION_LIMITS = CONVERSATION_SELECTION_LIMITS;
 export const normalizeArticleSelection = normalizeConversationSelection;

@@ -13,7 +13,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.background.json && tsc -p tsconfig.content.json && tsc -p tsconfig.tests.json",
-    "test": "node --import ./tests/helpers/ts-resolve-hook.mjs --test --test-concurrency=4 tests/*.test.js",
+    "test": "node --test --test-concurrency=4 tests/*.test.js",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {

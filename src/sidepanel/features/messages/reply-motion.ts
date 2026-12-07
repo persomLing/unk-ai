@@ -1,4 +1,4 @@
-import { allowsMotion, playMotion, reveal } from '../../core/motion.js';
+import { allowsMotion, playMotion, reveal } from '../../core/motion.ts';
 
 export function transitionReplyPhase(previous: HTMLElement, next: Element): void {
   const region = previous.parentElement!;

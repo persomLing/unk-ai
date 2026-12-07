@@ -59,9 +59,9 @@ type SearchRequestResult = { result: SearchPayload; fromPublicFallback: boolean 
 type FetchRequestResult = { result: Omit<FetchPayload, 'contentType' | 'pageStatus'> & { pageStatus?: number | null };
   fromPublicFallback: boolean };
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { PUBLIC_RESEARCH_REDIRECT_ERROR } from '../../../utils/public-research-request.js';
-import { publicResearchUrl } from '../../../utils/public-research-url.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { PUBLIC_RESEARCH_REDIRECT_ERROR } from '../../../utils/public-research-request.ts';
+import { publicResearchUrl } from '../../../utils/public-research-url.ts';
 
 export { publicResearchUrl };
 

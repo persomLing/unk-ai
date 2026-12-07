@@ -4,11 +4,11 @@ import type { SkillAttachmentInput } from './skill-context.ts';
 type SkillSnapshot = NonNullable<Conversation['activeSkill']>;
 type SnapshotInput = SkillAttachmentInput & { version?: number };
 
-import { escapeHtml } from '../../core/dom.js';
-import { icon } from '../../icons.js';
-import { isBuiltinSkillId } from './builtin-skills.js';
-import { createSkillAttachment } from './skill-context.js';
-import { parseSkillMarkdown } from './skill-format.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { icon } from '../../icons.ts';
+import { isBuiltinSkillId } from './builtin-skills.ts';
+import { createSkillAttachment } from './skill-context.ts';
+import { parseSkillMarkdown } from './skill-format.ts';
 
 export const CONVERSATION_SKILL_VERSION = 1;
 

@@ -1,41 +1,41 @@
-import { awaitWithTimeout } from '../utils/abortable.js';
-import { finalizePendingTurn, pageSourceFor } from '../utils/turn-source.js';
-import { messageWithSelection, pageSelectionMatches, shouldReleaseSelection } from '../utils/selection.js';
-import { captureSelectionVisuals, retainedSelectionVisuals } from '../sidepanel/features/visual-context/selection-visual-context.js';
-import { readingPolicyForTurn } from '../utils/reading-plan.js';
-import { parseRepositoryUrl } from '../utils/repository-reader.js';
-import { normalizePageUrl } from '../sidepanel/features/page-reading/page-source.js';
-import { isReadablePageUrl } from '../sidepanel/features/page-reading/page-control-state.js';
-import { preparePageReading } from '../sidepanel/features/page-reading/site-research-slot.js';
-import { capturePageTarget } from '../sidepanel/features/page-reading/page-target-capture.js';
-import { sendFingerprint, isDuplicateSend } from '../sidepanel/features/messages/send-guard.js';
-import { messagesForRetry, stoppedReplyForPrompt } from '../sidepanel/features/messages/retry-flow.js';
-import { settleInterruptedReply } from '../sidepanel/features/messages/reply-state.js';
-import { contextWindowFor } from '../utils/context.js';
-import { normalizeDraftSource } from '../sidepanel/features/welcome/draft-source.js';
-import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../utils/agent-reference-images.js';
-import { assertPageTarget } from '../utils/page-target.js';
-import { captureReadingHistory, readingOptionsAtSubmission } from '../utils/reading-options.js';
-import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.js';
-import { selectedSkill } from '../sidepanel/features/skills/skill-context.js';
-import { effectiveTurnAttachments } from '../sidepanel/features/skills/conversation-skill.js';
-import { selectedVideoTranscript } from '../sidepanel/features/video-notes/video-request.js';
-import { rewoundCommandForDraft } from '../sidepanel/features/messages/rewound-command.js';
-import { assertImageCommand, directImageForMessage, IMAGE_TURN_TIMEOUT_MS } from '../utils/image-generation-command.js';
-import { FUND_TURN_TIMEOUT_MS } from '../sidepanel/features/fund-mode/fund-answer-loop.js';
-import { createRetryPagePreparation } from './retry-page-preparation.js';
-import { createConversationQueue } from './conversation-queue.js';
-import { mentionsPageVisual, shouldAutoCaptureViewport } from '../utils/visual-intent.js';
+import { awaitWithTimeout } from '../utils/abortable.ts';
+import { finalizePendingTurn, pageSourceFor } from '../utils/turn-source.ts';
+import { messageWithSelection, pageSelectionMatches, shouldReleaseSelection } from '../utils/selection.ts';
+import { captureSelectionVisuals, retainedSelectionVisuals } from '../sidepanel/features/visual-context/selection-visual-context.ts';
+import { readingPolicyForTurn } from '../utils/reading-plan.ts';
+import { parseRepositoryUrl } from '../utils/repository-reader.ts';
+import { normalizePageUrl } from '../sidepanel/features/page-reading/page-source.ts';
+import { isReadablePageUrl } from '../sidepanel/features/page-reading/page-control-state.ts';
+import { preparePageReading } from '../sidepanel/features/page-reading/site-research-slot.ts';
+import { capturePageTarget } from '../sidepanel/features/page-reading/page-target-capture.ts';
+import { sendFingerprint, isDuplicateSend } from '../sidepanel/features/messages/send-guard.ts';
+import { messagesForRetry, stoppedReplyForPrompt } from '../sidepanel/features/messages/retry-flow.ts';
+import { settleInterruptedReply } from '../sidepanel/features/messages/reply-state.ts';
+import { contextWindowFor } from '../utils/context.ts';
+import { normalizeDraftSource } from '../sidepanel/features/welcome/draft-source.ts';
+import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../utils/agent-reference-images.ts';
+import { assertPageTarget } from '../utils/page-target.ts';
+import { captureReadingHistory, readingOptionsAtSubmission } from '../utils/reading-options.ts';
+import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.ts';
+import { selectedSkill } from '../sidepanel/features/skills/skill-context.ts';
+import { effectiveTurnAttachments } from '../sidepanel/features/skills/conversation-skill.ts';
+import { selectedVideoTranscript } from '../sidepanel/features/video-notes/video-request.ts';
+import { rewoundCommandForDraft } from '../sidepanel/features/messages/rewound-command.ts';
+import { assertImageCommand, directImageForMessage, IMAGE_TURN_TIMEOUT_MS } from '../utils/image-generation-command.ts';
+import { FUND_TURN_TIMEOUT_MS } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
+import { createRetryPagePreparation } from './retry-page-preparation.ts';
+import { createConversationQueue } from './conversation-queue.ts';
+import { mentionsPageVisual, shouldAutoCaptureViewport } from '../utils/visual-intent.ts';
 
 
 import type { Attachment, BackgroundActiveReply, Conversation, ImageAttachment, Message, PageCommandRequest, PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, TurnRef } from '../types/domain.ts';
 import type { AgentSlot, PageCommandDescriptor } from '../types/slots.ts';
-import type { ReadingPolicy } from '../utils/reading-plan.js';
-import type { ReferenceImageInput } from '../utils/agent-reference-images.js';
-import type { Selection } from '../utils/selection.js';
-import type { ConversationRepository } from './conversation-repository.js';
-import type { ModelGateway, ModelRun } from './model-gateway.js';
-import type { TurnRunner, TurnRun } from './turn-runner.js';
+import type { ReadingPolicy } from '../utils/reading-plan.ts';
+import type { ReferenceImageInput } from '../utils/agent-reference-images.ts';
+import type { Selection } from '../utils/selection.ts';
+import type { ConversationRepository } from './conversation-repository.ts';
+import type { ModelGateway, ModelRun } from './model-gateway.ts';
+import type { TurnRunner, TurnRun } from './turn-runner.ts';
 
 type Awaitable<T> = T | Promise<T>;
 type Tab = PageTarget & { id?: number; title?: string; favIconUrl?: string; windowId?: number };
@@ -366,7 +366,7 @@ export function createConversationService(deps: ConversationDependencies) {
     let command: Command | null = null, commandRequest: CommandRequest | null = null, commandResult: CommandResult | null = null, commandProfile: RequestProfile | null | undefined = null;
     let restoredCommand: StoredDraftCommand | null;
     try { restoredCommand = rewoundCommandForDraft(state, submittedText, options); }
-    catch (error) { toast(error.message, 'error'); return; }
+    catch (error) { toast((error as Error).message, 'error'); return; }
     const requestedCommand = options.pageCommand || restoredCommand?.pageCommand;
     const modelId = options.modelId ?? state.selectedModelId;
     const effort = options.effort ?? state.selectedEffort;
@@ -378,7 +378,7 @@ export function createConversationService(deps: ConversationDependencies) {
         imageProfile = structuredClone(profileFor(modelId, effort, { allowDefaultModel: true }));
         assertImageCommand(imageCommand, options.fromQueue ? options.attachments || [] : state.attachments, imageProfile);
       } catch (error) {
-        toast(error.message, 'error');
+        toast((error as Error).message, 'error');
         return;
       }
     }
@@ -391,7 +391,7 @@ export function createConversationService(deps: ConversationDependencies) {
         command.validateSubmission?.(commandRequest, { restored: Boolean(restoredCommand),
           attachments: options.fromQueue ? options.attachments || [] : state.attachments,
           profile: commandProfile });
-      } catch (error) { toast(error.message, 'error'); return; }
+      } catch (error) { toast((error as Error).message, 'error'); return; }
       if (state.disablePageContext && !commandRequest.explicitTarget && !commandRequest.rejectionReason
         && (!restoredCommand || command.needsRead({ attachments: state.attachments }))) {
         toast('请先选中原视频页面并开启页面读取，再使用视频笔记。'); return;
@@ -467,7 +467,7 @@ export function createConversationService(deps: ConversationDependencies) {
       selectedSkill(attachments, { agentTask });
       selectedVideoTranscript(attachments, { agentTask });
     }
-    catch (error) { toast(error.message, 'error'); return; }
+    catch (error) { toast((error as Error).message, 'error'); return; }
     // Capture the target at the click/queue event, before configuration or storage awaits.
     const pageTargetPromise = command || independent || imageCommand ? Promise.resolve(null) : options.pageTargetPromise || capturePageTarget({
       queryActiveTab: () => browser.queryActiveTab(),
@@ -856,7 +856,7 @@ export function createConversationService(deps: ConversationDependencies) {
             }
           }
         } catch (error) {
-          if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
+          if ((error as Error).name === 'AbortError' || (error as Error).name === 'TimeoutError') throw error;
           if (webSelection?.visuals?.length) throw error;
           // Privileged pages may block script execution; keep the captured text.
         }
@@ -1018,7 +1018,7 @@ export function createConversationService(deps: ConversationDependencies) {
       else await generateReply(earlyAssistantMessage!, submissionOwner);
       return true;
     } catch (error) {
-      const cancelled = error.name === 'AbortError' || submissionController.signal.aborted;
+      const cancelled = (error as Error).name === 'AbortError' || submissionController.signal.aborted;
       submissionOwner.fail(cancelled ? new DOMException('请求已取消。', 'AbortError') : error);
       const target = earlyConversation || state.conversation;
       const pending = repository.get(submissionOwner.ref);
@@ -1027,7 +1027,7 @@ export function createConversationService(deps: ConversationDependencies) {
       } else if (state.submissionOwner === submissionOwner && !earlyUserMessage) {
         restoreDraft();
       }
-      if (!cancelled) toast('发送失败：' + (error.message || '未知错误'), 'error');
+      if (!cancelled) toast('发送失败：' + ((error as Error).message || '未知错误'), 'error');
       return Boolean(pending || (agentTask && earlyUserMessage && state.conversation?.messages.includes(earlyUserMessage)));
     } finally {
       releaseRunAutoVisual(earlyUserMessage, submissionOwner.ref, attachedAutoVisualIds);
@@ -1096,13 +1096,13 @@ export function createConversationService(deps: ConversationDependencies) {
         commandRequest = snapshot.request;
         commandAttachments = snapshot.attachments;
         preparationAction = snapshot.preparationAction;
-      } catch (error) { toast(error.message, 'error'); return; }
+      } catch (error) { toast((error as Error).message, 'error'); return; }
       if ((commandAttachments.length || commandRequest.frameFallback) && !commandProfile) { requireModel(); return; }
     } else if (imageCommand) {
       try {
         imageProfile = structuredClone(profileFor(modelId, effort, { allowDefaultModel: true }));
         assertImageCommand(imageCommand, originalQuestion!.attachments || [], imageProfile);
-      } catch (error) { toast(error.message, 'error'); return; }
+      } catch (error) { toast((error as Error).message, 'error'); return; }
     } else if (!profileFor(modelId, effort)) { requireModel(); return; }
     stopActiveReply();
     conversationQueue.clear();
@@ -1263,7 +1263,7 @@ export function createConversationService(deps: ConversationDependencies) {
       if (commandResult?.reply) { submissionOwner.complete(commandResult.reply); renderConversation(); }
       else await waitForCurrent(generateReply(next, submissionOwner));
     } catch (error) {
-      const cancelled = submissionController.signal.aborted || error.name === 'AbortError';
+      const cancelled = submissionController.signal.aborted || (error as Error).name === 'AbortError';
       submissionOwner.fail(cancelled ? new DOMException('请求已取消。', 'AbortError') : error);
       if (next && conversation.messages.includes(next)) {
         if (state.conversation === conversation) {
@@ -1271,7 +1271,7 @@ export function createConversationService(deps: ConversationDependencies) {
           scheduleSave();
         }
       }
-      if (!cancelled) toast(error.message || '重新生成失败。', 'error');
+      if (!cancelled) toast((error as Error).message || '重新生成失败。', 'error');
     } finally {
       releaseRunAutoVisual(retryUserMessage, submissionOwner.ref, attachedAutoVisualIds);
       pagePreparations.delete(submissionOwner);

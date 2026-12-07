@@ -1,6 +1,6 @@
 type DraftSourceInput = { scope?: string; topicId?: unknown; label?: unknown; version?: number };
 
-import { BUILTIN_TOPIC_LABELS, isWelcomeTopicId, TOPIC_LIMITS } from './topic-preferences.js';
+import { BUILTIN_TOPIC_LABELS, isWelcomeTopicId, TOPIC_LIMITS } from './topic-preferences.ts';
 
 /** Keep source intent separate from editable text and exclude executable fields. */
 export function normalizeDraftSource(value: DraftSourceInput | null | undefined) {

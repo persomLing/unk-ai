@@ -1,4 +1,4 @@
-import type { ConversationOrganization } from '../../../utils/conversation-organization.js';
+import type { ConversationOrganization } from '../../../utils/conversation-organization.ts';
 import type { Conversation } from '../../../types/domain.ts';
 
 export type HistoryView = ConversationOrganization['preferences']['view'];

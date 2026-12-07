@@ -35,7 +35,7 @@ interface UploadRegistryEntry {
 }
 
 import type { ReferenceImageInput, ReferenceImageMime } from './agent-reference-images.ts';
-import { MAX_AGENT_REFERENCE_BYTES, normalizeAgentReferenceImages } from './agent-reference-images.js';
+import { MAX_AGENT_REFERENCE_BYTES, normalizeAgentReferenceImages } from './agent-reference-images.ts';
 
 const extensions = Object.freeze({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' });
 const error = (code: string, message: string) => Object.assign(new Error(message), { code });

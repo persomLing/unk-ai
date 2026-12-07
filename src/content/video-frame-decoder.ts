@@ -15,10 +15,10 @@ type StillResult =
 type ScanResult = { scannedMs: number; status: 'complete' | 'limited' };
 
 import { createFile, DataStream } from 'mp4box';
-import { FRAME_SCAN, FRAME_TIME_TOLERANCE_MS, frameBucket } from '../sidepanel/features/video-notes/video-scan-protocol.js';
-import { frameSignature, sameFrame } from '../sidepanel/features/video-notes/frame-dedup.js';
-import { videoError } from '../sidepanel/features/video-notes/video-request.js';
-import { awaitWithAbort } from '../utils/abortable.js';
+import { FRAME_SCAN, FRAME_TIME_TOLERANCE_MS, frameBucket } from '../sidepanel/features/video-notes/video-scan-protocol.ts';
+import { frameSignature, sameFrame } from '../sidepanel/features/video-notes/frame-dedup.ts';
+import { videoError } from '../sidepanel/features/video-notes/video-request.ts';
+import { awaitWithAbort } from '../utils/abortable.ts';
 
 const unsupported = () => videoError('VIDEO_DECODE_UNSUPPORTED', '无法解码这个 B 站视频流；加密流、不兼容的编码和分片格式不受支持。');
 const inaccessible = () => videoError('VIDEO_MEDIA_INACCESSIBLE', 'B 站视频分片未能读取（可能受跨域、地区或访问限制），未生成完整笔记。');

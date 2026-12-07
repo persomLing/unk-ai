@@ -577,7 +577,7 @@ async function fetchWithLimits(urlString: string, {
     if (timeoutError) throw timeoutError;
     if (signal?.aborted) throw abortReason(signal);
     if (error instanceof GithubRepoError) throw error;
-    if (error?.name === 'AbortError') throw error;
+    if ((error as Error)?.name === 'AbortError') throw error;
     throw new GithubRepoError('无法连接 GitHub，请检查网络后重试。', {
       code: 'network',
       cause: error,
@@ -1099,15 +1099,15 @@ export async function readGithubRepository(url: unknown, options: ReadRepository
         bytes: raw.bytes,
       };
     } catch (error) {
-      if (error?.code === 'too-large') {
+      if ((error as { code: string })?.code === 'too-large') {
         skipped.oversized += 1;
         return null;
       }
-      if (error?.code === 'binary') {
+      if ((error as { code: string })?.code === 'binary') {
         skipped.binary += 1;
         return null;
       }
-      if (error?.code === 'http' && error.status === 404) {
+      if ((error as { code: string })?.code === 'http' && (error as { status?: number }).status === 404) {
         skipped.missing = (skipped.missing || 0) + 1;
         return null;
       }

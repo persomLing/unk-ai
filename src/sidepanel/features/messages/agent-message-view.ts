@@ -1,9 +1,9 @@
 import type { Message } from '../../../types/domain.ts';
 
-import { escapeHtml } from '../../core/dom.js';
-import { icon } from '../../icons.js';
-import { playMotion } from '../../core/motion.js';
-import { syncNode } from './dom-reconcile.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { icon } from '../../icons.ts';
+import { playMotion } from '../../core/motion.ts';
+import { syncNode } from './dom-reconcile.ts';
 
 /**
  * Render the persisted Agent timeline as part of an assistant message.

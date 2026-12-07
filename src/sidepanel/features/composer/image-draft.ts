@@ -3,7 +3,7 @@ interface DraftEditor {
   setValue(value: string): unknown;
 }
 
-import { directImageForMessage, IMAGE_DRAFT_PREFIX } from '../../../utils/image-generation-command.js';
+import { directImageForMessage, IMAGE_DRAFT_PREFIX } from '../../../utils/image-generation-command.ts';
 
 export function createImageDraft<T extends DraftEditor>(draft: T) {
   let enabled = false;

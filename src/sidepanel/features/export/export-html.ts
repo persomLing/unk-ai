@@ -1,5 +1,5 @@
-import { createSvgStepper } from '../messages/svg-stepper.js';
-import { handleQuizOptionClick } from '../messages/reading-quiz-interaction.js';
+import { createSvgStepper } from '../messages/svg-stepper.ts';
+import { handleQuizOptionClick } from '../messages/reading-quiz-interaction.ts';
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')

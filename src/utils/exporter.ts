@@ -1,5 +1,5 @@
 import type { Conversation, Message } from '../types/domain.ts';
-import { presentVideoNotesMessage } from '../sidepanel/features/video-notes/video-notes-presentation.js';
+import { presentVideoNotesMessage } from '../sidepanel/features/video-notes/video-notes-presentation.ts';
 
 function string(value: unknown): string {
   return typeof value === 'string' ? value : '';

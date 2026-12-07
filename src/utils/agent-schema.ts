@@ -186,9 +186,9 @@ interface AgentBuildOptions {
 type AgentMessage = { role: 'system' | 'user' | 'assistant'; content: string | ReturnType<typeof agentReferenceMessages>[number]['content'] };
 type FitOptions = { contextLength?: number; maxTokens?: number; tools?: ReturnType<typeof agentToolDefinitions> };
 
-import { boundedPageReadings } from './agent-evidence.js';
-import { estimateMessagesTokens, estimateTextTokens } from './context.js';
-import { agentReferenceMessages } from './agent-reference-images.js';
+import { boundedPageReadings } from './agent-evidence.ts';
+import { estimateMessagesTokens, estimateTextTokens } from './context.ts';
+import { agentReferenceMessages } from './agent-reference-images.ts';
 
 const MAX_TEXT = 5000;
 const MAX_URL = 2000;

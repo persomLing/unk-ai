@@ -5,8 +5,8 @@ type NavigationResponse = VideoReply<VideoNavigationResult> | null | undefined;
 type CaptureResponse = VideoReply<VideoCaptureResult> | null | undefined;
 type NavigationOptions = { signal?: AbortSignal };
 
-import { VIDEO_NAVIGATION_PORT, VIDEO_NAVIGATION_TIMEOUT_MS, VIDEO_CAPTURE_TIMEOUT_MS, captureVideoNavigation, validVideoCapture } from './video-navigation-request.js';
-import { videoError } from './video-request.js';
+import { VIDEO_NAVIGATION_PORT, VIDEO_NAVIGATION_TIMEOUT_MS, VIDEO_CAPTURE_TIMEOUT_MS, captureVideoNavigation, validVideoCapture } from './video-navigation-request.ts';
+import { videoError } from './video-request.ts';
 
 /** One bounded time/title click. A seek response cannot silently become open. */
 export function navigateVideoTimestamp(connect: VideoPortConnector<NavigationResponse>, input: VideoNavigationInput, { signal }: NavigationOptions = {}): Promise<VideoNavigationResult> {

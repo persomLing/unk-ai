@@ -1,50 +1,50 @@
-import { createRequestedPageReader } from './features/page-reading/requested-page-reader.js';
-import type { Attachment, Conversation, ImageAttachment, Message, ModelProfile, PageContext, PageTarget, ProviderConfig, RequestProfile, TurnRef } from '../types/domain.ts';
-import type { ConversationState, SubmissionOptions } from '../app/conversation-service.js';
-import type { ModelEvent, ModelRun } from '../app/model-gateway.js';
-import type { AccountSession } from '../utils/account-auth.js';
-import type { Selection } from '../utils/selection.js';
-import type { PreviousConversation } from './features/history/previous-conversation.js';
-import type { WelcomeTopic } from './features/welcome/topic-preferences.js';
-import type { VideoDraft } from './features/composer/composer-submission.js';
-import type { VideoTarget } from './features/video-notes/video-request.js';
+import { createRequestedPageReader } from './features/page-reading/requested-page-reader.ts';
+import type { Attachment, Conversation, ImageAttachment, ProviderConfig, TurnRef } from '../types/domain.ts';
+import type { ConversationState } from '../app/conversation-service.ts';
+import type { ModelEvent } from '../app/model-gateway.ts';
+import type { AccountSession } from '../utils/account-auth.ts';
+import type { Selection } from '../utils/selection.ts';
+import type { PreviousConversation } from './features/history/previous-conversation.ts';
+import type { WelcomeTopic } from './features/welcome/topic-preferences.ts';
+import type { VideoDraft } from './features/composer/composer-submission.ts';
+import type { VideoTarget } from './features/video-notes/video-request.ts';
 
-import { initializeSidepanel, disposeSidepanel } from './sidepanel-boot.js';
-import { createReplyPaintScheduler, bindComposerReplyButtons } from './sidepanel-events.js';
-import { createComposerSubmission } from './features/composer/composer-submission.js';
-import { createPageControls } from './features/page-reading/page-controls.js';
-import { createPageSelectionControls } from './features/page-reading/page-selection-controls.js';
-import { createArticleSelectionEntry, articleQuoteMutationBlocked as quoteMutationBlocked } from './features/messages/article-selection-entry.js';
-import { createContextPanel } from './features/context/context-panel.js';
-import { createAutoVisualAttachments } from './features/visual-context/auto-visual-attachments.js';
-import { createComposerDraftChange } from './features/composer/composer-draft-change.js';
-import { renderQueueBar as renderComposerQueuePreview } from './features/composer/queue-preview.js';
-import { createHistoryEntry, createNewConversationAction } from './features/history/history-entry.js';
-import { createHistoryMessageActions } from './features/history/history-message-actions.js';
-import { createPreviousConversationView } from './features/history/previous-conversation.js';
-import { createWelcomeAction } from './features/welcome/welcome-actions.js';
+import { initializeSidepanel, disposeSidepanel } from './sidepanel-boot.ts';
+import { createReplyPaintScheduler, bindComposerReplyButtons } from './sidepanel-events.ts';
+import { createComposerSubmission } from './features/composer/composer-submission.ts';
+import { createPageControls } from './features/page-reading/page-controls.ts';
+import { createPageSelectionControls } from './features/page-reading/page-selection-controls.ts';
+import { createArticleSelectionEntry, articleQuoteMutationBlocked as quoteMutationBlocked } from './features/messages/article-selection-entry.ts';
+import { createContextPanel } from './features/context/context-panel.ts';
+import { createAutoVisualAttachments } from './features/visual-context/auto-visual-attachments.ts';
+import { createComposerDraftChange } from './features/composer/composer-draft-change.ts';
+import { renderQueueBar as renderComposerQueuePreview } from './features/composer/queue-preview.ts';
+import { createHistoryEntry, createNewConversationAction } from './features/history/history-entry.ts';
+import { createHistoryMessageActions } from './features/history/history-message-actions.ts';
+import { createPreviousConversationView } from './features/history/previous-conversation.ts';
+import { createWelcomeAction } from './features/welcome/welcome-actions.ts';
 /**
  * UNK AI side-panel entry.
  *
  * MODULE NAVIGATION
  * -----------------
- * core/dom.js
+ * core/dom.ts
  *   DOM lookup, escaping and toast primitives.
- * core/format.js
+ * core/format.ts
  *   Text/time/URL formatting helpers.
- * composition/composition-root.js
+ * composition/composition-root.ts
  *   Wires feature slots to browser APIs. Replace implementations here.
- * features/messages/message-view.js
+ * features/messages/message-view.ts
  *   Markdown, math, code highlighting and message markup.
- * features/models/model-switcher.js
+ * features/models/model-switcher.ts
  *   Active model resolution and model/effort dropdown rendering.
- * features/attachments/attachments-slot.js
+ * features/attachments/attachments-slot.ts
  *   Attachment normalization, de-duplication and rendering.
- * features/page-reading/page-reader-slot.js
+ * features/page-reading/page-reader-slot.ts
  *   Page extraction, deep reading, iframe aggregation and fallback.
- * features/visual-context/auto-visual-slot.js
+ * features/visual-context/auto-visual-slot.ts
  *   Model-guided screenshot decision and automatic visual attachment.
- * features/context/context-slot.js
+ * features/context/context-slot.ts
  *   Context compression request, response parsing and summary metadata.
  * utils/*
  *   Framework-independent domain services (LLM, storage, page context,
@@ -54,23 +54,23 @@ import { createWelcomeAction } from './features/welcome/welcome-actions.js';
  * retry and ordinary reply execution are delegated to app services.
  */
 
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
-import { paintTheme, transitionTheme } from '../ui/theme-control.js';
-import { applyAppearance } from '../ui/appearance-control.js';
-import { $, toast } from './core/dom.js';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { paintTheme, transitionTheme } from '../ui/theme-control.ts';
+import { applyAppearance } from '../ui/appearance-control.ts';
+import { $, toast } from './core/dom.ts';
 import { find, includes, map, trim } from 'lodash-es';
-import { pageControlState, pageFaviconUrl, isReadablePageUrl, pageContextEnabledForNavigation } from './features/page-reading/page-control-state.js';
-import { captureViewPosition, restoreViewPosition } from './features/messages/scroll-position.js';
-import { createConversationMotion } from './features/messages/conversation-motion.js';
+import { pageControlState, pageFaviconUrl, isReadablePageUrl, pageContextEnabledForNavigation } from './features/page-reading/page-control-state.ts';
+import { captureViewPosition, restoreViewPosition } from './features/messages/scroll-position.ts';
+import { createConversationMotion } from './features/messages/conversation-motion.ts';
 import {
   getProviderConfig,
-} from '../utils/storage.js';
+} from '../utils/storage.ts';
 import {
   getAccountSession,
   hasSavedAccountSession,
   switchToAccountMode,
   syncAccountProfile,
-} from '../utils/account-auth.js';
+} from '../utils/account-auth.ts';
 import {
   createTemporaryConversation,
   initializeConversationSync,
@@ -86,185 +86,185 @@ import {
   promoteTemporaryConversation,
   saveConversationByStorage,
   updateConversationByStorage,
-} from '../utils/conversation-store.js';
+} from '../utils/conversation-store.ts';
 import {
   getDirectoryInfo,
   requestDirectoryPermission,
   restoreConversationDirectory,
-} from '../utils/local-directory.js';
+} from '../utils/local-directory.ts';
 import {
   contextWindowFor,
   formatTokenCount,
-} from '../utils/context.js';
-import { estimateDraftContext, persistedProviderUsage, createContextUsageTracker } from './features/context/context-usage.js';
-import { renderContextUsageView } from './features/context/context-usage-view.js';
-import { normalizeProviderConfig, requestProfile } from '../utils/profiles.js';
-import { exportConversationMarkdown } from '../utils/exporter.js';
-import { createMessageCopy } from './features/messages/message-copy.js';
-import { copyCodeBlock } from './features/messages/code-blocks.js';
-import { handleMermaidAction } from './features/messages/mermaid-blocks.js';
-import { handleSvgAction, isSvgAction } from './features/messages/svg-blocks.js';
-import { disposeChartsIn, handleChartAction } from './features/charts/chart-blocks.js';
-import { openTablePreview } from './features/messages/table-blocks.js';
-import { createExportController } from './features/export/export-controller.js';
-import { createConversationExportMenu } from './features/export/export-menu.js';
-import { createExportDownloader } from './features/export/download-export.js';
-import { recordDiagnostic, collectDiagnosticLogs, flushDiagnostics } from '../utils/diagnostic-log.js';
-import { diagnosticFailure, safeDiagnostic, observeModelDiagnostic, observeConversationSaveDiagnostic, installRuntimeDiagnostics } from '../utils/diagnostic-observer.js';
-import { createDiagnosticExporter } from './features/diagnostics/diagnostic-export.js';
+} from '../utils/context.ts';
+import { estimateDraftContext, persistedProviderUsage, createContextUsageTracker } from './features/context/context-usage.ts';
+import { renderContextUsageView } from './features/context/context-usage-view.ts';
+import { normalizeProviderConfig, requestProfile } from '../utils/profiles.ts';
+import { exportConversationMarkdown } from '../utils/exporter.ts';
+import { createMessageCopy } from './features/messages/message-copy.ts';
+import { copyCodeBlock } from './features/messages/code-blocks.ts';
+import { handleMermaidAction } from './features/messages/mermaid-blocks.ts';
+import { handleSvgAction, isSvgAction } from './features/messages/svg-blocks.ts';
+import { disposeChartsIn, handleChartAction } from './features/charts/chart-blocks.ts';
+import { openTablePreview } from './features/messages/table-blocks.ts';
+import { createExportController } from './features/export/export-controller.ts';
+import { createConversationExportMenu } from './features/export/export-menu.ts';
+import { createExportDownloader } from './features/export/download-export.ts';
+import { recordDiagnostic, collectDiagnosticLogs, flushDiagnostics } from '../utils/diagnostic-log.ts';
+import { diagnosticFailure, safeDiagnostic, observeModelDiagnostic, observeConversationSaveDiagnostic, installRuntimeDiagnostics } from '../utils/diagnostic-observer.ts';
+import { createDiagnosticExporter } from './features/diagnostics/diagnostic-export.ts';
 import './features/messages/message-copy.css';
 import './features/export/export-dialog.css';
 import {
   prepareAttachment,
   prepareImageDataUrl,
   safeAttachmentDataUrl,
-} from '../utils/attachments.js';
-import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.js';
-import { findOpenTabForSource, pageTargetFields } from '../utils/page-target.js';
-import { normalizePageUrl, resolvePageSource } from './features/page-reading/page-source.js';
-import { createPageCitationNavigator } from './features/page-reading/page-citation-locate.js';
-import { createComposerAddMenu } from './features/composer/composer-add-menu.js';
-import { createImageDraft } from './features/composer/image-draft.js';
-import { createSendMotion } from './features/composer/send-motion.js';
-import { createReadingCompanion } from './features/composer/reading-companion.js';
-import { createSlashCommandPalette, parseSlashQuery } from './features/composer/slash-commands.js';
+} from '../utils/attachments.ts';
+import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
+import { findOpenTabForSource, pageTargetFields } from '../utils/page-target.ts';
+import { normalizePageUrl, resolvePageSource } from './features/page-reading/page-source.ts';
+import { createPageCitationNavigator } from './features/page-reading/page-citation-locate.ts';
+import { createComposerAddMenu } from './features/composer/composer-add-menu.ts';
+import { createImageDraft } from './features/composer/image-draft.ts';
+import { createSendMotion } from './features/composer/send-motion.ts';
+import { createReadingCompanion } from './features/composer/reading-companion.ts';
+import { createSlashCommandPalette, parseSlashQuery } from './features/composer/slash-commands.ts';
 import './features/composer/slash-commands.css';
-import { createTabMentionPalette, replaceTabMentionToken } from './features/composer/tab-mention.js';
+import { createTabMentionPalette, replaceTabMentionToken } from './features/composer/tab-mention.ts';
 import './features/composer/tab-mention.css';
-import { createMultiTabCompare, formatMultiTabDocument } from './features/page-reading/multi-tab-compare.js';
+import { createMultiTabCompare, formatMultiTabDocument } from './features/page-reading/multi-tab-compare.ts';
 import './features/page-reading/multi-tab-compare.css';
-import { createFundModeController, FUND_WORKFLOW_ITEMS, MARKET_TEMP_PROMPT_SCENARIO } from './features/fund-mode/fund-mode-ui.js';
+import { createFundModeController, FUND_WORKFLOW_ITEMS, MARKET_TEMP_PROMPT_SCENARIO } from './features/fund-mode/fund-mode-ui.ts';
 import './features/fund-mode/fund-mode.css';
-import { imageReplyLayout } from './features/illustration/illustration-layout.js';
-import { directImageForMessage, IMAGE_DRAFT_PREFIX, IMAGE_MODEL_REQUIRED, imageReferenceForGeneration } from '../utils/image-generation-command.js';
-import { createVideoNotesEntry } from './features/video-notes/video-notes-entry.js';
-import { VIDEO_NOTES_LABEL } from './features/video-notes/video-notes-command.js';
-import { parseVideoDraftIntent } from './features/video-notes/video-draft-plan.js';
-import { createVideoFrameActions, videoFrameActionsFor } from './features/video-notes/video-frame-actions.js';
-import { presentVideoNotesMessage } from './features/video-notes/video-notes-presentation.js';
-import { createVideoTimestampNavigation } from './features/video-notes/video-timestamp-navigation.js';
+import { imageReplyLayout } from './features/illustration/illustration-layout.ts';
+import { directImageForMessage, IMAGE_DRAFT_PREFIX, IMAGE_MODEL_REQUIRED, imageReferenceForGeneration } from '../utils/image-generation-command.ts';
+import { createVideoNotesEntry } from './features/video-notes/video-notes-entry.ts';
+import { VIDEO_NOTES_LABEL } from './features/video-notes/video-notes-command.ts';
+import { parseVideoDraftIntent } from './features/video-notes/video-draft-plan.ts';
+import { createVideoFrameActions, videoFrameActionsFor } from './features/video-notes/video-frame-actions.ts';
+import { presentVideoNotesMessage } from './features/video-notes/video-notes-presentation.ts';
+import { createVideoTimestampNavigation } from './features/video-notes/video-timestamp-navigation.ts';
 import './features/composer/composer-add-menu.css';
-import { createNetworkReadingClient } from './features/page-reading/network-reading-client.js';
-import { createSupplementalReader } from './features/page-reading/supplemental-reading.js';
-import { parseRepositoryUrl, readRepository as repositoryReader } from '../utils/repository-reader.js';
+import { createNetworkReadingClient } from './features/page-reading/network-reading-client.ts';
+import { createSupplementalReader } from './features/page-reading/supplemental-reading.ts';
+import { parseRepositoryUrl, readRepository as repositoryReader } from '../utils/repository-reader.ts';
 import {
   PAGE_SELECTION_ACTION_KEY,
   normalizePageSelectionAction,
   normalizePageSelection,
   pageSelectionMatches,
   shouldReleaseSelection,
-} from '../utils/selection.js';
+} from '../utils/selection.ts';
 import {
   pageSelectionBelongsToTab,
   createPageSelectionLocator,
-} from './features/page-reading/page-selection-sync.js';
+} from './features/page-reading/page-selection-sync.ts';
 import {
   welcomePromptsFor,
-} from './features/welcome/welcome-prompts.js';
-import { createWelcomeView } from './features/welcome/welcome-view.js';
-import { createOnboardingCard, shouldShowOnboarding } from './features/onboarding/onboarding-card.js';
+} from './features/welcome/welcome-prompts.ts';
+import { createWelcomeView } from './features/welcome/welcome-view.ts';
+import { createOnboardingCard, shouldShowOnboarding } from './features/onboarding/onboarding-card.ts';
 import './features/onboarding/onboarding.css';
-import { createAccountLoginModal } from '../ui/account-login-modal.js';
+import { createAccountLoginModal } from '../ui/account-login-modal.ts';
 import '../ui/account-login-modal.css';
-import { normalizeDraftSource } from './features/welcome/draft-source.js';
-import { decodeWelcomeTopics, DEFAULT_WELCOME_TOPICS, loadWelcomeTopics, WELCOME_TOPICS_KEY } from './features/welcome/topic-preferences.js';
-import { createAgentTurnCallbacks } from './features/agent/agent-turn-callbacks.js';
-import { createConversationSaver } from './features/storage/conversation-save.js';
-import { createConversationOrganizationStore } from '../utils/conversation-organization.js';
-import { immediateConversationTitle } from './features/history/conversation-auto-title.js';
-import { createHistorySidebar } from './features/history/history-sidebar.js';
-import { createHistoryNavigation, LAST_ACTIVE_CONVERSATION_KEY, persistLastActiveConversationValue } from './features/history/history-navigation.js';
-import { createHistoryLayout } from './features/history/history-layout.js';
+import { normalizeDraftSource } from './features/welcome/draft-source.ts';
+import { decodeWelcomeTopics, DEFAULT_WELCOME_TOPICS, loadWelcomeTopics, WELCOME_TOPICS_KEY } from './features/welcome/topic-preferences.ts';
+import { createAgentTurnCallbacks } from './features/agent/agent-turn-callbacks.ts';
+import { createConversationSaver } from './features/storage/conversation-save.ts';
+import { createConversationOrganizationStore } from '../utils/conversation-organization.ts';
+import { immediateConversationTitle } from './features/history/conversation-auto-title.ts';
+import { createHistorySidebar } from './features/history/history-sidebar.ts';
+import { createHistoryNavigation, LAST_ACTIVE_CONVERSATION_KEY, persistLastActiveConversationValue } from './features/history/history-navigation.ts';
+import { createHistoryLayout } from './features/history/history-layout.ts';
 import './features/history/history-sidebar.css';
-import { cropImageDataUrl, stitchCapturedPage } from '../utils/image-crop.js';
-import { stitchPlanForCaptures } from '../utils/page-capture.js';
+import { cropImageDataUrl, stitchCapturedPage } from '../utils/image-crop.ts';
+import { stitchPlanForCaptures } from '../utils/page-capture.ts';
 import {
   findFigureForPick,
   normalizePageContext,
   normalizeVisualCapture,
   pageContextStats,
-} from '../utils/reading-context.js';
-import { icon, hydrateIcons } from './icons.js';
-import { formatDate, formatTime, truncateText } from './core/format.js';
+} from '../utils/reading-context.ts';
+import { icon, hydrateIcons } from './icons.ts';
+import { formatDate, formatTime, truncateText } from './core/format.ts';
 import {
   liveReplyState,
   settleInterruptedReply,
-} from './features/messages/reply-state.js';
-import { normalizeDuplicateRetryTurns, samePrompt } from './features/messages/retry-flow.js';
+} from './features/messages/reply-state.ts';
+import { normalizeDuplicateRetryTurns, samePrompt } from './features/messages/retry-flow.ts';
 import {
   storageBadgeState,
   storageSetupState,
-} from './features/storage/storage-state.js';
-import { showSuggestionsFor } from './features/messages/suggestion-visibility.js';
-import { watchNextExploration } from './features/messages/suggestion-preference.js';
+} from './features/storage/storage-state.ts';
+import { showSuggestionsFor } from './features/messages/suggestion-visibility.ts';
+import { watchNextExploration } from './features/messages/suggestion-preference.ts';
 import {
   paintConversationMessage,
   createReplyClock,
   setThinkingExpanded,
   updateStreamingMessage as updateMessageView,
-} from './features/messages/message-view.js';
-import { showCopied } from './features/messages/copy-feedback.js';
-import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.js';
-import { createTurnNavigator } from './features/messages/turn-navigator.js';
-import { createImagePreview } from './features/messages/image-preview.js';
-import { createTextPreview } from './features/messages/text-preview.js';
-import { createPastedTextDraft } from './features/messages/pasted-text-draft.js';
-import { createSourceIconFallback } from './features/messages/source-icons.js';
-import { createArticleSelectionMenu } from './features/messages/article-selection-menu.js';
-import { createArticleQuoteView } from './features/messages/article-quote-view.js';
-import { appendArticleQuote, articleQuotes, removeArticleQuote, updateArticleQuote } from './features/messages/article-quote-draft.js';
+} from './features/messages/message-view.ts';
+import { showCopied } from './features/messages/copy-feedback.ts';
+import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.ts';
+import { createTurnNavigator } from './features/messages/turn-navigator.ts';
+import { createImagePreview } from './features/messages/image-preview.ts';
+import { createTextPreview } from './features/messages/text-preview.ts';
+import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts';
+import { createSourceIconFallback } from './features/messages/source-icons.ts';
+import { createArticleSelectionMenu } from './features/messages/article-selection-menu.ts';
+import { createArticleQuoteView } from './features/messages/article-quote-view.ts';
+import { appendArticleQuote, articleQuotes, removeArticleQuote, updateArticleQuote } from './features/messages/article-quote-draft.ts';
 import './features/messages/selection-chat.css';
-import { createSelectionChatRuntime } from './features/messages/selection-chat-runtime.js';
-import { createSelectionChatView } from './features/messages/selection-chat-view.js';
-import { createSelectionChatSessions } from './features/messages/selection-chat-sessions.js';
-import { createMessageRewind } from './features/messages/message-rewind.js';
-import { rewoundCommandForDraft, rewoundCommandHint } from './features/messages/rewound-command.js';
-import { hasVideoTranscript } from './features/video-notes/video-request.js';
-import { createAgentTaskRestart, agentRestartControl } from './features/agent/agent-task-restart.js';
-import { modelSelectionFor, resolveConversationModel } from './features/models/conversation-model.js';
+import { createSelectionChatRuntime } from './features/messages/selection-chat-runtime.ts';
+import { createSelectionChatView } from './features/messages/selection-chat-view.ts';
+import { createSelectionChatSessions } from './features/messages/selection-chat-sessions.ts';
+import { createMessageRewind } from './features/messages/message-rewind.ts';
+import { rewoundCommandForDraft, rewoundCommandHint } from './features/messages/rewound-command.ts';
+import { hasVideoTranscript } from './features/video-notes/video-request.ts';
+import { createAgentTaskRestart, agentRestartControl } from './features/agent/agent-task-restart.ts';
+import { modelSelectionFor, resolveConversationModel } from './features/models/conversation-model.ts';
 import {
   activeModel,
   renderModelSwitcher as renderModelSwitcherView,
   toggleModelDropdown,
   selectModelOption,
-} from './features/models/model-switcher.js';
+} from './features/models/model-switcher.ts';
 import {
   ATTACHMENT_LIMIT,
   mergeAttachments,
   renderAttachmentList,
-} from './features/attachments/attachments-slot.js';
+} from './features/attachments/attachments-slot.ts';
 import {
   notifyPageReadFailure,
   showPageReadFailure,
   showPageReading,
   showPdfReading,
-} from './features/page-reading/page-reader-slot.js';
-import { createSidepanelComposition } from './composition/composition-root.js';
-import { createSidepanelApplication } from './composition/application-root.js';
-import { createBackgroundReplyClient } from './features/background-reply/background-reply-client.js';
-import { createSkillLibrary } from './features/skills/skill-library.js';
-import { BUILTIN_SKILLS, isBuiltinSkillId } from './features/skills/builtin-skills.js';
-import { createSkillLibraryView } from './features/skills/skill-library-view.js';
-import { createSkillAttachment } from './features/skills/skill-context.js';
-import { parseSkillMarkdown } from './features/skills/skill-format.js';
+} from './features/page-reading/page-reader-slot.ts';
+import { createSidepanelComposition } from './composition/composition-root.ts';
+import { createSidepanelApplication } from './composition/application-root.ts';
+import { createBackgroundReplyClient } from './features/background-reply/background-reply-client.ts';
+import { createSkillLibrary } from './features/skills/skill-library.ts';
+import { BUILTIN_SKILLS, isBuiltinSkillId } from './features/skills/builtin-skills.ts';
+import { createSkillLibraryView } from './features/skills/skill-library-view.ts';
+import { createSkillAttachment } from './features/skills/skill-context.ts';
+import { parseSkillMarkdown } from './features/skills/skill-format.ts';
 import {
   createConversationSkillSnapshot,
   effectiveTurnAttachments,
   normalizeConversationSkill,
   renderComposerSkillBar,
-} from './features/skills/conversation-skill.js';
-import { modeConflictReason } from './features/composer/mode-exclusivity.js';
-import { recallQueuedDraft } from './features/composer/queue-recall.js';
-import { createPageSummaryCommand } from './features/page-reading/page-summary-command.js';
-import { saveConversationManually } from './features/storage/manual-conversation-save.js';
+} from './features/skills/conversation-skill.ts';
+import { modeConflictReason } from './features/composer/mode-exclusivity.ts';
+import { recallQueuedDraft } from './features/composer/queue-recall.ts';
+import { createPageSummaryCommand } from './features/page-reading/page-summary-command.ts';
+import { saveConversationManually } from './features/storage/manual-conversation-save.ts';
 import './features/skills/skills.css';
 import './features/skills/conversation-skill.css';
-import { createModelGateway } from '../app/model-gateway.js';
-import { capturePageTarget } from './features/page-reading/page-target-capture.js';
-import { createPageReadState } from './features/page-reading/page-read-state.js';
-import { createSelectionExplainAction } from './features/page-reading/selection-explain-action.js';
-import { createPageQuestionChoice, needsPageQuestionChoice } from './features/page-reading/page-question-choice.js';
-import { attachmentInputError, createVisualPreparation } from './features/visual-context/manual-visual-capture.js';
+import { createModelGateway } from '../app/model-gateway.ts';
+import { capturePageTarget } from './features/page-reading/page-target-capture.ts';
+import { createPageReadState } from './features/page-reading/page-read-state.ts';
+import { createSelectionExplainAction } from './features/page-reading/selection-explain-action.ts';
+import { createPageQuestionChoice, needsPageQuestionChoice } from './features/page-reading/page-question-choice.ts';
+import { attachmentInputError, createVisualPreparation } from './features/visual-context/manual-visual-capture.ts';
 
 type Timer = ReturnType<typeof setTimeout>;
 type SidepanelTab = NonNullable<ConversationState['activePageSignal']> & Pick<Partial<chrome.tabs.Tab>, 'status' | 'pendingUrl'>;
@@ -944,13 +944,13 @@ async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | u
         if (!added) readingCompanion.receive(conversationId);
         added += 1;
       } catch (error) {
-        if (error.name === 'AbortError') throw error;
-        toast(error.message || `无法读取 ${file.name}。`, 'error');
+        if ((error as Error).name === 'AbortError') throw error;
+        toast((error as Error).message || `无法读取 ${file.name}。`, 'error');
       }
     }
     if (added) input.focus();
     return added;
-  } catch (error) { if (error.name !== 'AbortError') toast(error.message, 'error'); }
+  } catch (error) { if ((error as Error).name !== 'AbortError') toast((error as Error).message, 'error'); }
   finally { operation.finish(); void processQueue(); }
   return 0;
 }
@@ -1035,7 +1035,7 @@ async function captureVisualContext({
         });
       }
     } catch (error) {
-      fallbackReason = error?.message || '视觉截图接口失败';
+      fallbackReason = (error as Error | null | undefined)?.message || '视觉截图接口失败';
     }
     if (!captures.length && scope === 'page') {
       try {
@@ -1066,7 +1066,7 @@ async function captureVisualContext({
           });
         }
       } catch (error) {
-        fallbackReason = error.message || '全页截图失败';
+        fallbackReason = (error as Error).message || '全页截图失败';
       }
     }
     if (!captures.length) {
@@ -1119,7 +1119,7 @@ async function captureVisualContext({
     }
     return returnCaptures ? preparedCaptures : undefined;
   } catch (error) {
-    if (!silent) toast(error.message || '页面视觉读取失败，文字阅读不受影响。', 'error');
+    if (!silent) toast((error as Error).message || '页面视觉读取失败，文字阅读不受影响。', 'error');
     return returnCaptures ? [] : undefined;
   } finally {
     state.preparingAttachments = false;
@@ -2315,7 +2315,7 @@ $('#composer-skill-bar')?.addEventListener('click', (event) => {
         state.attachments = state.attachments.filter(item => item.type !== 'skill');
         rememberConversationSkill(snapshot);
       } catch (error) {
-        toast(error.message || '无法设为本对话常驻技能。', 'error');
+        toast((error as Error).message || '无法设为本对话常驻技能。', 'error');
         return;
       }
     } else if (state.conversationSkill) {
@@ -2324,7 +2324,7 @@ $('#composer-skill-bar')?.addEventListener('click', (event) => {
         state.attachments = [...state.attachments.filter(item => item.type !== 'skill'), turnAttachment];
         rememberConversationSkill(null);
       } catch (error) {
-        toast(error.message || '无法切换为仅本轮技能。', 'error');
+        toast((error as Error).message || '无法切换为仅本轮技能。', 'error');
         return;
       }
     }

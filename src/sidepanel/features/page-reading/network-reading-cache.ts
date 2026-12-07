@@ -7,9 +7,9 @@ type CacheContext = { conversationId: string; target: PageTarget; origin: string
 type CacheEntry = CacheContext & { id: number; question: string; topics: string[]; network: NetworkReading; createdAt: number; expiresAt: number; capturedAt: string };
 type CacheCriteria = { origin?: string; conversationId?: string };
 
-import { pageTargetFields } from '../../../utils/page-target.js';
-import { networkReadingOrigin } from '../../../utils/network-reading.js';
-import { normalizeNetworkReading } from '../../../utils/network-reading-context.js';
+import { pageTargetFields } from '../../../utils/page-target.ts';
+import { networkReadingOrigin } from '../../../utils/network-reading.ts';
+import { normalizeNetworkReading } from '../../../utils/network-reading-context.ts';
 
 export const NETWORK_CACHE_TTL_MS = 5 * 60 * 1000;
 export const NETWORK_CACHE_MAX_ENTRIES = 4;

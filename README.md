@@ -101,12 +101,20 @@ npm run build
 
 ## 开发与操作文档
 
+项目使用 Chrome Manifest V3、TypeScript、原生 DOM、HTML/CSS 和 Vite。浏览器加载 `dist/` 中的 JavaScript。侧栏和设置页的 HTML 入口继续沿用原路径。
+
+建议使用 Node.js 26 运行本地完整检查。项目测试以 Node 原生类型擦除直接加载 TypeScript 源码，内部导入明确写出 `.ts` 后缀。类型检查由 `tsc --noEmit` 执行，Vite 负责构建扩展。
+
 | 命令 | 说明 |
 | --- | --- |
 | `npm run dev` | 监听源码并持续构建扩展 |
-| `npm run check` | 运行全部项目测试与生产构建 |
+| `npm run typecheck` | 检查侧栏及设置页、后台 Worker、内容脚本和测试类型配置 |
+| `npm test` | 运行本地 `tests/*.test.js` |
+| `npm run check` | 依次运行类型检查、项目测试和生产构建 |
 | `npm run docs:build` | 根据操作手册生成带内嵌配图的离线 HTML |
 | `npm run release` | 提交版本代码后，自动运行 `npm run check`、打包、创建 tag 并推送 GitHub Release |
+
+本地测试目录和内部开发文档按仓库忽略规则保留在工作区。公开仓库可以按上面的构建步骤生成 `dist/`。持有本地测试目录时可运行完整检查。浏览器交互在 Chrome 加载 `dist/` 后验证。
 
 每个版本都会递增版本号，更新 [更新记录](CHANGELOG.md)，并发布对应的 `vX.Y.Z` tag、更新说明和版本包（发布命令需要 Node.js、PowerShell 7 与有推送权限的 GitHub Git 登录）。
 

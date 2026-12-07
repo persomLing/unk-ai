@@ -17,7 +17,7 @@ interface OrganizationOptions {
   timeoutMs?: number;
 }
 
-import { awaitWithAbort } from './abortable.js';
+import { awaitWithAbort } from './abortable.ts';
 
 export const CONVERSATION_ORGANIZATION_KEY = 'conversationOrganization';
 export const CONVERSATION_ORGANIZATION_VERSION = 1;

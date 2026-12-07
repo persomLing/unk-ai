@@ -4,14 +4,14 @@ import type { VideoIllustrationMode, VideoRequest } from '../video-notes/video-r
 import type { ReadableTab } from '../page-reading/page-control-state.ts';
 import type { createPageQuestionChoice } from '../page-reading/page-question-choice.ts';
 
-import { directImageForMessage } from '../../../utils/image-generation-command.js';
-import { createRegenerateAction } from '../history/history-message-actions.js';
-import { rewoundCommandForDraft } from '../messages/rewound-command.js';
-import { isReadablePageUrl } from '../page-reading/page-control-state.js';
-import { needsPageQuestionChoice } from '../page-reading/page-question-choice.js';
-import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.js';
-import { VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.js';
-import { normalizeDraftSource } from '../welcome/draft-source.js';
+import { directImageForMessage } from '../../../utils/image-generation-command.ts';
+import { createRegenerateAction } from '../history/history-message-actions.ts';
+import { rewoundCommandForDraft } from '../messages/rewound-command.ts';
+import { isReadablePageUrl } from '../page-reading/page-control-state.ts';
+import { needsPageQuestionChoice } from '../page-reading/page-question-choice.ts';
+import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.ts';
+import { VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
 export type VideoDraft = { target: ReadableTab | null; illustration: VideoIllustrationMode };
 type RejectedVideoDraft = Extract<ReturnType<typeof parseVideoDraftIntent>, { ok: false }>;

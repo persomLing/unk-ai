@@ -1,8 +1,8 @@
 import type { Conversation, PageContext } from '../../../types/domain.ts';
 
-import { normalizePageContext, pageContextStats } from '../../../utils/reading-context.js';
-import { formatTokenCount } from '../../../utils/context.js';
-import { renderContextUsageView } from './context-usage-view.js';
+import { normalizePageContext, pageContextStats } from '../../../utils/reading-context.ts';
+import { formatTokenCount } from '../../../utils/context.ts';
+import { renderContextUsageView } from './context-usage-view.ts';
 
 type MeterUsage = Parameters<typeof renderContextUsageView>[0]['usage'];
 type ExtendedPageStats = { pdfPages?: number; pdfPagesRead?: number; deepReading?: boolean; axNodes?: number; domNodes?: number };

@@ -1,7 +1,7 @@
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { prepareImageDataUrl } from '../../../utils/attachments.js';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
-import { normalizePageSelection, pageSelectionMatches } from '../../../utils/selection.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { prepareImageDataUrl } from '../../../utils/attachments.ts';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
+import { normalizePageSelection, pageSelectionMatches } from '../../../utils/selection.ts';
 
 import type { Attachment, ImageAttachment, PageTarget, SelectionSource } from '../../../types/domain.ts';
 

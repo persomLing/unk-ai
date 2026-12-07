@@ -1,7 +1,7 @@
 import type { ModelProfile, ProviderConfig } from '../types/domain.ts';
-import type { AccountSession } from '../utils/account-auth.js';
-import type { Appearance } from '../ui/appearance-control.js';
-import type { ModelGenerationSettings } from './model-selection.js';
+import type { AccountSession } from '../utils/account-auth.ts';
+import type { Appearance } from '../ui/appearance-control.ts';
+import type { ModelGenerationSettings } from './model-selection.ts';
 
 type DiscoveredModel = Awaited<ReturnType<typeof fetchModels>>[number] & { maxTokens?: number | null };
 type NumericField = 'temperature' | 'contextLength' | 'maxTokens';
@@ -41,40 +41,40 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-import { getProviderConfig, saveProviderConfig } from '../utils/storage.js';
-import { fetchModels, probeResearchCapabilities, resolveApiUrl } from '../utils/llm-client.js';
-import { credentialForModel, normalizeProfile } from '../utils/profiles.js';
+import { getProviderConfig, saveProviderConfig } from '../utils/storage.ts';
+import { fetchModels, probeResearchCapabilities, resolveApiUrl } from '../utils/llm-client.ts';
+import { credentialForModel, normalizeProfile } from '../utils/profiles.ts';
 import {
   chooseConversationDirectory,
   getDirectoryInfo,
   refreshDirectoryMeta,
-} from '../utils/local-directory.js';
+} from '../utils/local-directory.ts';
 import {
   getAgentSettings,
   listOriginGrants,
   revokeOrigin,
   saveAgentSettings,
-} from '../utils/agent-permissions.js';
-import { icon, hydrateIcons } from '../sidepanel/icons.js';
-import { paintTheme } from '../ui/theme-control.js';
-import { applyAppearance, DEFAULT_APPEARANCE, normalizeAppearance } from '../ui/appearance-control.js';
-import { emptyState } from '../ui/empty-state.js';
-import { createModelSelection, updateModelDraft } from './model-selection.js';
-import { createModelCatalog } from './model-catalog.js';
-import { installSettingsNavigation } from './settings-navigation.js';
-import { validateModelGeneration } from './model-validation.js';
-import { installAgentSettings } from './agent-settings.js';
-import { installTopicSettings } from './topic-settings.js';
-import { installSuggestionSettings } from './suggestion-settings.js';
-import { installUpdateSettings } from './update-settings.js';
-import { installFundSettings } from './fund-settings.js';
-import { installAccountSettings } from './account-settings.js';
-import { getAccountSession } from '../utils/account-auth.js';
-import { awaitWithTimeout } from '../utils/abortable.js';
-import { recordDiagnostic, getDiagnosticStatus, collectDiagnosticLogs, flushDiagnostics } from '../utils/diagnostic-log.js';
-import { installRuntimeDiagnostics } from '../utils/diagnostic-observer.js';
-import { createDiagnosticExporter, diagnosticStatusText } from '../sidepanel/features/diagnostics/diagnostic-export.js';
-import { createExportDownloader } from '../sidepanel/features/export/download-export.js';
+} from '../utils/agent-permissions.ts';
+import { icon, hydrateIcons } from '../sidepanel/icons.ts';
+import { paintTheme } from '../ui/theme-control.ts';
+import { applyAppearance, DEFAULT_APPEARANCE, normalizeAppearance } from '../ui/appearance-control.ts';
+import { emptyState } from '../ui/empty-state.ts';
+import { createModelSelection, updateModelDraft } from './model-selection.ts';
+import { createModelCatalog } from './model-catalog.ts';
+import { installSettingsNavigation } from './settings-navigation.ts';
+import { validateModelGeneration } from './model-validation.ts';
+import { installAgentSettings } from './agent-settings.ts';
+import { installTopicSettings } from './topic-settings.ts';
+import { installSuggestionSettings } from './suggestion-settings.ts';
+import { installUpdateSettings } from './update-settings.ts';
+import { installFundSettings } from './fund-settings.ts';
+import { installAccountSettings } from './account-settings.ts';
+import { getAccountSession } from '../utils/account-auth.ts';
+import { awaitWithTimeout } from '../utils/abortable.ts';
+import { recordDiagnostic, getDiagnosticStatus, collectDiagnosticLogs, flushDiagnostics } from '../utils/diagnostic-log.ts';
+import { installRuntimeDiagnostics } from '../utils/diagnostic-observer.ts';
+import { createDiagnosticExporter, diagnosticStatusText } from '../sidepanel/features/diagnostics/diagnostic-export.ts';
+import { createExportDownloader } from '../sidepanel/features/export/download-export.ts';
 
 const form = document.querySelector<SettingsForm>('#settings-form')!;
 const statusElement = document.querySelector<HTMLElement>('#settings-status')!;
@@ -595,7 +595,7 @@ async function loadModels({ quiet = false } = {}) {
       controller.signal.throwIfAborted();
       // Some OpenAI-compatible servers expose /models at the origin instead of
       // under /v1. Retry that common shape once, without hiding other errors.
-      if (!/\b404\b|not found/i.test(error.message || '')) throw error;
+      if (!/\b404\b|not found/i.test((error as Error).message || '')) throw error;
       const origin = endpointUrl.replace(/\/+$/, '').replace(/\/v1(?:\/(?:chat\/completions|models))?$/i, '');
       allModels = await fetchModels({ ...options, endpointUrl: origin });
     }
@@ -654,11 +654,11 @@ function validate(config: TestConfig): void {
   }
   try { validateModelGeneration(config); }
   catch (error) {
-    if (error.modelId && error.modelId !== activeProfile()?.id) {
-      const profile = modelSelection.select(error.modelId);
+    if ((error as { modelId: string }).modelId && (error as { modelId: string }).modelId !== activeProfile()?.id) {
+      const profile = modelSelection.select((error as { modelId: string }).modelId);
       if (profile) { applyProfileSettings(profile); renderLibrary(); }
     }
-    const field = form.elements[error.field as NumericField];
+    const field = form.elements[(error as { field: NumericField }).field as NumericField];
     field?.setAttribute('aria-invalid', 'true');
     field?.focus();
     throw error;
@@ -694,7 +694,7 @@ form.addEventListener('submit', async (event) => {
     }
     await persist();
   } catch (error) {
-    setStatus(error.message || '设置保存失败，请重试。', 'error');
+    setStatus((error as Error).message || '设置保存失败，请重试。', 'error');
   } finally {
     configBusy = false;
     testButton.disabled = false;
@@ -706,7 +706,7 @@ loadModelsButton.addEventListener('click', async () => {
   try {
     await loadModels();
   } catch (error) {
-    const message = error.name === 'AbortError' ? '获取模型已取消。' : error.message || '获取模型失败。';
+    const message = (error as Error).name === 'AbortError' ? '获取模型已取消。' : (error as Error).message || '获取模型失败。';
     setStatus(message, 'error');
     setLoadModelsFeedback(message, 'error');
   }
@@ -761,7 +761,7 @@ detectResearchButton.addEventListener('click', async () => {
     setResearchFeedback(lines.join('\n'), either ? 'success' : 'error');
     setStatus(either ? '联网能力检测完成。可保存设置，也可手动填写中转站接口名。' : '没有检测到联网接口；可手动填写接口名后再检测。', either ? 'success' : 'error');
   } catch (error) {
-    if (!disposed) setResearchFeedback(error.name === 'AbortError' ? '配置已变化或检测已取消，请重新检测。' : error.message || '联网能力检测失败。', 'error');
+    if (!disposed) setResearchFeedback((error as Error).name === 'AbortError' ? '配置已变化或检测已取消，请重新检测。' : (error as Error).message || '联网能力检测失败。', 'error');
   } finally {
     if (researchController === controller) { researchController = null; if (!disposed) setResearchLoading(false); }
   }
@@ -795,7 +795,7 @@ chooseDirectoryButton.addEventListener('click', async () => {
     setStorageFeedback(`已选择“${info.name}”，正式对话会保存到 conversations/。`, 'success');
     await renderStorage();
   } catch (error) {
-    if (error.name !== 'AbortError') setStorageFeedback(error.message || '文件夹选择或授权失败。', 'error');
+    if ((error as Error).name !== 'AbortError') setStorageFeedback((error as Error).message || '文件夹选择或授权失败。', 'error');
     else setStorageFeedback('');
   } finally {
     chooseDirectoryButton.disabled = false;
@@ -966,7 +966,7 @@ testButton.addEventListener('click', async () => {
     if (payload.error) throw new Error(payload.error.message || '服务返回了错误。');
     if (!disposed) setStatus(settingsRevision === revision ? '连接成功，模型服务已响应。测试不会保存修改。' : '刚才提交的配置连接成功；当前的新修改尚未测试。', 'success');
   } catch (error) {
-    setStatus(error.name === 'AbortError' ? '连接测试超时，请检查网络与服务地址后重试。' : error.message || '连接测试失败，请检查配置。', 'error');
+    setStatus((error as Error).name === 'AbortError' ? '连接测试超时，请检查网络与服务地址后重试。' : (error as Error).message || '连接测试失败，请检查配置。', 'error');
   } finally {
     configBusy = false;
     clearTimeout(timeout);
@@ -1218,7 +1218,7 @@ try {
     }
   } catch {}
 } catch (error) {
-  setStatus(`无法读取已有设置：${error.message}`, 'error');
+  setStatus(`无法读取已有设置：${(error as Error).message}`, 'error');
 } finally {
   settingsReady = true;
   renderSaveState();

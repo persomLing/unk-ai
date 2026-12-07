@@ -1,6 +1,6 @@
-import type { StoredDiagnostic } from './diagnostic-schema.js';
-import type { DiagnosticBatch } from './diagnostic-store.js';
-import type { ConversationDirectoryHandle, IterableDirectoryHandle } from './local-directory.js';
+import type { StoredDiagnostic } from './diagnostic-schema.ts';
+import type { DiagnosticBatch } from './diagnostic-store.ts';
+import type { ConversationDirectoryHandle, IterableDirectoryHandle } from './local-directory.ts';
 
 type Checkpoint = () => void;
 type Wait = <T>(pending: Promise<T>) => Promise<T>;
@@ -8,7 +8,7 @@ interface CleanupOptions { ownerId?: string; oldestDate?: string; checkpoint?: C
 interface ReadOptions { ownerId?: string; date?: string; wait?: Wait; maxFiles?: number; maxBytes?: number; maxEvents?: number }
 interface DiagnosticDirectoryResult { events: StoredDiagnostic[]; filesRead: number; bytesRead: number; partial: boolean; reasons: string[] }
 
-import { DIAGNOSTIC_FORMAT, DIAGNOSTIC_VERSION, UUID, beijingDate, diagnosticError, sanitizeDiagnosticError, validateStoredDiagnostic } from './diagnostic-schema.js';
+import { DIAGNOSTIC_FORMAT, DIAGNOSTIC_VERSION, UUID, beijingDate, diagnosticError, sanitizeDiagnosticError, validateStoredDiagnostic } from './diagnostic-schema.ts';
 
 const NAME = /^unk-ai-diagnostic-v1-(\d{4}-\d{2}-\d{2})-([a-f0-9-]{36})\.json$/;
 export const MAX_SHARD_BYTES = 256 * 1024;
@@ -61,7 +61,7 @@ export async function writeDiagnosticBatch(batch: DiagnosticBatch, checkpoint: C
     // An empty file can be left by this batch before createWritable/close.
     if (content !== '') throw diagnosticError('ERR_DIAGNOSTIC_FILE_CONFLICT', 'file-conflict');
   } catch (error) {
-    if (error?.name !== 'NotFoundError') throw error;
+    if ((error as Error)?.name !== 'NotFoundError') throw error;
     checkpoint();
     file = await directory.getFileHandle(filename, { create: true });
   }
@@ -83,7 +83,7 @@ export async function writeDiagnosticBatch(batch: DiagnosticBatch, checkpoint: C
 export async function cleanDiagnosticDirectory(root: ConversationDirectoryHandle, { ownerId, oldestDate, checkpoint, maxFiles = 600 }: CleanupOptions = {}): Promise<{ removed: number; limited?: boolean }> {
   let directory;
   try { checkpoint!(); directory = await diagnosticDirectory(root, false, checkpoint); }
-  catch (error) { if (error?.name === 'NotFoundError') return { removed: 0 }; throw error; }
+  catch (error) { if ((error as Error)?.name === 'NotFoundError') return { removed: 0 }; throw error; }
   let scanned = 0;
   let removed = 0;
   let limited = false;
@@ -110,7 +110,7 @@ export async function readDiagnosticDirectory(root: ConversationDirectoryHandle,
   try {
     let directory;
     try { directory = await wait!(diagnosticDirectory(root)); }
-    catch (error) { if (error?.name === 'NotFoundError') return result; throw error; }
+    catch (error) { if ((error as Error)?.name === 'NotFoundError') return result; throw error; }
     const iterator = directory.entries()[Symbol.asyncIterator]();
     let scanned = 0;
     while (true) {
@@ -133,7 +133,7 @@ export async function readDiagnosticDirectory(root: ConversationDirectoryHandle,
     }
   } catch (error) {
     result.partial = true;
-    result.reasons.push(sanitizeDiagnosticError(error)?.reason || 'directory-unavailable');
+    result.reasons.push(sanitizeDiagnosticError(error as Parameters<typeof sanitizeDiagnosticError>[0])?.reason || 'directory-unavailable');
   }
   result.reasons = [...new Set(result.reasons)];
   return result;

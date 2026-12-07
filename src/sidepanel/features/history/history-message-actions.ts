@@ -44,7 +44,7 @@ export function createHistoryMessageActions({
       if (!result.ok) { if (result.message) toast(result.message); return; }
       if (result.current) toast('已回退到该提问，附件已恢复，可重新编辑');
     } catch (error) {
-      if (getConversation() === conversation) toast(error.message || '草稿已恢复，但回退保存失败，请保留当前侧栏并重试保存。', 'error');
+      if (getConversation() === conversation) toast((error as Error).message || '草稿已恢复，但回退保存失败，请保留当前侧栏并重试保存。', 'error');
     }
   }
 

@@ -21,8 +21,8 @@ type ChapterEvidence = { facts: VideoFact[]; cues: { cueId: string; segmentId: s
 export type VideoOutline = { outline: { topic: string; types: TopicType[]; importance: Importance; from: string; to: string }[];
   chapterEvidence: ChapterEvidence[]; evidenceLimited: boolean; includeFullCues?: boolean };
 
-import { estimateMessagesTokens, estimateTextTokens } from '../../../utils/token-usage.js';
-import { VIDEO_CONTEXT_MAX_CHARS, videoError, videoTimestamp } from './video-request.js';
+import { estimateMessagesTokens, estimateTextTokens } from '../../../utils/token-usage.ts';
+import { VIDEO_CONTEXT_MAX_CHARS, videoError, videoTimestamp } from './video-request.ts';
 
 const TYPES = ['concept', 'demonstration', 'example', 'chit-chat'];
 const IMPORTANCE = ['core', 'supporting', 'noise'];

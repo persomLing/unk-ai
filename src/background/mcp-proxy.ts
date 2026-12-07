@@ -39,8 +39,8 @@ interface ActiveRequest {
   timedOut: boolean;
 }
 
-import { getAccountSession, isBuiltInAccountMcpProxyUrl } from '../utils/account-auth.js';
-import { awaitWithAbort } from '../utils/abortable.js';
+import { getAccountSession, isBuiltInAccountMcpProxyUrl } from '../utils/account-auth.ts';
+import { awaitWithAbort } from '../utils/abortable.ts';
 
 const MAX_PROXY_TIMEOUT_MS = 90000;
 const DEFAULT_PROXY_TIMEOUT_MS = 20000;
@@ -202,10 +202,10 @@ export async function executeMcpProxyRequest(message: McpProxyRequest | null | u
       body: text,
     };
   } catch (error) {
-    if (entry.timedOut || error?.name === 'TimeoutError') {
+    if (entry.timedOut || (error as Error)?.name === 'TimeoutError') {
       return { ok: false, code: 'MCP_TIMEOUT', error: 'MCP 服务请求超时，请稍后重试。' };
     }
-    if (entry.abortedByCaller || error?.name === 'AbortError') {
+    if (entry.abortedByCaller || (error as Error)?.name === 'AbortError') {
       return { ok: false, code: 'MCP_ABORTED', error: '已取消 MCP 请求。' };
     }
     if (!url) throw error;

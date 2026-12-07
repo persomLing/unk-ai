@@ -14,7 +14,7 @@ type VideoCitation = { cue: VideoCue; description: string };
 type EpisodeCitation = VideoCitation & { episode: ReadyVideo; cueId: string };
 
 import MarkdownIt from 'markdown-it';
-import { isMultiVideoTranscript, videoTimestamp, videoTimestampUrl } from './video-request.js';
+import { isMultiVideoTranscript, videoTimestamp, videoTimestampUrl } from './video-request.ts';
 
 export function videoCueTimes(transcript: Pick<ReadyVideo, 'cues' | 'video'>): Map<string, number> {
   const times = new Map<string, number>();

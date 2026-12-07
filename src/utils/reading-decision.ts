@@ -4,7 +4,7 @@ type DecisionInput = Partial<Record<'kind' | 'content' | 'action' | 'name' | 'ar
 type ReadingPromptOptions = Partial<Record<'question' | 'pageUrl' | 'pageTitle' | 'hasExistingPage' | 'existingPageUrl' | 'existingPageTitle' | 'recent', unknown>>;
 type RequestMessage = { role: 'system' | 'user'; content: string };
 
-import { parseGithubRepoUrl } from './github-repo.js';
+import { parseGithubRepoUrl } from './github-repo.ts';
 
 const MAX_QUESTION_LENGTH = 8_000;
 const MAX_TITLE_LENGTH = 500;

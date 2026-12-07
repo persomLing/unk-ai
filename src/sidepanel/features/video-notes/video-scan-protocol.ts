@@ -18,8 +18,8 @@ type DashTrack = { codecs?: string; drm_tech_type?: number; encryption?: unknown
 type DashResponse = { code: number; data?: { is_preview?: boolean; drm_tech_type?: number; v_voucher?: unknown;
   dash?: { drm_tech_type?: number; duration: number; video: DashTrack[] } } };
 
-import { videoError } from './video-request.js';
-import { captureVideoNavigation } from './video-navigation-request.js';
+import { videoError } from './video-request.ts';
+import { captureVideoNavigation } from './video-navigation-request.ts';
 
 export const VIDEO_SCAN_PORT = 'unk-ai-video-scan';
 export const VIDEO_DECODER_PORT = 'unk-ai-video-decoder';

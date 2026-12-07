@@ -1,9 +1,9 @@
 import type { Conversation, Message, PageContext } from '../../../types/domain.ts';
 
-import { readingPolicyForRetry } from '../../../utils/reading-plan.js';
-import { assertPageTarget } from '../../../utils/page-target.js';
-import { safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { retainedSelectionVisuals } from '../visual-context/selection-visual-context.js';
+import { readingPolicyForRetry } from '../../../utils/reading-plan.ts';
+import { assertPageTarget } from '../../../utils/page-target.ts';
+import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { retainedSelectionVisuals } from '../visual-context/selection-visual-context.ts';
 
 const hasText = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
 

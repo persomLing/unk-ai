@@ -1,5 +1,5 @@
 import type { Conversation, RequestProfile } from '../types/domain.ts';
-import type { createModelGateway } from './model-gateway.js';
+import type { createModelGateway } from './model-gateway.ts';
 
 type ModelGateway = ReturnType<typeof createModelGateway>;
 type ModelRun = ReturnType<ModelGateway['createRun']>;
@@ -36,11 +36,11 @@ type CompressionDependencies = {
   timeoutMs?: number;
 };
 
-import { contextUsageFor, contextWindowFor, trimTextToTokenBudget } from '../utils/context.js';
-import { applyTokenCalibration, calibrationFromMessage } from '../utils/token-usage.js';
-import { awaitWithAbort } from '../utils/abortable.js';
+import { contextUsageFor, contextWindowFor, trimTextToTokenBudget } from '../utils/context.ts';
+import { applyTokenCalibration, calibrationFromMessage } from '../utils/token-usage.ts';
+import { awaitWithAbort } from '../utils/abortable.ts';
 import { compressionSource, compressionChunks, compressionTranscript, compressionRequestBody,
-  fallbackCompression, mergeContextSummary } from '../sidepanel/features/context/context-slot.js';
+  fallbackCompression, mergeContextSummary } from '../sidepanel/features/context/context-slot.ts';
 
 /** History compression is an optional model purpose, never a reply writer.
  * A true result means the summary was applied in memory; save is a scheduling
@@ -120,11 +120,11 @@ export function createContextService({ state, modelGateway, profileFor, save,
         Promise.resolve(scheduled).catch(saveFailed);
         emit({ type: 'notice', persistence: 'requested', conversationId: conversation.id,
           message: `${manual ? '会话记录已在本次对话中整理。' : '已整理较早记录，保留本轮页面和问题。'}保存已请求。` });
-      } catch (error) { saveFailed(error); }
+      } catch (error) { saveFailed(error as Parameters<typeof saveFailed>[0]); }
       return true;
     } catch (error) {
       signal?.throwIfAborted();
-      if (error?.name !== 'AbortError') emit({ type: 'notice', kind: 'error', message: `整理失败，将按容量限制保留近期消息：${error?.message || error}` });
+      if ((error as Error | null | undefined)?.name !== 'AbortError') emit({ type: 'notice', kind: 'error', message: `整理失败，将按容量限制保留近期消息：${(error as Error | null | undefined)?.message || error}` });
       return false;
     } finally {
       if (timeout !== null) clearTimer(timeout);

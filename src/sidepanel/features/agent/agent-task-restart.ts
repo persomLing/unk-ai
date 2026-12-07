@@ -1,4 +1,4 @@
-import type { Attachment, Conversation, Message, PageTarget } from '../../../types/domain.js';
+import type { Attachment, Conversation, Message, PageTarget } from '../../../types/domain.ts';
 
 type RestartConversation = Pick<Conversation, 'messages'>;
 type Awaitable<T> = T | PromiseLike<T>;
@@ -20,9 +20,9 @@ interface RestartOptions {
 }
 type RestartOperation = { conversation: RestartConversation; assistant: Message; question: Message; controller: AbortController };
 
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
-import { assertPageTarget } from '../../../utils/page-target.js';
-import { assertImageAttachmentsAvailable } from '../../../utils/attachments.js';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
+import { assertPageTarget } from '../../../utils/page-target.ts';
+import { assertImageAttachmentsAvailable } from '../../../utils/attachments.ts';
 
 const fail = (message: string) => new Error(message);
 
@@ -71,7 +71,7 @@ export function createAgentTaskRestart({ getConversation, getBlockReason = () =>
     if (!goal.trim()) { notify('原任务提问为空，请回退编辑后重新发送。', 'error'); return false; }
     const attachments = structuredClone(question.attachments || []);
     try { assertImageAttachmentsAvailable(attachments); }
-    catch (error) { notify(error.message, 'error'); return false; }
+    catch (error) { notify((error as Error).message, 'error'); return false; }
     const operation = { conversation: conversation!, assistant, question, controller: new AbortController() };
     const deadline = Date.now() + timeoutMs;
     active = operation;
@@ -85,7 +85,7 @@ export function createAgentTaskRestart({ getConversation, getBlockReason = () =>
         let original;
         try { original = await wait(getTab(source.tabId!)); }
         catch (error) {
-          if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
+          if ((error as Error).name === 'AbortError' || (error as Error).name === 'TimeoutError') throw error;
           throw fail('原任务标签页已关闭，不能改用另一个标签页。请回退原提问，保留图片后在目标页面重新发送。');
         }
         assertCurrent(operation);
@@ -116,7 +116,7 @@ export function createAgentTaskRestart({ getConversation, getBlockReason = () =>
         agentTask: true, pageContextEnabled: false, pageTargetPromise: Promise.resolve(target!) }), operation.controller.signal);
       return current(operation);
     } catch (error) {
-      if (error.name !== 'AbortError') notifyCurrent(operation, error.message || '重新开始失败，原提问和图片已保留。');
+      if ((error as Error).name !== 'AbortError') notifyCurrent(operation, (error as Error).message || '重新开始失败，原提问和图片已保留。');
       return false;
     } finally {
       operation.controller.abort();

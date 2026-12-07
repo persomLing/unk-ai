@@ -4,7 +4,7 @@ import type { ContextBlock } from '../../../types/slots.ts';
 type SkillAttachment = Extract<Attachment, { type: 'skill' }>;
 export type SkillAttachmentInput = { id?: string; raw?: string; sourceFileName?: string; importedAt?: string; builtin?: boolean };
 
-import { parseSkillMarkdown, assertSkillUsable } from './skill-format.js';
+import { parseSkillMarkdown, assertSkillUsable } from './skill-format.ts';
 
 export const SKILL_PROVIDER_ID = 'skills';
 const failure = (message: string) => Object.assign(new Error(message), { code: 'ERR_SKILL_SNAPSHOT' });

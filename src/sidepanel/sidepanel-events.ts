@@ -1,4 +1,4 @@
-import type { Conversation } from '../types/domain.js';
+import type { Conversation } from '../types/domain.ts';
 
 type ReplyPaintEvent = { type?: string; conversationId?: unknown; assistantId?: unknown; runId?: unknown };
 type ReplyPaintState = { conversation: Pick<Conversation, 'id' | 'messages'> | null; followToPage: boolean };

@@ -2,8 +2,8 @@ import type { ConversationState } from '../../../app/conversation-service.ts';
 import type { SelectionSource } from '../../../types/domain.ts';
 import type { ReadableTab } from './page-control-state.ts';
 
-import { normalizePageSelection, pageSelectionMatches } from '../../../utils/selection.js';
-import { pageSelectionBelongsToTab } from './page-selection-sync.js';
+import { normalizePageSelection, pageSelectionMatches } from '../../../utils/selection.ts';
+import { pageSelectionBelongsToTab } from './page-selection-sync.ts';
 
 type SelectionInput = Parameters<typeof normalizePageSelection>[0];
 type SelectionReply = { selection?: SelectionSource; error?: string };

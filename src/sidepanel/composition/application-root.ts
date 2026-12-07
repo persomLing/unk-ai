@@ -1,6 +1,6 @@
 import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, ProviderConfig, RequestProfile } from '../../types/domain.ts';
 import type { AgentSlot, ContextProviderDescriptor } from '../../types/slots.ts';
-import type { loadConversation as loadStoredConversation, saveConversationByStorage, updateConversationByStorage } from '../../utils/conversation-store.js';
+import type { loadConversation as loadStoredConversation, saveConversationByStorage, updateConversationByStorage } from '../../utils/conversation-store.ts';
 
 type ServiceDependencies = Parameters<typeof createConversationService>[0];
 type ModelGateway = ReturnType<typeof createModelGateway>;
@@ -94,29 +94,29 @@ export type SidepanelApplicationOptions = Omit<ServiceDependencies, 'state' | 'b
   profileFor: ProfileFor;
 };
 
-import { createTurnRunner } from '../../app/turn-runner.js';
-import { createConversationRepository } from '../../app/conversation-repository.js';
-import { createConversationService } from '../../app/conversation-service.js';
-import { createChatService } from '../../app/chat-service.js';
-import { createContextService } from '../../app/context-service.js';
-import { createContextAssembler } from '../../app/context-assembler.js';
-import { createModelGateway } from '../../app/model-gateway.js';
-import { createApplicationDiagnostics } from '../../utils/diagnostic-observer.js';
-import { readSourcesForPage } from '../../utils/research-context.js';
-import { createResearchToolSession } from '../features/web-research/research-tools.js';
-import { createFundToolSession } from '../features/fund-mode/fund-answer-loop.js';
-import { createPublicResearchTransport } from '../features/web-research/public-research-transport.js';
-import { createSkillContextProvider } from '../features/skills/skill-context.js';
-import { createVideoContextProvider } from '../features/video-notes/transcript-context.js';
-import { createVideoNotesCommand } from '../features/video-notes/video-notes-command.js';
-import { readVideoTranscript as readTranscriptFromPort } from '../features/video-notes/video-reading-client.js';
-import { captureVideoStill, scanVideoPage } from '../features/video-notes/video-scan-client.js';
-import { createVideoIllustration } from '../features/video-notes/video-illustration.js';
-import { settleInterruptedIllustrations } from '../features/illustration/illustration-lifecycle.js';
-import { createImageReply } from '../features/illustration/image-reply.js';
-import { createConversationAutoTitle } from '../features/history/conversation-auto-title.js';
-import { directImageForMessage } from '../../utils/image-generation-command.js';
-import { ASSISTANT_SYNC_FIELDS } from '../../utils/background-reply-protocol.js';
+import { createTurnRunner } from '../../app/turn-runner.ts';
+import { createConversationRepository } from '../../app/conversation-repository.ts';
+import { createConversationService } from '../../app/conversation-service.ts';
+import { createChatService } from '../../app/chat-service.ts';
+import { createContextService } from '../../app/context-service.ts';
+import { createContextAssembler } from '../../app/context-assembler.ts';
+import { createModelGateway } from '../../app/model-gateway.ts';
+import { createApplicationDiagnostics } from '../../utils/diagnostic-observer.ts';
+import { readSourcesForPage } from '../../utils/research-context.ts';
+import { createResearchToolSession } from '../features/web-research/research-tools.ts';
+import { createFundToolSession } from '../features/fund-mode/fund-answer-loop.ts';
+import { createPublicResearchTransport } from '../features/web-research/public-research-transport.ts';
+import { createSkillContextProvider } from '../features/skills/skill-context.ts';
+import { createVideoContextProvider } from '../features/video-notes/transcript-context.ts';
+import { createVideoNotesCommand } from '../features/video-notes/video-notes-command.ts';
+import { readVideoTranscript as readTranscriptFromPort } from '../features/video-notes/video-reading-client.ts';
+import { captureVideoStill, scanVideoPage } from '../features/video-notes/video-scan-client.ts';
+import { createVideoIllustration } from '../features/video-notes/video-illustration.ts';
+import { settleInterruptedIllustrations } from '../features/illustration/illustration-lifecycle.ts';
+import { createImageReply } from '../features/illustration/image-reply.ts';
+import { createConversationAutoTitle } from '../features/history/conversation-auto-title.ts';
+import { directImageForMessage } from '../../utils/image-generation-command.ts';
+import { ASSISTANT_SYNC_FIELDS } from '../../utils/background-reply-protocol.ts';
 
 export function readingDiagnosticEvidence(page: DiagnosticPage | null | undefined) {
   return { hasPageContext: Boolean(page?.text?.trim()), textChars: page?.text?.length || 0,

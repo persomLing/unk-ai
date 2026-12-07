@@ -1,4 +1,4 @@
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 interface DownloadRequest { blob: Blob; filename: string; signal?: AbortSignal }
 interface DownloadOptions<T> {

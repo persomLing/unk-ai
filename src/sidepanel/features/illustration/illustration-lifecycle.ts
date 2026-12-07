@@ -50,7 +50,7 @@ export type IllustrationFailure = {
   version: 1; status: 'unavailable'; reason: string; httpStatus?: number; message?: string;
 };
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
 
 export const illustrationKey = (ref: TurnRef) => JSON.stringify([ref.conversationId, ref.turnId, ref.runId, ref.assistantId, ref.userId]);
 

@@ -1,4 +1,4 @@
-import { selectionToImageRect } from './region-selection.js';
+import { selectionToImageRect } from './region-selection.ts';
 
 type Region = NonNullable<ReturnType<typeof selectionToImageRect>>;
 type Screenshot = { dataUrl: string; capture: { image: { width: number; height: number } } };

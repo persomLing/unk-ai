@@ -2,7 +2,7 @@ type SelectionInput = Parameters<typeof normalizeConversationSelection>[0];
 type Annotation = Extract<NonNullable<ReturnType<typeof normalizeConversationSelection>>, { sourceVersion: 2 }>['annotations'][number];
 type EditOptions = { makeId?: () => string; now?: () => string };
 
-import { CONVERSATION_ANNOTATION_LIMITS, normalizeConversationSelection } from '../../../utils/selection.js';
+import { CONVERSATION_ANNOTATION_LIMITS, normalizeConversationSelection } from '../../../utils/selection.ts';
 
 export const ARTICLE_QUOTE_LIMITS = CONVERSATION_ANNOTATION_LIMITS;
 const text = (value: unknown) => String(value || '').replace(/\r\n?/g, '\n').trim();

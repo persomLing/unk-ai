@@ -306,7 +306,7 @@ async function readRemoteBytes(url: string, signal?: AbortSignal): Promise<Uint8
   try {
     response = await fetch(url, { credentials: 'include', redirect: 'follow', signal });
   } catch (error) {
-    if (error?.name === 'AbortError') throw error;
+    if ((error as Error)?.name === 'AbortError') throw error;
     throw new Error('无法下载这个 PDF，请检查网络或登录状态。');
   }
   if (!response.ok) {
@@ -384,10 +384,10 @@ async function openPdfDocument(bytes: Uint8Array<ArrayBuffer>, { forCanvas = fal
     return await task.promise;
   } catch (error) {
     await Promise.resolve(task!.destroy?.()).catch(() => {});
-    if (error?.name === 'PasswordException' || /password/i.test(error?.message || '')) {
+    if ((error as Error)?.name === 'PasswordException' || /password/i.test((error as Error)?.message || '')) {
       throw new Error('这个 PDF 有密码保护，暂不支持读取。');
     }
-    throw new Error(`PDF 解析失败：${error?.message || '文件可能已损坏。'}`);
+    throw new Error(`PDF 解析失败：${(error as Error)?.message || '文件可能已损坏。'}`);
   }
 }
 

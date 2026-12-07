@@ -17,7 +17,7 @@ type SubtitleResponse = { body?: ({ from?: unknown; to?: unknown; content?: unkn
 type SubtitleResult = { kind: 'ready'; cues: VideoCue[]; reason?: never } | { kind: 'unavailable'; reason: VideoUnavailableReason; cues?: never };
 type PageGlobals = { bvid?: unknown; cid?: unknown; __INITIAL_STATE__?: { videoData?: { bvid?: unknown } } };
 
-import { parseVideoUrl, videoError, normalizeVideoCues } from './video-request.js';
+import { parseVideoUrl, videoError, normalizeVideoCues } from './video-request.ts';
 
 const fail = (message?: string) => videoError('VIDEO_API_INVALID', message || 'B 站没有返回有效的视频字幕资料，请稍后重试。');
 const nonSpeech = /^(?:\s*(?:\[(?:music|instrumental|applause|silence|音乐|纯音乐|掌声|音效)\]|[（(](?:音乐|纯音乐|掌声|音效|music)[）)]|[♪♫♬]+)\s*)+$/i;

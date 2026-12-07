@@ -1,7 +1,7 @@
 import type { QueueItem } from '../../../app/conversation-service.ts';
 import type { ProviderConfig } from '../../../types/domain.ts';
-import { directImageForMessage } from '../../../utils/image-generation-command.js';
-import { normalizeDraftSource } from '../welcome/draft-source.js';
+import { directImageForMessage } from '../../../utils/image-generation-command.ts';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
 interface QueuePreviewOptions {
   state: {

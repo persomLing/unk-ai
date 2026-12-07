@@ -15,7 +15,7 @@ type ResearchInput = {
 };
 type ScopedPage = { url: string; title?: string; text?: string; bodyStatus?: string; structure?: { research?: ResearchInput | null } | null };
 
-import { permitsSiteReading } from './reading-plan.js';
+import { permitsSiteReading } from './reading-plan.ts';
 
 const MAX_RESEARCH_CHARS = 24000;
 

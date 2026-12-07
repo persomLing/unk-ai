@@ -1,25 +1,18 @@
 import { defineConfig } from 'vite';
 import { dirname, resolve } from 'node:path';
-import { copyFileSync, cpSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { build as esbuild } from 'esbuild';
 
 const mermaidRuntimeFile = 'assets/mermaid-runtime.js';
 const mermaidRequire = createRequire(import.meta.resolve('beautiful-mermaid'));
 const chartRuntimeFile = 'assets/echarts-runtime.js';
-const chartRuntimeJs = resolve(import.meta.dirname, 'src/sidepanel/features/charts/echarts-runtime.js');
-const chartRuntimeTs = chartRuntimeJs.replace(/\.js$/, '.ts');
+const chartRuntimeSource = resolve(import.meta.dirname, 'src/sidepanel/features/charts/echarts-runtime.ts');
 // Keep the classic IIFEs' existing runtime strictness while tsc checks with alwaysStrict.
 const classicScriptTsconfig = {
   extends: resolve(import.meta.dirname, 'tsconfig.json'),
   compilerOptions: { alwaysStrict: false },
 };
-
-function resolveScript(source) {
-  const js = resolve(import.meta.dirname, source);
-  const ts = js.replace(/\.js$/, '.ts');
-  return !existsSync(js) && existsSync(ts) ? ts : js;
-}
 
 function bundleChartRuntime() {
   return {
@@ -29,14 +22,14 @@ function bundleChartRuntime() {
     resolveId(source, importer) {
       if (!importer || !source.startsWith('.')) return null;
       const path = resolve(dirname(importer), source);
-      if (path !== chartRuntimeJs && path !== chartRuntimeTs) return null;
+      if (path !== chartRuntimeSource) return null;
       return { id: `/${chartRuntimeFile}`, external: 'absolute' };
     },
     async buildStart() {
       this.addWatchFile(resolve(import.meta.dirname, 'package-lock.json'));
       // A version-independent URL and self-contained ESM let an open side panel load its first chart after an in-place rebuild.
       const { outputFiles, metafile } = await esbuild({
-        entryPoints: [resolveScript(chartRuntimeJs)],
+        entryPoints: [chartRuntimeSource],
         bundle: true,
         format: 'esm',
         platform: 'browser',
@@ -109,22 +102,18 @@ function copyExtensionAssets() {
         copyFileSync(resolve(import.meta.dirname, source), resolve(outputDir, destination));
       }
       for (const name of ['extractor', 'agent-scanner', 'content', 'page-selection', 'figure-picker']) {
-        const source = resolveScript(`src/content/${name}.js`);
+        const source = resolve(import.meta.dirname, `src/content/${name}.ts`);
         const outfile = resolve(outputDir, `content/${name}.js`);
-        if (source.endsWith('.ts')) {
-          await esbuild({
-            entryPoints: [source],
-            outfile,
-            bundle: true,
-            format: 'iife',
-            platform: 'browser',
-            target: ['chrome120'],
-            sourcemap: false,
-            tsconfigRaw: classicScriptTsconfig,
-          });
-        } else {
-          copyFileSync(source, outfile);
-        }
+        await esbuild({
+          entryPoints: [source],
+          outfile,
+          bundle: true,
+          format: 'iife',
+          platform: 'browser',
+          target: ['chrome120'],
+          sourcemap: false,
+          tsconfigRaw: classicScriptTsconfig,
+        });
       }
       for (const directory of ['cmaps', 'standard_fonts']) {
         cpSync(
@@ -140,7 +129,7 @@ function copyExtensionAssets() {
       );
       mkdirSync(resolve(outputDir, 'assets'), { recursive: true });
       await esbuild({
-        entryPoints: [resolveScript('src/sidepanel/features/export/export-charts-bundle-entry.js')],
+        entryPoints: [resolve(import.meta.dirname, 'src/sidepanel/features/export/export-charts-bundle-entry.ts')],
         outfile: resolve(outputDir, 'assets/export-charts-runtime.js'),
         bundle: true,
         format: 'iife',
@@ -165,9 +154,9 @@ export default defineConfig({
       external: ['beautiful-mermaid'],
       input: {
         sidepanel: resolve(import.meta.dirname, 'src/sidepanel/index.html'),
-        'sidepanel-theme-boot': resolveScript('src/sidepanel/theme-boot.js'),
+        'sidepanel-theme-boot': resolve(import.meta.dirname, 'src/sidepanel/theme-boot.ts'),
         options: resolve(import.meta.dirname, 'src/options/index.html'),
-        'service-worker': resolveScript('src/background/service-worker.js'),
+        'service-worker': resolve(import.meta.dirname, 'src/background/service-worker.ts'),
       },
       output: {
         paths: { 'beautiful-mermaid': '/' + mermaidRuntimeFile },

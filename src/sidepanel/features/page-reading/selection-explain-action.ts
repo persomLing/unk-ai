@@ -13,8 +13,8 @@ type ActionPorts = {
   locks?: LockManager;
 };
 
-import { PAGE_SELECTION_ACTION_KEY, normalizePageSelectionAction } from '../../../utils/selection.js';
-import { assertPageTarget } from '../../../utils/page-target.js';
+import { PAGE_SELECTION_ACTION_KEY, normalizePageSelectionAction } from '../../../utils/selection.ts';
+import { assertPageTarget } from '../../../utils/page-target.ts';
 
 export function createSelectionExplainAction({
   storage,

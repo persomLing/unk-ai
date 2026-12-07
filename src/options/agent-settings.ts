@@ -1,4 +1,4 @@
-import type { AgentSettings, getAgentSettings, listOriginGrants, revokeOrigin, saveAgentSettings } from '../utils/agent-permissions.js';
+import type { AgentSettings, getAgentSettings, listOriginGrants, revokeOrigin, saveAgentSettings } from '../utils/agent-permissions.ts';
 interface AgentSettingsOptions {
   root: Document | HTMLElement;
   getSettings: typeof getAgentSettings;
@@ -9,8 +9,8 @@ interface AgentSettingsOptions {
   timeoutMs?: number;
 }
 
-import { awaitWithTimeout } from '../utils/abortable.js';
-import { emptyState } from '../ui/empty-state.js';
+import { awaitWithTimeout } from '../utils/abortable.ts';
+import { emptyState } from '../ui/empty-state.ts';
 
 const descriptions = {
   standard: '常规浏览操作直接执行；提交、删除、上传等操作会先请你确认。',
@@ -82,10 +82,10 @@ export function installAgentSettings({ root, getSettings, saveSettings, listGran
             if (disposed) return;
             notify('已撤销站点授权。', 'success');
             await render();
-          } catch (error) { if (!disposed) { button.disabled = false; notify(error.message || '撤销授权失败，请重试。', 'error'); } }
+          } catch (error) { if (!disposed) { button.disabled = false; notify((error as Error).message || '撤销授权失败，请重试。', 'error'); } }
         });
       });
-    } catch (error) { if (!disposed && version === renderVersion) notify(error.message || '读取浏览器控制设置失败，请重试。', 'error'); }
+    } catch (error) { if (!disposed && version === renderVersion) notify((error as Error).message || '读取浏览器控制设置失败，请重试。', 'error'); }
   }
 
   async function save(patch: Parameters<typeof saveAgentSettings>[0], successMessage: string): Promise<void> {
@@ -119,7 +119,7 @@ export function installAgentSettings({ root, getSettings, saveSettings, listGran
     } catch (error) {
       if (!disposed && version === saveVersion) {
         if (lastSettings) paint(lastSettings);
-        notify(error.message || '设置保存失败，请重试。', 'error');
+        notify((error as Error).message || '设置保存失败，请重试。', 'error');
       }
     } finally {
       if (!disposed && version === saveVersion) {

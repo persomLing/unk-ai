@@ -3,8 +3,8 @@ import type { ConversationState, SubmissionOptions } from '../../../app/conversa
 type SummaryState = Pick<ConversationState, 'generatingId' | 'isSubmitting' | 'compressing' | 'preparingAttachments' | 'ready' | 'disablePageContext' | 'activePageSignal' | 'draftSource' | 'rewoundCommand' | 'lastSentFingerprint'>;
 type SummaryPorts = { state: SummaryState; getDraft(): string; consumeSlash?(): void; send(prompt: string, options: SubmissionOptions): unknown; notify(text: string, kind?: string): void; modeBlockReason(mode: 'summary'): string | null | undefined; isAgentBusy(): boolean; now?: () => number };
 
-import { normalizeDraftSource } from '../welcome/draft-source.js';
-import { isReadablePageUrl } from './page-control-state.js';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
+import { isReadablePageUrl } from './page-control-state.ts';
 
 const PROMPT = '请总结这个网页的主要内容、核心观点和关键结论。用简洁清晰的 Markdown 组织回答。';
 

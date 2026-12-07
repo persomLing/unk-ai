@@ -3,7 +3,7 @@ import type { VideoOwnerOptions, VideoPort, VideoPortConnector, VideoReadingResu
 type Response = VideoReply<VideoReadingResult> | null | undefined;
 type ReadingOptions = VideoOwnerOptions & { explicit?: boolean; parts?: number[] | null };
 
-import { VIDEO_READING_PORT, VIDEO_LIMITS, videoError, videoTarget } from './video-request.js';
+import { VIDEO_READING_PORT, VIDEO_LIMITS, videoError, videoTarget } from './video-request.ts';
 
 /** The port is the cancellation lease; closing the sidepanel also disconnects it. */
 export function readVideoTranscript(connect: VideoPortConnector<Response> | undefined, target: Parameters<typeof videoTarget>[0], { signal, deadlineAt, runId, conversationId, turnId, explicit = false, parts = null }: ReadingOptions = {}): Promise<VideoReadingResult | undefined> {

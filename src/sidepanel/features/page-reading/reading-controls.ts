@@ -10,8 +10,8 @@ type ControlPorts = {
   onGrantState?: (grant: NetworkGrant) => void; onError?: (error: unknown) => void; timeoutMs?: number;
 };
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { isReadablePageUrl } from './page-control-state.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { isReadablePageUrl } from './page-control-state.ts';
 
 const MODES = new Set<ReadingMode>(['auto', 'basic', 'deep']);
 const MODE_LABELS = Object.freeze({ auto: '自动', basic: '基础', deep: '深入' });

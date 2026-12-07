@@ -1,8 +1,8 @@
-import { assertImageAttachmentsAvailable, safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { presentVideoNotesMessage, videoAttachmentName } from '../video-notes/video-notes-presentation.js';
-import { copyIllustrationPlacement } from '../illustration/illustration-placement.js';
-import { copyIllustrationLayout, illustrationDimensions } from '../illustration/illustration-layout.js';
-import { visibleUserAttachments } from '../messages/message-decorations.js';
+import { assertImageAttachmentsAvailable, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { presentVideoNotesMessage, videoAttachmentName } from '../video-notes/video-notes-presentation.ts';
+import { copyIllustrationPlacement } from '../illustration/illustration-placement.ts';
+import { copyIllustrationLayout, illustrationDimensions } from '../illustration/illustration-layout.ts';
+import { visibleUserAttachments } from '../messages/message-decorations.ts';
 
 
 import type { Attachment, Conversation, IllustrationLayout, IllustrationPlacement, ImageAttachment, Message, MessageStatus } from '../../../types/domain.ts';
@@ -141,7 +141,7 @@ export function exportSelectionIssue(snapshot: ExportSnapshot | null | undefined
       + (turn.assistant?.illustrations || []).reduce((size, file) => size + dataBytes(file), 0), 0);
     if (bytes > MAX_IMAGE_BYTES) return '所选图片超过 8 MB，请分批导出。';
     return '';
-  } catch (error) { return error.message; }
+  } catch (error) { return (error as Error).message; }
 }
 
 export function exportFilename(snapshot: Pick<ExportSnapshot, 'id' | 'title'> | null | undefined, extension: string): string {

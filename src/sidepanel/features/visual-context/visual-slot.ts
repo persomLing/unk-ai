@@ -1,12 +1,12 @@
 import { compact, uniqBy } from 'lodash-es';
-import { prepareImageDataUrl } from '../../../utils/attachments.js';
-import { normalizePageContext, normalizeVisualCapture } from '../../../utils/reading-context.js';
+import { prepareImageDataUrl } from '../../../utils/attachments.ts';
+import { normalizePageContext, normalizeVisualCapture } from '../../../utils/reading-context.ts';
 import {
   buildVisualDecisionPrompt,
   localVisualDecision,
   needsVisualPreflight,
   parseVisualDecision,
-} from '../../../utils/visual-intent.js';
+} from '../../../utils/visual-intent.ts';
 
 import type { ImageAttachment, PageContext } from '../../../types/domain.ts';
 import type { VisualDecision } from '../../../types/slots.ts';

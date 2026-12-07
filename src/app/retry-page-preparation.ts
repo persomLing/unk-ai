@@ -22,17 +22,17 @@ interface RetryPagePreparation {
   needsPagePreparation(question: Message, retainedPage: PageContext | null | undefined): boolean | '' | undefined;
 }
 
-import { awaitWithTimeout } from '../utils/abortable.js';
-import { pageSourceFor } from '../utils/turn-source.js';
-import { parseRepositoryUrl } from '../utils/repository-reader.js';
-import { normalizePageUrl } from '../sidepanel/features/page-reading/page-source.js';
-import { isReadablePageUrl } from '../sidepanel/features/page-reading/page-control-state.js';
-import { preparePageReading } from '../sidepanel/features/page-reading/site-research-slot.js';
-import { capturePageTarget } from '../sidepanel/features/page-reading/page-target-capture.js';
-import { retainedPageForRetry } from '../sidepanel/features/page-reading/retry-page-context.js';
-import { readingPolicyForRetry } from '../utils/reading-plan.js';
-import { assertPageTarget } from '../utils/page-target.js';
-import { normalizeReadingOptions } from '../utils/reading-options.js';
+import { awaitWithTimeout } from '../utils/abortable.ts';
+import { pageSourceFor } from '../utils/turn-source.ts';
+import { parseRepositoryUrl } from '../utils/repository-reader.ts';
+import { normalizePageUrl } from '../sidepanel/features/page-reading/page-source.ts';
+import { isReadablePageUrl } from '../sidepanel/features/page-reading/page-control-state.ts';
+import { preparePageReading } from '../sidepanel/features/page-reading/site-research-slot.ts';
+import { capturePageTarget } from '../sidepanel/features/page-reading/page-target-capture.ts';
+import { retainedPageForRetry } from '../sidepanel/features/page-reading/retry-page-context.ts';
+import { readingPolicyForRetry } from '../utils/reading-plan.ts';
+import { assertPageTarget } from '../utils/page-target.ts';
+import { normalizeReadingOptions } from '../utils/reading-options.ts';
 
 const retryPageError = (message: string, code: string) => Object.assign(new Error(message), { code });
 const pageSwitchOffError = () => retryPageError(
@@ -86,7 +86,7 @@ export function createRetryPagePreparation({
     try {
       assertPageTarget(question.pageSource!, target);
     } catch (error) {
-      if (error.code !== 'PAGE_CHANGED') throw error;
+      if ((error as Error & { code: string }).code !== 'PAGE_CHANGED') throw error;
       throw retryPageError('当前页面与这条提问的来源不同，页面可能已切换或刷新。请回到原页面并开启页面读取后重试，或回退提问重新发送。', 'RETRY_PAGE_TARGET_CHANGED');
     }
     if (state.disablePageContext) throw pageSwitchOffError();
@@ -102,7 +102,7 @@ export function createRetryPagePreparation({
       return { target, page: null };
     } catch (error) {
       signal.throwIfAborted();
-      if (retainedPage && ['RETRY_PAGE_SWITCH_OFF', 'RETRY_PAGE_TARGET_CHANGED'].includes(error.code)) {
+      if (retainedPage && ['RETRY_PAGE_SWITCH_OFF', 'RETRY_PAGE_TARGET_CHANGED'].includes((error as Error & { code: string }).code)) {
         return { target: null, page: retainedPage };
       }
       throw error;

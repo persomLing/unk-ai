@@ -1,4 +1,4 @@
-import type { FundMcpTool } from './fund-mode-config.js';
+import type { FundMcpTool } from './fund-mode-config.ts';
 
 export type FundToolSchema = {
   type: 'function';

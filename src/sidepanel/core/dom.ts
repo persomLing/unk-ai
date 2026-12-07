@@ -1,5 +1,5 @@
 import { escape, isNil, trim } from 'lodash-es';
-import { icon } from '../icons.js';
+import { icon } from '../icons.ts';
 
 export const $ = <ElementType extends Element = HTMLElement>(selector: string): ElementType | null => document.querySelector<ElementType>(selector);
 

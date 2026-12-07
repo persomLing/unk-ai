@@ -1,6 +1,6 @@
 import type { Conversation } from '../../../types/domain.ts';
-import { escapeHtml } from '../../core/dom.js';
-import { normalizeConversationSkill } from '../skills/conversation-skill.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { normalizeConversationSkill } from '../skills/conversation-skill.ts';
 
 export type PreviousConversation = NonNullable<ReturnType<typeof summarizeConversationForReturn>>;
 type PreviousConversationState = {

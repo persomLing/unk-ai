@@ -7,8 +7,8 @@ interface ConversationIndexEntry {
   messageCount?: number;
 }
 
-import { normalizeProviderConfig } from './profiles.js';
-import { stripAutoVisualFromConversation } from './attachments.js';
+import { normalizeProviderConfig } from './profiles.ts';
+import { stripAutoVisualFromConversation } from './attachments.ts';
 
 const PROVIDER_CONFIG_KEY = 'providerConfig';
 const CONVERSATION_INDEX_KEY = 'conversationIndex';

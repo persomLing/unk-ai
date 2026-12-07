@@ -24,8 +24,8 @@ interface DiagnosticStatus {
   lastError?: unknown;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { beijingDate } from '../../../utils/diagnostic-schema.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { beijingDate } from '../../../utils/diagnostic-schema.ts';
 
 export function diagnosticCoverageText(bundle: DiagnosticCoverage): string {
   const count = bundle.events?.length || 0;
@@ -65,8 +65,8 @@ export function createDiagnosticExporter({ collect, download, notify = () => {},
         inform(`已交给浏览器下载，可将文件发给支持人员。${diagnosticCoverageText(bundle)}`, 'success');
         return { ok: true };
       } catch (error) {
-        if (!disposed && error?.name !== 'AbortError') inform(error?.message || '导出日志失败，请重试。', 'error');
-        return { ok: false, reason: error?.name === 'AbortError' ? 'cancelled' : 'failed' };
+        if (!disposed && (error as Error | null | undefined)?.name !== 'AbortError') inform((error as Error | null | undefined)?.message || '导出日志失败，请重试。', 'error');
+        return { ok: false, reason: (error as Error | null | undefined)?.name === 'AbortError' ? 'cancelled' : 'failed' };
       } finally { if (active === controller) active = null; }
     },
     dispose() { disposed = true; active?.abort(new DOMException('日志导出已取消。', 'AbortError')); },

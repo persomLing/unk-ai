@@ -15,18 +15,18 @@ interface SelectionChatViewOptions {
 
 import type { createTextPreview } from './text-preview.ts';
 
-import { escapeHtml } from '../../core/dom.js';
-import { icon, hydrateIcons } from '../../icons.js';
-import { createReplyClock, paintConversationMessage, setThinkingExpanded } from './message-view.js';
-import { createFloatingWindow } from './floating-window.js';
-import { createFloatingChatDock } from './floating-chat-dock.js';
-import { createFloatingChatActivity } from './floating-chat-activity.js';
-import { createPastedTextDraft } from './pasted-text-draft.js';
-import { copyCodeBlock } from './code-blocks.js';
-import { openTablePreview } from './table-blocks.js';
-import { disposeChartsIn, handleChartAction } from '../charts/chart-blocks.js';
-import { handleMermaidAction } from './mermaid-blocks.js';
-import { handleSvgAction, isSvgAction } from './svg-blocks.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { icon, hydrateIcons } from '../../icons.ts';
+import { createReplyClock, paintConversationMessage, setThinkingExpanded } from './message-view.ts';
+import { createFloatingWindow } from './floating-window.ts';
+import { createFloatingChatDock } from './floating-chat-dock.ts';
+import { createFloatingChatActivity } from './floating-chat-activity.ts';
+import { createPastedTextDraft } from './pasted-text-draft.ts';
+import { copyCodeBlock } from './code-blocks.ts';
+import { openTablePreview } from './table-blocks.ts';
+import { disposeChartsIn, handleChartAction } from '../charts/chart-blocks.ts';
+import { handleMermaidAction } from './mermaid-blocks.ts';
+import { handleSvgAction, isSvgAction } from './svg-blocks.ts';
 
 /** A separate presenter for the existing conversation runtime. */
 export function createSelectionChatView({ document = globalThis.document, runtime, selection, anchorRect,

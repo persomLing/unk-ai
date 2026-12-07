@@ -1,6 +1,6 @@
-import type { FundMcpTool, FundModeConfig } from './fund-mode-config.js';
-import type { FundSkillId } from './fund-skills.js';
-import type { FundDailyFeed, FundFeedTab, FundTopic, FundUsage, MarketTemperatureSnapshot, PopularFund } from './fund-tool-cache.js';
+import type { FundMcpTool, FundModeConfig } from './fund-mode-config.ts';
+import type { FundSkillId } from './fund-skills.ts';
+import type { FundDailyFeed, FundFeedTab, FundTopic, FundUsage, MarketTemperatureSnapshot, PopularFund } from './fund-tool-cache.ts';
 
 type FundInput = HTMLInputElement | HTMLTextAreaElement;
 interface FundQuickPrompt {
@@ -55,16 +55,16 @@ type PopularFundFields = Partial<Record<'fundCode' | 'code' | 'fdCode' | 'produc
   | 'fundName' | 'shortName' | 'fundAbbr' | 'productName' | 'name' | 'title', unknown>>;
 interface FundSchemaProperty { default?: unknown; enum?: unknown[]; type?: string | string[]; minimum?: number; maximum?: number }
 
-import { icon } from '../../icons.js';
-import { escapeHtml } from '../../core/dom.js';
-import { createTopicCarousel } from '../welcome/topic-carousel.js';
+import { icon } from '../../icons.ts';
+import { escapeHtml } from '../../core/dom.ts';
+import { createTopicCarousel } from '../welcome/topic-carousel.ts';
 import {
   createYingmiMcpClient,
   hasFundModeApiKey,
   loadCachedMcpTools,
   loadFundModeConfig,
   syncFundModeWithAccount,
-} from './fund-mode-config.js';
+} from './fund-mode-config.ts';
 import {
   beijingDateKey,
   beijingMorningCycleKey,
@@ -75,8 +75,8 @@ import {
   saveDailyFundFeed,
   saveDailyMarketTemperature,
   saveRemoteFundQuota,
-} from './fund-tool-cache.js';
-import { getFundSkill, sanitizeFundToolArgs } from './fund-skills.js';
+} from './fund-tool-cache.ts';
+import { getFundSkill, sanitizeFundToolArgs } from './fund-skills.ts';
 
 export const FUND_WORKFLOW_ITEMS: readonly FundWorkflow[] = Object.freeze([
   {
@@ -926,8 +926,8 @@ export function createFundModeController({
         await saveDailyMarketTemperature(parsed, { storage, now });
       }
     } catch (error) {
-      if (error?.name !== 'AbortError') {
-        tempError = error?.message || '市场温度获取失败，请检查密钥或网络。';
+      if ((error as Error | null | undefined)?.name !== 'AbortError') {
+        tempError = (error as Error | null | undefined)?.message || '市场温度获取失败，请检查密钥或网络。';
       }
     } finally {
       tempLoading = false;
@@ -1003,10 +1003,10 @@ export function createFundModeController({
         }, { storage, now });
       }
     } catch (error) {
-      if (error?.name !== 'AbortError') {
+      if ((error as Error | null | undefined)?.name !== 'AbortError') {
         feedState[targetTab] = {
           ...feedState[targetTab],
-          error: friendlyFeedError(error?.message),
+          error: friendlyFeedError((error as Error | null | undefined)?.message),
           fetchedCycle: currentCycle,
         };
       }

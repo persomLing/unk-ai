@@ -5,7 +5,7 @@ type FrameSignature = Uint8Array[];
 export type SelectedVideoFrame = { id: string; atMs: number; endMs: number; dataUrl: string };
 export type FrameSelection = { frames: SelectedVideoFrame[]; candidates: number };
 
-import { FRAME_SCAN, frameBucket } from './video-scan-protocol.js';
+import { FRAME_SCAN, frameBucket } from './video-scan-protocol.ts';
 
 function dHash(pixels: ImagePixels, width: number, height: number, top: number, bottom: number, columns: number, rows: number) {
   const hash = new Uint8Array(columns * rows);

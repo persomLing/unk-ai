@@ -19,13 +19,13 @@ export interface ReadingCompanion {
   dispose(): void;
 }
 
-import { createCompanionPainter, SLEEP_BUBBLE_MS } from './reading-companion-art.js';
+import { createCompanionPainter, SLEEP_BUBBLE_MS } from './reading-companion-art.ts';
 import {
   advanceGesture, IDLE_BREAK_MS, MIN_AWAKE_IDLE_GAP, idleBreakDelay, idleBreakStrength, planIdleRound,
   projectCompanion, requestGesture, strokeHair, whisperReady,
-} from './reading-companion-state.js';
-import { observeCompanionScroll } from './reading-companion-scroll.js';
-import { SLEEP_SETTLE_MS, workMotionDelay } from './companion-sprite-motion.js';
+} from './reading-companion-state.ts';
+import { observeCompanionScroll } from './reading-companion-scroll.ts';
+import { SLEEP_SETTLE_MS, workMotionDelay } from './companion-sprite-motion.ts';
 
 const WORK_SETTLE_MS = 800;
 const gestureCooldown = new Map<GestureKey, number>([['notice', 15000], ['pet', 8000], ['bookmark', 8000], ['receive', 5000]]);

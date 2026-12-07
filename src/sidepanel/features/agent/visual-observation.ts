@@ -1,5 +1,5 @@
-import type { DecodedImage } from '../../../utils/canvas-surface.js';
-import type { AgentObservation, ObservedAgentElement } from './action-verification.js';
+import type { DecodedImage } from '../../../utils/canvas-surface.ts';
+import type { AgentObservation, ObservedAgentElement } from './action-verification.ts';
 
 type Size = { width: number; height: number };
 type Rect = Size & { x: number; y: number };
@@ -27,8 +27,8 @@ type InspectOptions = {
   isCurrent?(source: VisualSource): boolean;
 };
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { cropImageDataUrl } from '../../../utils/image-crop.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { cropImageDataUrl } from '../../../utils/image-crop.ts';
 
 export const AGENT_VISUAL_LIMITS = Object.freeze({ timeoutMs: 3000, maxCaptures: 3, maxEdge: 960,
   maxBytes: 512 * 1024, maxSourceBytes: 4 * 1024 * 1024, maxCandidates: 24 });

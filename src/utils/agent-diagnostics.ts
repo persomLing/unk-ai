@@ -23,7 +23,7 @@ interface DiagnosticEntry {
   error?: DiagnosticError;
 }
 
-import { diagnosticChangedFields, AGENT_EXECUTION_STATES, AGENT_STRATEGIES } from './agent-diagnostic-fields.js';
+import { diagnosticChangedFields, AGENT_EXECUTION_STATES, AGENT_STRATEGIES } from './agent-diagnostic-fields.ts';
 
 const ACTIONS = new Set('read_page read_region inspect_visual click_element type_text press_key scroll_page select_option navigate wait_for request_human_handoff finish_task fail_task update_plan upload_reference_image verify_state'.split(' '));
 const STAGES = new Set('tab page-target control-permission normalize snapshot element frame-permission inspect frame-target element-signature safety target-permission approval recheck execute settle inject scan target focus select set events check submit complete request parse terminal read'.split(' '));

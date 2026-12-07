@@ -11,7 +11,7 @@ interface SessionOptions<T extends TrackingChat> {
   createChat?: (source: SourceSelection, anchorRect?: AnchorRect) => T | null | undefined;
 }
 
-import { normalizeConversationSelection } from '../../../utils/selection.js';
+import { normalizeConversationSelection } from '../../../utils/selection.ts';
 
 const detachedNotice = '已切换主对话；新的选区将另开追问。';
 const rejected = <T extends TrackingChat>(reason: string, chat: T | null = null, reused = false) => ({ chat, reused, accepted: false, reason });

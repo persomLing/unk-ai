@@ -1,9 +1,9 @@
 interface PromptInput { prompt?: unknown; description?: unknown; text?: unknown; hint?: unknown; note?: unknown; reason?: unknown }
 interface PromptSpec { prompt: string; hint: string }
 
-import { escapeHtml } from '../../core/dom.js';
-import { icon } from '../../icons.js';
-import { IMAGE_DRAFT_PREFIX } from '../../../utils/image-generation-command.js';
+import { escapeHtml } from '../../core/dom.ts';
+import { icon } from '../../icons.ts';
+import { IMAGE_DRAFT_PREFIX } from '../../../utils/image-generation-command.ts';
 
 const MAX_PROMPT_CHARS = 1200;
 const MAX_HINT_CHARS = 120;

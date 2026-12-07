@@ -21,12 +21,12 @@ export interface PreparePageReadingOptions {
 type RelatedPages = { discovery?: ReadingDiscovery | null; research: Awaited<ReturnType<typeof readSiteResearch>> | null; error?: StageError };
 type ResearchPageOptions = { signal?: AbortSignal; sendMessage(message: object): Promise<unknown>; readResearch?: typeof readSiteResearch };
 
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
-import { normalizeResearch } from '../../../utils/research-context.js';
-import { readSiteResearch } from '../../../utils/site-research.js';
-import { normalizeReadingPolicy, permitsSiteReading, readingPolicyForTurn } from '../../../utils/reading-plan.js';
-import { normalizePageContext } from '../../../utils/reading-context.js';
-import { assertPageTarget } from '../../../utils/page-target.js';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
+import { normalizeResearch } from '../../../utils/research-context.ts';
+import { readSiteResearch } from '../../../utils/site-research.ts';
+import { normalizeReadingPolicy, permitsSiteReading, readingPolicyForTurn } from '../../../utils/reading-plan.ts';
+import { normalizePageContext } from '../../../utils/reading-context.ts';
+import { assertPageTarget } from '../../../utils/page-target.ts';
 
 const deadlineError = (code: string, message: string) => Object.assign(new Error(message), { code, name: 'TimeoutError' });
 const identityError = (error: StageError | null | undefined) => /PAGE_CHANGED|DOCUMENT_CHANGED/.test(error?.code || '') || /页面.*变化|文档.*变化/.test(error?.message || '');

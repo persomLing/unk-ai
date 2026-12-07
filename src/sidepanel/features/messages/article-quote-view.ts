@@ -13,8 +13,8 @@ type QuoteViewOptions = {
 };
 type QuoteRange = { quote: Annotation; range: Range; number: number };
 
-import { articleQuotes } from './article-quote-draft.js';
-import { articleTextForRange, articleTextSnapshot } from './article-text.js';
+import { articleQuotes } from './article-quote-draft.ts';
+import { articleTextForRange, articleTextSnapshot } from './article-text.ts';
 
 const HIGHLIGHT_NAME = 'unk-article-quotes';
 const normalized = (value: unknown) => String(value || '').replace(/\r\n?/g, '\n').trim();

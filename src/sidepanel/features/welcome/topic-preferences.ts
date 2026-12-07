@@ -7,7 +7,7 @@ type TopicStorage = {
 };
 type SaveTopicOptions = { storage: TopicStorage; previous?: WelcomeTopic | null; next?: TopicInput | null; signal?: AbortSignal; locks?: LockManager };
 
-import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.js';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
 
 export const WELCOME_TOPICS_KEY = 'welcomeTopicPreferences';
 export const TOPIC_DATE_TOKEN = '{{北京时间}}';

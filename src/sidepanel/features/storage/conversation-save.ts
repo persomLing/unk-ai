@@ -39,8 +39,8 @@ interface ScheduledSave {
   timer: Timer | null;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { stripAutoVisualFromConversation } from '../../../utils/attachments.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { stripAutoVisualFromConversation } from '../../../utils/attachments.ts';
 
 /** Ordered saves and delayed saves with an explicit conversation owner. */
 export function createConversationSaver({

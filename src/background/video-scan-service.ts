@@ -13,13 +13,13 @@ type ScanRequest = { type?: string; requestId?: string; runId?: string; conversa
 type DecoderMessage = { type?: string; requestId?: string; code?: string; scannedMs?: number; status?: string; result?: unknown };
 interface BiliProtection { data: { rights?: { pay?: unknown; is_stein_gate?: unknown }; is_chargeable_season?: unknown; is_upower_exclusive?: unknown } }
 
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
-import { assertPageTarget } from '../utils/page-target.js';
-import { biliVideoMetadata } from '../sidepanel/features/video-notes/bilibili-adapter.js';
-import { validateVideoResult, videoError } from '../sidepanel/features/video-notes/video-request.js';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { assertPageTarget } from '../utils/page-target.ts';
+import { biliVideoMetadata } from '../sidepanel/features/video-notes/bilibili-adapter.ts';
+import { validateVideoResult, videoError } from '../sidepanel/features/video-notes/video-request.ts';
 import { FRAME_SCAN, VIDEO_SCAN_PORT, VIDEO_DECODER_PORT, bilibiliHostOrigin, canScanFrames,
   isScanCursor, isScanToken, selectBilibiliDash, validateScanBlock, captureVideoStillRequest, validateVideoStill,
-  VIDEO_STILL_TIMEOUT_MS } from '../sidepanel/features/video-notes/video-scan-protocol.js';
+  VIDEO_STILL_TIMEOUT_MS } from '../sidepanel/features/video-notes/video-scan-protocol.ts';
 
 const hostLost = () => videoError('VIDEO_SCAN_HOST_LOST', '原 B 站页面已离开，画面扫描已停止。');
 const invalid = () => videoError('VIDEO_SCAN_INVALID', '画面扫描任务或返回数据不有效，已停止。');
@@ -227,7 +227,7 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
         timer = setTimeout(timeout, remaining);
         void start(job, offer, still ? undefined : input!.quality, !still && input!.resume!,
           media => connect(media, durationMs), still).catch(error);
-      } catch (failure) { error(failure); }
+      } catch (failure) { error(failure as ScanError); }
     };
     port.onMessage.addListener(message); port.onDisconnect.addListener(close);
     ports.set(port, close);

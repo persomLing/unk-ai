@@ -1,9 +1,9 @@
 import { compact } from 'lodash-es';
-import { prepareImageDataUrl, safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { stitchCapturedPage } from '../../../utils/image-crop.js';
-import { stitchPlanForCaptures } from '../../../utils/page-capture.js';
-import { normalizePageContext, normalizeVisualCapture } from '../../../utils/reading-context.js';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
+import { prepareImageDataUrl, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { stitchCapturedPage } from '../../../utils/image-crop.ts';
+import { stitchPlanForCaptures } from '../../../utils/page-capture.ts';
+import { normalizePageContext, normalizeVisualCapture } from '../../../utils/reading-context.ts';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
 
 import type { PageTarget } from '../../../types/domain.ts';
 

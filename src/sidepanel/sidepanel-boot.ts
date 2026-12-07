@@ -1,11 +1,11 @@
-import type { Conversation, Message, ProviderConfig } from '../types/domain.js';
-import type { AccountSession, syncAccountProfile as syncProfile } from '../utils/account-auth.js';
-import type { listSavedConversations as listHistory } from '../utils/conversation-store.js';
+import type { Conversation, Message, ProviderConfig } from '../types/domain.ts';
+import type { AccountSession, syncAccountProfile as syncProfile } from '../utils/account-auth.ts';
+import type { listSavedConversations as listHistory } from '../utils/conversation-store.ts';
 
-import { awaitWithTimeout } from '../utils/abortable.js';
-import { PAGE_SELECTION_ACTION_KEY } from '../utils/selection.js';
-import { applyAppearance } from '../ui/appearance-control.js';
-import { LAST_ACTIVE_CONVERSATION_KEY, preferredStartupConversationId, startupConversationTarget } from './features/history/history-navigation.js';
+import { awaitWithTimeout } from '../utils/abortable.ts';
+import { PAGE_SELECTION_ACTION_KEY } from '../utils/selection.ts';
+import { applyAppearance } from '../ui/appearance-control.ts';
+import { LAST_ACTIVE_CONVERSATION_KEY, preferredStartupConversationId, startupConversationTarget } from './features/history/history-navigation.ts';
 
 type Awaitable<Value> = Value | PromiseLike<Value>;
 type ReadArea = { get(keys: string | string[]): Awaitable<Record<string, unknown>> };

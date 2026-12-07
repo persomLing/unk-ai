@@ -14,10 +14,10 @@ type FrameActionPorts = {
   leaveAgent(): void; notify(message: string, tone: 'error'): void; createId(): string;
 };
 
-import { assertPageTarget } from '../../../utils/page-target.js';
-import { captureVideoRequest, hasVideoTranscript, validateVideoResult } from './video-request.js';
-import { canScanFrames } from './video-scan-protocol.js';
-import { VIDEO_NOTES_LABEL, VIDEO_FRAME_LABEL } from './video-notes-command.js';
+import { assertPageTarget } from '../../../utils/page-target.ts';
+import { captureVideoRequest, hasVideoTranscript, validateVideoResult } from './video-request.ts';
+import { canScanFrames } from './video-scan-protocol.ts';
+import { VIDEO_NOTES_LABEL, VIDEO_FRAME_LABEL } from './video-notes-command.ts';
 
 const LABELS = Object.freeze({ scan: VIDEO_FRAME_LABEL, partial: '先用已扫描画面整理', continue: '继续扫描' });
 

@@ -14,11 +14,11 @@ interface AttachmentSlotOptions {
 }
 
 import { compact, uniqBy } from 'lodash-es';
-import { imageAttachmentLoadError, prepareAttachment, safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { attachmentOriginLabel } from '../../../utils/reading-context.js';
-import { $, escapeHtml, text, toast } from '../../core/dom.js';
-import { formatBytes } from '../../core/format.js';
-import { icon } from '../../icons.js';
+import { imageAttachmentLoadError, prepareAttachment, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { attachmentOriginLabel } from '../../../utils/reading-context.ts';
+import { $, escapeHtml, text, toast } from '../../core/dom.ts';
+import { formatBytes } from '../../core/format.ts';
+import { icon } from '../../icons.ts';
 
 export const ATTACHMENT_LIMIT = 6;
 
@@ -114,7 +114,7 @@ export function createAttachmentSlot({
       try {
         prepared.push(await prepareAttachment(file, kind));
       } catch (error) {
-        errors.push(describeAttachmentError(error));
+        errors.push(describeAttachmentError(error as Parameters<typeof describeAttachmentError>[0]));
       }
     }
     const before = getAttachments();

@@ -1,6 +1,6 @@
 import type { Attachment, PageCommandRequest, SelectionSource } from '../../../types/domain.ts';
 
-type QueueCommand = PageCommandRequest & { illustration?: import('../video-notes/video-request.js').VideoIllustrationMode };
+type QueueCommand = PageCommandRequest & { illustration?: import('../video-notes/video-request.ts').VideoIllustrationMode };
 type DraftSourceInput = Parameters<typeof normalizeDraftSource>[0];
 type QueueItem = {
   content?: string;
@@ -31,7 +31,7 @@ interface RecallOptions {
   setPageSelection(selection: SelectionSource | null): unknown;
 }
 
-import { normalizeDraftSource } from '../welcome/draft-source.js';
+import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
 export function recallQueuedDraft({ state, input, pastedText, notify, setPageSelection }: RecallOptions): boolean {
   if (!state.messageQueue?.length || input.readOnly || state.preparingAttachments) return false;

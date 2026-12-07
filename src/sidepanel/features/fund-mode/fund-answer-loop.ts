@@ -1,8 +1,8 @@
-import type { ModelRun } from '../../../app/model-gateway.js';
-import type { TurnRun } from '../../../app/turn-runner.js';
-import type { TokenMessage } from '../../../utils/token-usage.js';
-import type { FundMcpTool, FundModeConfig } from './fund-mode-config.js';
-import type { FundToolSchema } from './fund-tool-registry.js';
+import type { ModelRun } from '../../../app/model-gateway.ts';
+import type { TurnRun } from '../../../app/turn-runner.ts';
+import type { TokenMessage } from '../../../utils/token-usage.ts';
+import type { FundMcpTool, FundModeConfig } from './fund-mode-config.ts';
+import type { FundToolSchema } from './fund-tool-registry.ts';
 
 type YingmiOptions = NonNullable<Parameters<typeof createYingmiMcpClient>[0]>;
 type FundStorage = NonNullable<Parameters<typeof loadCachedMcpTools>[1]>['storage'];
@@ -58,26 +58,26 @@ interface FundAnswerOptions {
   onToolStart?(): void;
 }
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { READING_STYLE_PROMPT } from '../../../utils/context.js';
-import { estimateRequestTokens, inputTokenBudget } from '../../../utils/token-usage.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { READING_STYLE_PROMPT } from '../../../utils/context.ts';
+import { estimateRequestTokens, inputTokenBudget } from '../../../utils/token-usage.ts';
 import {
   createYingmiMcpClient,
   loadCachedMcpTools,
   loadFundModeConfig,
   saveCachedMcpTools,
-} from './fund-mode-config.js';
+} from './fund-mode-config.ts';
 import {
   canonicalToolKey,
   createFundToolCache,
   incrementDailyFundUsage,
   saveRemoteFundQuota,
-} from './fund-tool-cache.js';
+} from './fund-tool-cache.ts';
 import {
   parseChartSpec,
   parseEChartsOptionToSpec,
   serializeChartSpecForFence,
-} from '../charts/chart-spec.js';
+} from '../charts/chart-spec.ts';
 import {
   DISCOVER_TOOLS_NAME,
   discoverToolsSchema,
@@ -92,8 +92,8 @@ import {
   selectCoreMcpTools,
   toOpenAiToolSchema,
   trimToolPayload,
-} from './fund-tool-registry.js';
-import { buildFundModeSystemPrompt } from './fund-mode-prompt.js';
+} from './fund-tool-registry.ts';
+import { buildFundModeSystemPrompt } from './fund-mode-prompt.ts';
 import {
   computeFundMetricsAnalysis,
   computePortfolioMath,
@@ -104,7 +104,7 @@ import {
   PORTFOLIO_MATH_TOOL_NAME,
   portfolioMathToolSchema,
   sanitizeFundToolArgs,
-} from './fund-skills.js';
+} from './fund-skills.ts';
 
 export const FUND_TURN_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -522,8 +522,8 @@ export async function createFundToolSession({
         },
       };
     } catch (error) {
-      if (error?.name === 'AbortError' || callSignal?.aborted) throw error;
-      if (error?.code === 'MCP_AUTH_ERROR' || error?.code === 'MCP_RATE_LIMIT') throw error;
+      if ((error as Error | null | undefined)?.name === 'AbortError' || callSignal?.aborted) throw error;
+      if ((error as { code?: string } | null | undefined)?.code === 'MCP_AUTH_ERROR' || (error as { code?: string } | null | undefined)?.code === 'MCP_RATE_LIMIT') throw error;
       const durationMs = Math.max(0, now() - startedAt);
       return {
         ok: false,
@@ -536,8 +536,8 @@ export async function createFundToolSession({
         payload: {
           ok: false,
           tool: name,
-          code: error?.code || 'MCP_TOOL_ERROR',
-          error: error?.message || '盈米 MCP 工具调用失败。',
+          code: (error as { code?: string } | null | undefined)?.code || 'MCP_TOOL_ERROR',
+          error: (error as Error | null | undefined)?.message || '盈米 MCP 工具调用失败。',
         },
       };
     }
@@ -689,12 +689,12 @@ export async function runFundResearchAnswer({
         } catch (error) {
           run.assertCurrent();
           const deadlineRemaining = Number.isFinite(run.deadlineAt) ? run.deadlineAt - now() : Infinity;
-          const canRetryTimeout = error?.name === 'TimeoutError'
+          const canRetryTimeout = (error as Error | null | undefined)?.name === 'TimeoutError'
             && !run.signal.aborted
             && !hasSubstantiveContent(attemptContent)
             && timeoutRetries < MAX_TIMEOUT_RETRIES
             && deadlineRemaining > 5000;
-          const canRetryProtocol = isRetryableToolProtocolError(error)
+          const canRetryProtocol = isRetryableToolProtocolError(error as Parameters<typeof isRetryableToolProtocolError>[0])
             && !hasSubstantiveContent(attemptContent)
             && protocolRetries < MAX_PROTOCOL_RETRIES
             && deadlineRemaining > 5000;

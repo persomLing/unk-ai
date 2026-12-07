@@ -11,30 +11,30 @@ import {
   normalizePageMetrics,
   normalizePageRegion,
   regionCaptureTail,
-} from '../utils/page-capture.js';
-import { mergeFramePages } from '../utils/page-merge.js';
-import { handleAgentMessage, pauseAgentTask } from './agent-service.js';
-import { handleMcpProxyMessage } from './mcp-proxy.js';
-import { createBackgroundReplyService } from './background-reply-service.js';
-import { createNetworkReadingService, withPageDebugger } from './network-reading-service.js';
-import { createVideoReadingService } from './video-reading-service.js';
-import { createVideoNavigationService } from './video-navigation-service.js';
-import { createVideoScanService } from './video-scan-service.js';
-import videoFrameDecoderBundle from '../content/video-frame-decoder-entry.js?worker&url';
-import { captureSiteResearchDiscovery } from '../utils/site-research.js';
-import { assertPageTarget, pageTargetFields } from '../utils/page-target.js';
-import { awaitWithAbort } from '../utils/abortable.js';
-import { requestPublicResearchPage } from '../utils/public-research-request.js';
-import { PAGE_SELECTION_ACTION_KEY, PAGE_SELECTION_ACTION_VERSION } from '../utils/selection.js';
+} from '../utils/page-capture.ts';
+import { mergeFramePages } from '../utils/page-merge.ts';
+import { handleAgentMessage, pauseAgentTask } from './agent-service.ts';
+import { handleMcpProxyMessage } from './mcp-proxy.ts';
+import { createBackgroundReplyService } from './background-reply-service.ts';
+import { createNetworkReadingService, withPageDebugger } from './network-reading-service.ts';
+import { createVideoReadingService } from './video-reading-service.ts';
+import { createVideoNavigationService } from './video-navigation-service.ts';
+import { createVideoScanService } from './video-scan-service.ts';
+import videoFrameDecoderBundle from '../content/video-frame-decoder-entry.ts?worker&url';
+import { captureSiteResearchDiscovery } from '../utils/site-research.ts';
+import { assertPageTarget, pageTargetFields } from '../utils/page-target.ts';
+import { awaitWithAbort } from '../utils/abortable.ts';
+import { requestPublicResearchPage } from '../utils/public-research-request.ts';
+import { PAGE_SELECTION_ACTION_KEY, PAGE_SELECTION_ACTION_VERSION } from '../utils/selection.ts';
 import {
   mergeDeepReading,
   summarizeAccessibilityTree,
   summarizeDomSnapshot,
-} from '../utils/deep-reading.js';
+} from '../utils/deep-reading.ts';
 
 
 import type { PageTarget, SelectionSource } from '../types/domain.ts';
-import type { PageDebuggerSendCommand } from './network-reading-service.js';
+import type { PageDebuggerSendCommand } from './network-reading-service.ts';
 
 type Tab = chrome.tabs.Tab;
 type BoundTab = Tab & { id: number; url: string };
@@ -213,7 +213,7 @@ async function documentIdentity(tab: Tab, expected: PageTarget = {}): Promise<Ex
       func: () => ({ url: location.href }),
     });
   } catch (error) {
-    if (expected.documentId) error.code = 'PAGE_CHANGED';
+    if (expected.documentId) (error as { code: string }).code = 'PAGE_CHANGED';
     throw error;
   }
   if (!entry?.result?.url || !entry.documentId) throw new Error('无法确认当前网页文档，请重新读取。');
@@ -865,8 +865,8 @@ async function extractActivePage(options: ExtractRequest = {}): Promise<Readable
   try {
     identity = await documentIdentity(tab, options);
   } catch (error) {
-    if (error.code === 'PAGE_CHANGED') throw error;
-    return pdfFallbackOrThrow(tab, error.message);
+    if ((error as { code: string }).code === 'PAGE_CHANGED') throw error;
+    return pdfFallbackOrThrow(tab, (error as Error).message);
   }
   const finish = async (page: ExtractedPage): Promise<BoundExtraction> => {
     await assertCurrentDocument(identity);
@@ -898,14 +898,14 @@ async function extractActivePage(options: ExtractRequest = {}): Promise<Readable
             timeoutMs: 5000,
           });
         } catch (error) {
-          lazyMaterialization = { error: error?.message || String(error) };
+          lazyMaterialization = { error: (error as Error)?.message || String(error) };
         }
       }
       try {
         const page = extractor.extractPageContent(extractOptions);
         return { ...page, lazyMaterialization: lazyMaterialization as ExtractedPage['lazyMaterialization'], hasFrames: Boolean(document.querySelector('iframe,frame')) };
       } catch (error) {
-        return { error: error?.message || String(error) };
+        return { error: (error as Error)?.message || String(error) };
       }
     };
     const extractOptions = {
@@ -958,25 +958,25 @@ async function extractActivePage(options: ExtractRequest = {}): Promise<Readable
     // Let the caller retry readiness instead of treating its shell as content.
     return await finish(mainPage);
   } catch (firstError) {
-    if (firstError.code === 'PAGE_CHANGED') throw firstError;
+    if ((firstError as { code: string }).code === 'PAGE_CHANGED') throw firstError;
     // Frame extraction is best effort; fall back to the top content bridge.
   }
 
   try {
     return await finish(await chrome.tabs.sendMessage(tab.id, { type: 'EXTRACT_PAGE', ...options }, { documentId: identity.documentId }));
   } catch (firstError) {
-    if (firstError.code === 'PAGE_CHANGED') throw firstError;
+    if ((firstError as { code: string }).code === 'PAGE_CHANGED') throw firstError;
     try {
       await chrome.scripting.executeScript({ target: { tabId: tab.id, documentIds: [identity.documentId] }, files: CONTENT_FILES });
     } catch {
-      return pdfFallbackOrThrow(tab, firstError?.message || '无法访问当前页面，请刷新后重试。');
+      return pdfFallbackOrThrow(tab, (firstError as Error)?.message || '无法访问当前页面，请刷新后重试。');
     }
   }
 
   try {
     return await finish(await chrome.tabs.sendMessage(tab.id, { type: 'EXTRACT_PAGE', ...options }, { documentId: identity.documentId }));
   } catch (error) {
-    if (error.code === 'PAGE_CHANGED') throw error;
+    if ((error as { code: string }).code === 'PAGE_CHANGED') throw error;
     return pdfFallbackOrThrow(tab, '页面尚未准备好，请刷新页面后再试。');
   }
 }
@@ -1028,10 +1028,10 @@ async function captureDeepReading(tab: Tab, page: BoundExtraction): Promise<Read
     }) as ReadablePage;
     }, { chrome, timeoutMs: 20000 });
   } catch (error) {
-    if (error.code === 'PAGE_CHANGED') throw error;
+    if ((error as { code: string }).code === 'PAGE_CHANGED') throw error;
     return mergeDeepReading(page, {
       available: false,
-      error: error?.message || '深度读取不可用，已回退到普通读取。',
+      error: (error as Error)?.message || '深度读取不可用，已回退到普通读取。',
     }) as ReadablePage;
   }
 }
@@ -1104,7 +1104,7 @@ async function captureVisualContext(message: CaptureRequest = {}) {
   } catch (error) {
     // Chrome's PDF viewer blocks content scripts. CDP can still bind its
     // top-level frame/loader before and after a screenshot.
-    if (message.documentId || error.code === 'PAGE_CHANGED') throw error;
+    if (message.documentId || (error as { code: string }).code === 'PAGE_CHANGED') throw error;
     identity = { tabId: tab.id, url: tab.url };
   }
   const target = { tabId: tab.id! };
@@ -1376,8 +1376,8 @@ async function sendToBoundVisibleTab(message: PageTarget, sender: Sender, buildP
     }
     return { response, identity };
   } catch (error) {
-    if (error?.code === 'PAGE_CHANGED') {
-      return { ok: false, reason: 'PAGE_CHANGED', message: error.message };
+    if ((error as { code: string })?.code === 'PAGE_CHANGED') {
+      return { ok: false, reason: 'PAGE_CHANGED', message: (error as Error).message };
     }
     throw error;
   }
@@ -1526,7 +1526,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           tabId: target.tabId,
           title: target.title || target.expectedUrl,
           url: target.expectedUrl,
-          error: error?.message || '读取失败',
+          error: (error as Error)?.message || '读取失败',
         };
       }
     })).then(pages => sendResponse({ pages }))
@@ -1597,7 +1597,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'CANCEL_SELECTION_VISUAL_CONTEXT') {
     try { sendResponse(cancelSelectionVisualContext(message, sender)); }
-    catch (error) { sendResponse({ error: 'SELECTION_VISUAL_SENDER', message: error.message }); }
+    catch (error) { sendResponse({ error: 'SELECTION_VISUAL_SENDER', message: (error as Error).message }); }
     return false;
   }
   if (message?.type === 'CAPTURE_ACTIVE_TAB') {

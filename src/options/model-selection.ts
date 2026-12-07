@@ -14,7 +14,7 @@ interface ModelSelectionOptions {
   readGeneration: () => ModelGenerationSettings;
 }
 
-import { updateProfileGenerationSettings } from '../utils/profiles.js';
+import { updateProfileGenerationSettings } from '../utils/profiles.ts';
 
 export function updateModelDraft(profile: ModelProfile, settings: ModelGenerationSettings): ModelProfile {
   return { ...updateProfileGenerationSettings(profile, settings)!,

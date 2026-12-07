@@ -21,12 +21,12 @@ type PlayerState = { outcome: string; url?: string; bvid?: string; cid?: number;
 type CaptureResult = ({ ok: true; dataUrl: string; width: number; height: number; currentTime: number; blackFrame: boolean; reason?: never }
   | { ok: false; reason?: string }) & { restored?: boolean };
 
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
-import { assertPageTarget } from '../utils/page-target.js';
-import { videoError, videoPageUrl, videoTarget } from '../sidepanel/features/video-notes/video-request.js';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { assertPageTarget } from '../utils/page-target.ts';
+import { videoError, videoPageUrl, videoTarget } from '../sidepanel/features/video-notes/video-request.ts';
 import { VIDEO_NAVIGATION_PORT, VIDEO_NAVIGATION_TIMEOUT_MS, VIDEO_CAPTURE_TIMEOUT_MS, videoNavigationToken,
-  captureVideoNavigation, matchesVideoPage, validVideoCapture } from '../sidepanel/features/video-notes/video-navigation-request.js';
-import { seekBilibiliVideo, captureBilibiliFrame } from '../sidepanel/features/video-notes/bilibili-player.js';
+  captureVideoNavigation, matchesVideoPage, validVideoCapture } from '../sidepanel/features/video-notes/video-navigation-request.ts';
+import { seekBilibiliVideo, captureBilibiliFrame } from '../sidepanel/features/video-notes/bilibili-player.ts';
 
 const uncertain = () => videoError('VIDEO_NAVIGATION_UNCERTAIN', '无法确认视频定位结果，请先核对播放器位置；不会自动重复定位。');
 const missingTab = (error: NavigationError | null | undefined) => /No tab with id|Invalid tab ID/i.test(error?.message || '');
@@ -72,7 +72,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
     void pending.then(() => { job.effects--; release(job); }, () => { job.effects--; release(job); });
     try { return await wait(job, () => pending, ioMs); }
     catch (error) {
-      if (error.name === 'TimeoutError') throw uncertain();
+      if ((error as Error).name === 'TimeoutError') throw uncertain();
       throw error;
     }
   }
@@ -86,7 +86,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
     const { target, video, startMs } = job.request;
     let tab;
     try { tab = await wait(job, () => api.tabs.get(target.tabId)); }
-    catch (error) { if (missingTab(error)) throw pageRequired(); throw error; }
+    catch (error) { if (missingTab(error as NavigationError)) throw pageRequired(); throw error; }
     if (tab.id !== target.tabId || !matchesVideoPage(tab.url, video)) throw pageChanged();
     if (!tab.active) throw pageRequired();
     if (tab.status === 'loading' || (tab.pendingUrl && tab.pendingUrl !== tab.url)) {
@@ -113,7 +113,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
         func: seekBilibiliVideo, args: [input],
       }));
       result = frames?.find(entry => entry.frameId === 0 && entry.documentId === bound.documentId)?.result as PlayerState | undefined;
-    } catch (error) { if (missingDocument(error)) throw pageChanged(); throw error; }
+    } catch (error) { if (missingDocument(error as NavigationError)) throw pageChanged(); throw error; }
     assertPlayer(result, 'seeked');
     if (result.startMs !== startMs) throw uncertain();
     return { outcome: 'seeked', tabId: bound.tabId, startMs };
@@ -122,7 +122,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
     const { target, video, startMs } = job.request;
     let tab;
     try { tab = await wait(job, () => api.tabs.get(target.tabId)); }
-    catch (error) { if (missingTab(error)) throw pageRequired(); throw error; }
+    catch (error) { if (missingTab(error as NavigationError)) throw pageRequired(); throw error; }
     if (tab.id !== target.tabId || !matchesVideoPage(tab.url, video)) throw pageChanged();
     if (!tab.active) throw pageRequired();
     if (tab.status === 'loading' || (tab.pendingUrl && tab.pendingUrl !== tab.url)) {
@@ -151,7 +151,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
         func: captureBilibiliFrame, args: [input],
       }), captureIoTimeoutMs);
       result = frames?.find(entry => entry.frameId === 0 && entry.documentId === bound.documentId)?.result as CaptureResult | undefined;
-    } catch (error) { if (missingDocument(error)) throw pageChanged(); throw error; }
+    } catch (error) { if (missingDocument(error as NavigationError)) throw pageChanged(); throw error; }
     if (result?.restored === false) throw uncertain();
     if (!result || result.ok !== true) {
       const reason = result?.reason;
@@ -218,7 +218,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
         void awaitWithAbort(fixed.action === 'seek' ? seek(job) : fixed.action === 'capture' ? capture(job) : open(job), job.controller.signal).then(result => {
           check(job!); port.postMessage({ requestId: request.requestId, result });
         }).catch(error => fail(request, error)).finally(() => { disconnect(); try { port.disconnect(); } catch {} });
-      } catch (error) { fail(request, error); disconnect(); try { port.disconnect(); } catch {} }
+      } catch (error) { fail(request, error as NavigationError); disconnect(); try { port.disconnect(); } catch {} }
     };
     ports.set(port, disconnect); port.onMessage.addListener(message); port.onDisconnect.addListener(disconnect);
   }

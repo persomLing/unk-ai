@@ -20,10 +20,10 @@ type ReaderOptions = {
 };
 
 import { defaults, isString, merge } from 'lodash-es';
-import { isPdfUrl } from '../../../utils/pdf-reader.js';
-import { normalizePageContext } from '../../../utils/reading-context.js';
-import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.js';
-import { $, text, toast } from '../../core/dom.js';
+import { isPdfUrl } from '../../../utils/pdf-reader.ts';
+import { normalizePageContext } from '../../../utils/reading-context.ts';
+import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
+import { $, text, toast } from '../../core/dom.ts';
 
 export const PAGE_READ_TIMEOUT_MS = 30000;
 

@@ -1,17 +1,17 @@
-import { renderMessageContent } from '../messages/message-view.js';
-import { placeIllustrationNodes } from '../illustration/illustration-placement.js';
-import { illustrationLayoutStyle } from '../illustration/illustration-layout.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { inlineSvgComputedStyles, prepareRasterDiagrams } from './static-svg-styles.js';
-import { EXPORT_LIMITS, assertExportActive, exportCanvasSize, paginateHeight } from './pagination.js';
-import { STANDALONE_HTML_CSS, assembleStandaloneHtml, embedKatexFonts, prepareStandaloneHtmlQuizzes, tableExportDensity } from './export-html.js';
-import { renderEChartSvgString } from '../charts/echarts-runtime.js';
+import { renderMessageContent } from '../messages/message-view.ts';
+import { placeIllustrationNodes } from '../illustration/illustration-placement.ts';
+import { illustrationLayoutStyle } from '../illustration/illustration-layout.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { inlineSvgComputedStyles, prepareRasterDiagrams } from './static-svg-styles.ts';
+import { EXPORT_LIMITS, assertExportActive, exportCanvasSize, paginateHeight } from './pagination.ts';
+import { STANDALONE_HTML_CSS, assembleStandaloneHtml, embedKatexFonts, prepareStandaloneHtmlQuizzes, tableExportDensity } from './export-html.ts';
+import { renderEChartSvgString } from '../charts/echarts-runtime.ts';
 import paperCss from './export-document.css?inline';
 import katexStylesheet from 'katex/dist/katex.min.css?raw';
 import './export-document.css';
 
 
-import type { ExportAnswer, ExportFormat, ExportSnapshot } from './export-model.js';
+import type { ExportAnswer, ExportFormat, ExportSnapshot } from './export-model.ts';
 
 interface DocumentOptions {
   document?: Document;

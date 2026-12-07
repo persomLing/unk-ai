@@ -36,10 +36,10 @@ type ResearchAnswerOptions = {
   onToolStart?: () => void;
 };
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
-import { localDateContext } from '../../../utils/context.js';
-import { estimateRequestTokens, inputTokenBudget } from '../../../utils/token-usage.js';
-import { researchToolSchemas } from './research-tools.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { localDateContext } from '../../../utils/context.ts';
+import { estimateRequestTokens, inputTokenBudget } from '../../../utils/token-usage.ts';
+import { researchToolSchemas } from './research-tools.ts';
 
 const MAX_TOOL_ROUNDS = 4;
 const MAX_TOOL_CALLS = 6;

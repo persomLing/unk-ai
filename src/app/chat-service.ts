@@ -1,8 +1,8 @@
 import type { BackgroundAssistantSnapshot, Conversation, Message, PageSource, RequestProfile, TurnRef } from '../types/domain.ts';
 import type { PageCommandDescriptor } from '../types/slots.ts';
-import type { createConversationRepository } from './conversation-repository.js';
-import type { createTurnRunner } from './turn-runner.js';
-import type { createModelGateway } from './model-gateway.js';
+import type { createConversationRepository } from './conversation-repository.ts';
+import type { createTurnRunner } from './turn-runner.ts';
+import type { createModelGateway } from './model-gateway.ts';
 import type { ContextCollection, createContextAssembler } from './context-assembler.ts';
 import type { createContextService } from './context-service.ts';
 
@@ -19,8 +19,8 @@ type SuggestionPrompt = { question: string; answer: string; sources?: PageSource
 type RequestPage = (NonNullable<Parameters<typeof requestMessagesFor>[2]> & NonNullable<Conversation['pageContext']>) | null | undefined;
 type SubmittedMessage = Message & { researchEnabled?: boolean };
 type RequestConversation = Omit<Conversation, 'messages'> & { messages: SubmittedMessage[]; repository?: { url: string; owner: string; name: string } };
-type ResearchToolSession = typeof import('../sidepanel/features/web-research/research-tools.js').createResearchToolSession;
-type FundToolSession = typeof import('../sidepanel/features/fund-mode/fund-answer-loop.js').createFundToolSession;
+type ResearchToolSession = typeof import('../sidepanel/features/web-research/research-tools.ts').createResearchToolSession;
+type FundToolSession = typeof import('../sidepanel/features/fund-mode/fund-answer-loop.ts').createFundToolSession;
 type PrepareInput = Parameters<NonNullable<PageCommandPolicy['prepareContext']>>[0]['input'];
 type GenerateOptions = {
   conversation: RequestConversation;
@@ -71,19 +71,19 @@ type FundAnswerArguments = ToolAnswerArguments & { createSession: FundToolSessio
 type GeneratedReply = BackgroundAssistantSnapshot & { content: string };
 type FriendlyError = { name?: string; message?: string; code?: string };
 
-import { fitMessagesToBudget, requestMessagesFor } from '../utils/context.js';
-import { pageSourceFor, sourceMatchesPage } from '../utils/turn-source.js';
-import { pageForResearchScope, readSourcesForPage } from '../utils/research-context.js';
-import { suggestionMessages, parseSuggestionResponse } from '../sidepanel/features/messages/model-suggestions.js';
-import { samePrompt } from '../sidepanel/features/messages/retry-flow.js';
-import { runResearchAnswer, researchContextReserve } from '../sidepanel/features/web-research/research-answer-loop.js';
-import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.js';
-import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features/fund-mode/fund-answer-loop.js';
-import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.js';
-import { appendProviderContext, requiredContextReserve } from './context-request.js';
-import { awaitWithAbort } from '../utils/abortable.js';
-import { ContextProviderError } from './context-assembler.js';
-export { appendProviderContext } from './context-request.js';
+import { fitMessagesToBudget, requestMessagesFor } from '../utils/context.ts';
+import { pageSourceFor, sourceMatchesPage } from '../utils/turn-source.ts';
+import { pageForResearchScope, readSourcesForPage } from '../utils/research-context.ts';
+import { suggestionMessages, parseSuggestionResponse } from '../sidepanel/features/messages/model-suggestions.ts';
+import { samePrompt } from '../sidepanel/features/messages/retry-flow.ts';
+import { runResearchAnswer, researchContextReserve } from '../sidepanel/features/web-research/research-answer-loop.ts';
+import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.ts';
+import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
+import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.ts';
+import { appendProviderContext, requiredContextReserve } from './context-request.ts';
+import { awaitWithAbort } from '../utils/abortable.ts';
+import { ContextProviderError } from './context-assembler.ts';
+export { appendProviderContext } from './context-request.ts';
 
 function friendlyError<T>(error: T): T | Error {
   if ((error as FriendlyError | null | undefined)?.name === 'AbortError') return error;
@@ -302,7 +302,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           result = await runAnswerAttempt(messages, '');
         } catch (error) {
           assertCurrent();
-          if (error?.code !== 'ERR_MODEL_CONTEXT_LENGTH' || receivedOutput || policy.isolated) throw error;
+          if ((error as Error & { code: string } | null | undefined)?.code !== 'ERR_MODEL_CONTEXT_LENGTH' || receivedOutput || policy.isolated) throw error;
           run.phase('compressing', '上下文超出模型上限，正在整理较早记录…');
           const compacted = await compress(conversation, assistant.id, { manual: true, signal: run.signal,
             profile: fixedProfile, modelRun: connection, reserveTokens: baseReserve, contextWindow, page: requestPage });

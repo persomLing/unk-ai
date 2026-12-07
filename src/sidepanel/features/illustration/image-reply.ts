@@ -16,9 +16,9 @@ interface ImageReplyOptions {
   assertOwner(): void;
 }
 
-import { assertImageCommand, directImageForMessage, IMAGE_MODEL_REQUIRED } from '../../../utils/image-generation-command.js';
-import { safeAttachmentDataUrl } from '../../../utils/attachments.js';
-import { imageReplyLayout, illustrationDimensions } from './illustration-layout.js';
+import { assertImageCommand, directImageForMessage, IMAGE_MODEL_REQUIRED } from '../../../utils/image-generation-command.ts';
+import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { imageReplyLayout, illustrationDimensions } from './illustration-layout.ts';
 
 export function createImageReply({ repository, getProfile, makeId = () => crypto.randomUUID() }: ImageReplyDependencies) {
   return ({ run, profile, modelRun, assertOwner }: ImageReplyOptions) => run.execute(async () => {

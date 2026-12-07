@@ -1,4 +1,4 @@
-import type { ModelGateway } from '../../../app/model-gateway.js';
+import type { ModelGateway } from '../../../app/model-gateway.ts';
 import type { Attachment, Conversation, Message } from '../../../types/domain.ts';
 
 type LegacyTitleMessage = Message & { images?: readonly unknown[] };
@@ -25,8 +25,8 @@ export interface ConversationAutoTitleOptions {
 }
 type Job = { controller: AbortController; completedTurns: number; token: symbol };
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { stripAutoVisualFromConversation } from '../../../utils/attachments.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { stripAutoVisualFromConversation } from '../../../utils/attachments.ts';
 
 export const AUTO_TITLE_MILESTONE_TURNS = Object.freeze([1, 3, 6, 10]);
 export const AUTO_TITLE_SWITCH_MIN_DELTA = 2;

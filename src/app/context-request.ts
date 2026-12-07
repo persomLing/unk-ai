@@ -3,8 +3,8 @@ import type { fitMessagesToBudget } from '../utils/context.ts';
 
 type RequestMessages = Parameters<typeof fitMessagesToBudget>[1];
 
-import { estimateMessagesTokens, trimTextToTokenBudget } from '../utils/context.js';
-import { inputTokenBudget } from '../utils/token-usage.js';
+import { estimateMessagesTokens, trimTextToTokenBudget } from '../utils/context.ts';
+import { inputTokenBudget } from '../utils/token-usage.ts';
 
 export function providerContextMessage(block: Pick<CollectedContextBlock, 'providerId' | 'content' | 'source' | 'trust' | 'truncated'>, maxTokens?: number): { role: 'user'; content: string } {
   const heading = `[补充资料 ${JSON.stringify({ provider: block.providerId, source: block.source, truncated: block.truncated })}]\n`;

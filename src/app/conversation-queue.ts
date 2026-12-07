@@ -1,4 +1,4 @@
-import type { ConversationState, QueueItem, SubmissionOptions } from './conversation-service.js';
+import type { ConversationState, QueueItem, SubmissionOptions } from './conversation-service.ts';
 
 interface QueueOptions {
   state?: Pick<ConversationState, 'conversation' | 'messageQueue'>;

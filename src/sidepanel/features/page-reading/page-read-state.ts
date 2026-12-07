@@ -5,7 +5,7 @@ type PageReadTarget = ReadableTab & { conversationId?: string };
 type PageReadStatus = 'reading' | 'read' | 'failed' | 'stopped';
 export type PageReadActivity = { target: PageReadTarget; status: PageReadStatus };
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
 
 /** Presentation state belongs to one read; a late completion cannot replace a newer read. */
 export function createPageReadState({ onChange = () => {} }: { onChange?: (activity: PageReadActivity | null) => void } = {}) {

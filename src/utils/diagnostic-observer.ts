@@ -1,5 +1,5 @@
 import type { Conversation, Message, TurnRef } from '../types/domain.ts';
-import type { DiagnosticContext, DiagnosticData, DiagnosticErrorDetails, DiagnosticInput } from './diagnostic-schema.js';
+import type { DiagnosticContext, DiagnosticData, DiagnosticErrorDetails, DiagnosticInput } from './diagnostic-schema.ts';
 
 type DiagnosticRecorder = ((event: DiagnosticInput) => unknown) | null | undefined;
 interface DiagnosticFailureInput { name?: string; message?: unknown; code?: string; reason?: string; httpStatus?: number; status?: number }
@@ -162,9 +162,9 @@ export function createApplicationDiagnostics({ record, runner, repository, now =
           data: { ...data, ...evidence, durationMs: Math.max(0, now() - started) } });
         return result;
       } catch (error) {
-        safeDiagnostic(record, { event: `${event}.${error?.name === 'AbortError' ? 'cancelled' : 'failed'}`, source, context,
-          level: error?.name === 'AbortError' ? 'info' : 'error',
-          data: { ...data, durationMs: Math.max(0, now() - started) }, error: diagnosticFailure(error) });
+        safeDiagnostic(record, { event: `${event}.${(error as Error)?.name === 'AbortError' ? 'cancelled' : 'failed'}`, source, context,
+          level: (error as Error)?.name === 'AbortError' ? 'info' : 'error',
+          data: { ...data, durationMs: Math.max(0, now() - started) }, error: diagnosticFailure(error as Parameters<typeof diagnosticFailure>[0]) });
         throw error;
       }
     };

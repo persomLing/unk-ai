@@ -3,9 +3,9 @@ interface CodeCopyOptions {
   notify: (message: string, kind: 'error') => unknown;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { icon } from '../../icons.js';
-import { showCopied } from './copy-feedback.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { icon } from '../../icons.ts';
+import { showCopied } from './copy-feedback.ts';
 
 const pending = new WeakSet<HTMLButtonElement>();
 

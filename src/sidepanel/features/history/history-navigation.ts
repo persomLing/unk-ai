@@ -16,7 +16,7 @@ export interface HistoryNavigationContext {
   commit(operation: () => void): void;
 }
 
-import { awaitWithAbort } from '../../../utils/abortable.js';
+import { awaitWithAbort } from '../../../utils/abortable.ts';
 
 export const LAST_ACTIVE_CONVERSATION_KEY = 'lastActiveConversationId';
 

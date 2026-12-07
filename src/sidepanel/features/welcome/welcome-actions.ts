@@ -1,7 +1,7 @@
 import type { PageTarget } from '../../../types/domain.ts';
 import type { WelcomeTopic } from './topic-preferences.ts';
-import { normalizeDraftSource } from './draft-source.js';
-import { welcomePromptsFor } from './welcome-prompts.js';
+import { normalizeDraftSource } from './draft-source.ts';
+import { welcomePromptsFor } from './welcome-prompts.ts';
 
 interface WelcomeActionOptions {
   state: {

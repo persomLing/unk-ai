@@ -1,9 +1,9 @@
 type FetchOptions = { signal?: AbortSignal; deadlineAt?: number };
 type SearchOptions = FetchOptions & { maxResults?: number };
 
-import { requestPublicResearchPage } from '../../../utils/public-research-request.js';
-import { publicResearchUrl } from '../../../utils/public-research-url.js';
-import { parseSearchResults } from './web-research.js';
+import { requestPublicResearchPage } from '../../../utils/public-research-request.ts';
+import { publicResearchUrl } from '../../../utils/public-research-url.ts';
+import { parseSearchResults } from './web-research.ts';
 
 const MAX_BODY_CHARS = 8000;
 

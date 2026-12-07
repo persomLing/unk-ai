@@ -32,8 +32,8 @@ import {
 import { LabelLayout, LegacyGridContainLabel } from 'echarts/features';
 import { SVGRenderer } from 'echarts/renderers';
 import DOMPurify from 'dompurify';
-import { recommendedChartHeight } from './chart-spec.js';
-import { buildEChartsOption, EXPORT_CHART_PALETTE } from './chart-option.js';
+import { recommendedChartHeight } from './chart-spec.ts';
+import { buildEChartsOption, EXPORT_CHART_PALETTE } from './chart-option.ts';
 
 echarts.use([
   LineChart,
@@ -60,8 +60,8 @@ echarts.use([
 ]);
 
 
-import type { ChartSpec } from './chart-spec.js';
-import type { ChartPalette } from './chart-option.js';
+import type { ChartSpec } from './chart-spec.ts';
+import type { ChartPalette } from './chart-option.ts';
 type Dimensions = { width?: number; height?: number };
 type RenderOptions = Dimensions & { palette?: ChartPalette };
 

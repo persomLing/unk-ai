@@ -1,6 +1,6 @@
-import type { ConversationDirectoryHandle } from './local-directory.js';
-import type { DiagnosticBatch, DiagnosticEntry, DiagnosticState, DiagnosticStore } from './diagnostic-store.js';
-import type { DiagnosticErrorDetails, DiagnosticInput, StoredDiagnostic } from './diagnostic-schema.js';
+import type { ConversationDirectoryHandle } from './local-directory.ts';
+import type { DiagnosticBatch, DiagnosticEntry, DiagnosticState, DiagnosticStore } from './diagnostic-store.ts';
+import type { DiagnosticErrorDetails, DiagnosticInput, StoredDiagnostic } from './diagnostic-schema.ts';
 
 interface DiagnosticLogOptions {
   now?: () => number; store?: DiagnosticStore; appVersion?: string;
@@ -23,15 +23,15 @@ interface DiagnosticsCoverage {
   associationsTruncated?: boolean;
 }
 
-import { getConversationDirectoryHandle } from './local-directory.js';
-import { awaitWithTimeout } from './abortable.js';
-import { createDiagnosticStore, emptyDiagnosticState } from './diagnostic-store.js';
-import { cleanDiagnosticDirectory, readDiagnosticDirectory, writeDiagnosticBatch } from './diagnostic-directory.js';
+import { getConversationDirectoryHandle } from './local-directory.ts';
+import { awaitWithTimeout } from './abortable.ts';
+import { createDiagnosticStore, emptyDiagnosticState } from './diagnostic-store.ts';
+import { cleanDiagnosticDirectory, readDiagnosticDirectory, writeDiagnosticBatch } from './diagnostic-directory.ts';
 import {
   DIAGNOSTIC_VERSION, DIAGNOSTIC_RETENTION_DAYS, DIAGNOSTIC_FORMAT, DIAGNOSTIC_BUNDLE_FORMAT,
   beijingDate, oldestDiagnosticDate, diagnosticError, hashDiagnosticId,
   sanitizeDiagnosticEvent, sanitizeDiagnosticError, snapshotDiagnosticInput, validateStoredDiagnostic,
-} from './diagnostic-schema.js';
+} from './diagnostic-schema.ts';
 
 const bytesOf = (value: unknown): number => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value)).length;
 
@@ -356,7 +356,7 @@ export function createDiagnosticLogService(options: DiagnosticLogOptions = {}) {
       events = disk.events;
     } catch (error) {
       coverage.partial = true;
-      coverage.reasons.push(sanitizeDiagnosticError(error)?.reason || 'unknown');
+      coverage.reasons.push(sanitizeDiagnosticError(error as Parameters<typeof sanitizeDiagnosticError>[0])?.reason || 'unknown');
     }
     // Pending records survive unavailable folders and are useful in the diagnostic bundle.
     events.push(...state.entries.filter(entry => entry.date === selectedDate).map(entry => entry.record));

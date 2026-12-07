@@ -20,7 +20,7 @@ type Snapshot = Pick<OpenQuoteOptions, 'ownerConversationId' | 'isCurrent' | 'on
   selection: ArticleSelection; rect: Anchor; owner: HTMLElement | null };
 type Editing = Snapshot & { getAnchorRect?: OpenQuoteOptions['getAnchorRect']; returnFocus: Element | null };
 
-import { captureArticleSelection, articleSelectionBelongsTo, normalizeArticleSelection } from './article-selection.js';
+import { captureArticleSelection, articleSelectionBelongsTo, normalizeArticleSelection } from './article-selection.ts';
 
 /** Local reference controls own no model request or conversation persistence. */
 export function createArticleSelectionMenu({ document = globalThis.document, root,

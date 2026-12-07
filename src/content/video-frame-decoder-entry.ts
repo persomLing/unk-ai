@@ -9,9 +9,9 @@ type DecoderResult =
   | ({ type: 'done' } & Awaited<ReturnType<typeof scanVideoFrames>>)
   | { type: 'error'; code: string };
 
-import { captureVideoStreamFrame, scanVideoFrames } from './video-frame-decoder.js';
-import { VIDEO_DECODER_PORT, bilibiliHostOrigin, isScanToken } from '../sidepanel/features/video-notes/video-scan-protocol.js';
-import { awaitWithAbort } from '../utils/abortable.js';
+import { captureVideoStreamFrame, scanVideoFrames } from './video-frame-decoder.ts';
+import { VIDEO_DECODER_PORT, bilibiliHostOrigin, isScanToken } from '../sidepanel/features/video-notes/video-scan-protocol.ts';
+import { awaitWithAbort } from '../utils/abortable.ts';
 
 if (!globalThis.unkAiFrameDecoderInstalled && bilibiliHostOrigin(location.href)) {
   globalThis.unkAiFrameDecoderInstalled = true;

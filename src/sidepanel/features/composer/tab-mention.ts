@@ -10,7 +10,7 @@ interface MentionPaletteOptions<T extends MentionTab> {
   cacheTtlMs?: number;
 }
 
-import { icon } from '../../icons.js';
+import { icon } from '../../icons.ts';
 
 const MENTION_TRIGGER_RE = /(?:^|[\s([{"'「【（，。！？；：])@([^\s@]*)$/;
 
@@ -233,7 +233,7 @@ export function createTabMentionPalette<T extends MentionTab>({
       if (disposed || token !== openToken) return;
       loading = false;
       lastLoadedAt = 0;
-      loadError = error?.message || '读取标签页列表失败';
+      loadError = (error as Error | null | undefined)?.message || '读取标签页列表失败';
       items = [];
       render();
     }

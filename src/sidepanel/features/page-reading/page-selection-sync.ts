@@ -9,8 +9,8 @@ type LocationOptions = {
   onNotify?: (message: string, kind?: string) => void; timeoutMs?: number;
 };
 
-import { normalizePageUrl } from './page-source.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { normalizePageUrl } from './page-source.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 /**
  * Determine whether a captured webpage selection still belongs to the given active tab.

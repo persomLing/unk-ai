@@ -13,8 +13,8 @@ type CitationNavigatorOptions = {
   openOrFocusTab?: SwitchSourceTab | null; getAccentRgb?: (() => unknown) | null; onNotice?: (message: string, kind?: string) => void; timeoutMs?: number;
 };
 
-import { normalizePageUrl } from './page-source.js';
-import { awaitWithTimeout } from '../../../utils/abortable.js';
+import { normalizePageUrl } from './page-source.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 
 const CITATION_TOKEN_RE = /\[\[(?:p(\d+)|pdf:p(\d+)|(?:user-)?source-\d+)\]\]/g;
 const SKIP_ANCESTOR_SELECTOR = 'code, pre, a, button, .math-block, .katex, script, style';

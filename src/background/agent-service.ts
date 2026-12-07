@@ -91,25 +91,25 @@ type MetadataValue = ElementMetadata[keyof ElementMetadata];
 import {
   AGENT_ACTIONS,
   normalizeAgentAction,
-} from '../utils/agent-schema.js';
+} from '../utils/agent-schema.ts';
 import {
   agentPageError,
   getAgentSettings,
   getOriginGrant,
   getOriginGrants,
   originOf,
-} from '../utils/agent-permissions.js';
+} from '../utils/agent-permissions.ts';
 import {
   assessAgentAction,
   classifyElement,
-} from '../utils/agent-safety.js';
-import { combinePageEvidence } from '../utils/agent-evidence.js';
-import { createAgentRuntime } from '../utils/agent-runtime.js';
-import { createAgentUploadRegistry } from '../utils/agent-upload.js';
-import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
-import { recordDiagnostic } from '../utils/diagnostic-log.js';
-import { createAgentDiagnosticReporter, agentDiagnosticError } from '../utils/agent-diagnostics.js';
-import { withPageDebugger } from './network-reading-service.js';
+} from '../utils/agent-safety.ts';
+import { combinePageEvidence } from '../utils/agent-evidence.ts';
+import { createAgentRuntime } from '../utils/agent-runtime.ts';
+import { createAgentUploadRegistry } from '../utils/agent-upload.ts';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { recordDiagnostic } from '../utils/diagnostic-log.ts';
+import { createAgentDiagnosticReporter, agentDiagnosticError } from '../utils/agent-diagnostics.ts';
+import { withPageDebugger } from './network-reading-service.ts';
 
 const AGENT_SCANNER_FILES = ['content/agent-scanner.js'];
 const AGENT_READER_FILES = ['content/extractor.js'];
@@ -224,7 +224,7 @@ export async function pauseAgentTask(message: Identity, { cancelled = false, exp
   try {
     await awaitWithTimeout(interruption, { timeoutMs: INTERRUPT_TIMEOUT, message: '任务已在本地停止，但后台暂停记录尚未确认。' });
   } catch (error) {
-    if (error?.name === 'TimeoutError') throw Object.assign(new Error(error.message, { cause: error }), { code: 'ERR_TASK_PAUSE_UNCONFIRMED' });
+    if ((error as Error)?.name === 'TimeoutError') throw Object.assign(new Error((error as Error).message, { cause: error }), { code: 'ERR_TASK_PAUSE_UNCONFIRMED' });
     throw error;
   }
   await cleanup;
@@ -321,7 +321,7 @@ async function verifyAuthority(tab: chrome.tabs.Tab | null, taskId: string, orig
       signal: lease.signal, timeoutMs: AUTHORITY_TIMEOUT, message: '核对页面操作权限超时，未授权执行后续操作。',
     });
   } catch (error) {
-    if (error?.name === 'TimeoutError') throw Object.assign(new Error(error.message, { cause: error }), { code: 'ERR_AGENT_PERMISSION_TIMEOUT' });
+    if ((error as Error)?.name === 'TimeoutError') throw Object.assign(new Error((error as Error).message, { cause: error }), { code: 'ERR_AGENT_PERMISSION_TIMEOUT' });
     throw error;
   }
   runtime.check(lease);
@@ -493,7 +493,7 @@ async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, le
   const { settings } = await boundary.wait(() => controlFor(tab, taskId), lease);
   let uploadReferences: UploadReferences = [];
   try { uploadReferences = uploadRegistry.list({ taskId, epoch: lease.epoch, tabId, url: tab.url, signal: lease.signal }); }
-  catch (error) { if (error?.code !== 'ERR_UPLOAD_SCOPE') throw error; }
+  catch (error) { if ((error as { code: string })?.code !== 'ERR_UPLOAD_SCOPE') throw error; }
   const grants = await boundary.wait(() => getOriginGrants(), lease);
   const origins = Object.entries(grants).filter(([, grant]) => grant.scope === 'always' || grant.taskId === taskId).map(([origin]) => origin);
   rememberTaskOrigins(lease, origins);
@@ -713,7 +713,7 @@ async function performAgentAction(message: AgentMessage = {} as AgentMessage, le
     diagnostic?.check('normalize');
     action = normalizeAgentAction({ action: message.action, args: message.args });
   } catch (error) {
-    return agentError('ERR_ACTION_INVALID', error.message || '动作参数无效。');
+    return agentError('ERR_ACTION_INVALID', (error as Error).message || '动作参数无效。');
   }
   if (action.action === AGENT_ACTIONS.navigate) {
     return navigateAgentPage({ ...message, args: action.args }, lease, diagnostic);
@@ -906,7 +906,7 @@ async function navigateAgentPage(message: AgentMessage = {} as AgentMessage, lea
     diagnostic?.check('normalize');
     action = normalizeAgentAction({ action: AGENT_ACTIONS.navigate, args: message.args });
   } catch (error) {
-    return agentError('ERR_ACTION_INVALID', error.message || '导航参数无效。');
+    return agentError('ERR_ACTION_INVALID', (error as Error).message || '导航参数无效。');
   }
   const targetOrigin = originOf(action.args.url);
   if (!targetOrigin) return agentError('ERR_ACTION_INVALID', '只允许导航到 http/https 地址。');
@@ -958,7 +958,7 @@ async function navigateAgentPage(message: AgentMessage = {} as AgentMessage, lea
     await chrome.tabs.update(message.tabId, { url: action.args.url });
     diagnostic?.check('execute', { status: 'completed', executionStatus: 'started' });
   } catch (error) {
-    if (error.code) throw error;
+    if ((error as { code: string }).code) throw error;
     return agentError('ERR_NAVIGATION_FAILED', '无法打开这个地址。');
   }
   clearSnapshot(message.tabId);
@@ -1076,7 +1076,7 @@ async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapsh
       }), lease);
     } catch (error) {
       boundary.check(lease);
-      if (!missingCaptureGrant(error)) throw error;
+      if (!missingCaptureGrant(error as Parameters<typeof missingCaptureGrant>[0])) throw error;
       const beforeFallback = await verify();
       if (beforeFallback) return beforeFallback;
       // Only fixed main-document captures may acquire the already permitted debugger.
@@ -1112,12 +1112,12 @@ async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapsh
       ...(captureGeometry ? { viewport: captureGeometry.viewport, scrollY: captureGeometry.scrollY } : {}) } : {}) };
   } catch (error) {
     if (lease.signal?.aborted) return agentError('ERR_TASK_PAUSED', '截图期间任务已暂停。');
-    if (error?.code === 'NETWORK_DEBUGGER_BUSY') return agentError('ERR_CAPTURE_DEBUGGER_BUSY', '本页调试器正在读取，局部截图暂不可用。');
-    if (error?.code === 'NETWORK_DEBUGGER_TIMEOUT' || error?.code === 'ERR_CAPTURE_TIMEOUT') {
+    if ((error as { code: string })?.code === 'NETWORK_DEBUGGER_BUSY') return agentError('ERR_CAPTURE_DEBUGGER_BUSY', '本页调试器正在读取，局部截图暂不可用。');
+    if ((error as { code: string })?.code === 'NETWORK_DEBUGGER_TIMEOUT' || (error as { code: string })?.code === 'ERR_CAPTURE_TIMEOUT') {
       return agentError('ERR_CAPTURE_TIMEOUT', '页面截图超过三秒等待上限，已停止本次截图。');
     }
-    if (/^ERR_(?:ORIGIN_NOT_ALLOWED|CONTROL_DISABLED|PAGE_CHANGED|SNAPSHOT_EXPIRED|TAB_NOT_ACTIVE|TASK_PAUSED|TASK_CANCELLED|TAB_NOT_FOUND|PAGE_RESTRICTED)$/.test(error?.code || '')) {
-      return agentError(error.code, error.message);
+    if (/^ERR_(?:ORIGIN_NOT_ALLOWED|CONTROL_DISABLED|PAGE_CHANGED|SNAPSHOT_EXPIRED|TAB_NOT_ACTIVE|TASK_PAUSED|TASK_CANCELLED|TAB_NOT_FOUND|PAGE_RESTRICTED)$/.test((error as { code: string })?.code || '')) {
+      return agentError((error as { code: string }).code, (error as Error).message);
     }
     return agentError('ERR_CAPTURE_FAILED', '浏览器没有允许截图。');
   }
@@ -1633,8 +1633,8 @@ export async function handleAgentMessage(message: AgentMessage, sendResponse: (r
       const execute = () => runtime.run(message, async lease => {
         try { return actionResult(await runner(lease)); }
         catch (error) {
-          return actionResult(agentError(error?.code || 'ERR_AGENT_FAILED', error?.message || '浏览器 Agent 操作失败。',
-            error?.origin ? { origin: error.origin } : {}));
+          return actionResult(agentError((error as { code: string })?.code || 'ERR_AGENT_FAILED', (error as Error)?.message || '浏览器 Agent 操作失败。',
+            (error as { origin?: string })?.origin ? { origin: (error as { origin?: string }).origin } : {}));
         }
       }, {
         action: ['AGENT_ACT', 'AGENT_NAVIGATE', 'AGENT_WAIT'].includes(type!),
@@ -1645,8 +1645,8 @@ export async function handleAgentMessage(message: AgentMessage, sendResponse: (r
     sendResponse(completed(result as AgentActionResult));
   } catch (error) {
     sendResponse(completed(agentError(
-      type === 'AGENT_CAPTURE' && error?.code === 'ERR_TASK_CANCELLED' ? 'ERR_TASK_PAUSED' : error?.code || 'ERR_AGENT_FAILED',
-      error?.message || '浏览器 Agent 操作失败。',
+      type === 'AGENT_CAPTURE' && (error as { code: string })?.code === 'ERR_TASK_CANCELLED' ? 'ERR_TASK_PAUSED' : (error as { code: string })?.code || 'ERR_AGENT_FAILED',
+      (error as Error)?.message || '浏览器 Agent 操作失败。',
     )));
   } finally {
     boundary?.dispose();

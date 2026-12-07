@@ -1,7 +1,7 @@
 type ThemeDocument = Pick<Document, 'documentElement' | 'defaultView'>;
 type ThemeButton = Pick<HTMLElement, 'dataset' | 'innerHTML' | 'title' | 'setAttribute'>;
 
-import { icon } from '../sidepanel/icons.js';
+import { icon } from '../sidepanel/icons.ts';
 
 export function paintTheme(document: ThemeDocument, button: ThemeButton | null | undefined, value: unknown): void {
   const theme = value === 'dark' ? 'dark' : 'light';

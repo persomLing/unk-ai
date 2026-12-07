@@ -1,5 +1,5 @@
 import type { Conversation, ImageAttachment } from '../types/domain.ts';
-import type { ConversationDirectoryHandle, IterableDirectoryHandle } from './local-directory.js';
+import type { ConversationDirectoryHandle, IterableDirectoryHandle } from './local-directory.ts';
 
 interface ImagePath { filename: string; hash: string; mime: string }
 interface DirectoryOptions { directoryHandle?: ConversationDirectoryHandle | null }
@@ -16,8 +16,8 @@ interface ImageSweepReport { deleted: number; failed: number; skipped: boolean; 
 interface ImageSweepCandidates { imagesDir: FileSystemDirectoryHandle; unreferenced: string[] }
 type ImageScan = (ImageSweepReport & { imagesDir?: undefined }) | ImageSweepCandidates;
 
-import { awaitWithAbort, awaitWithTimeout } from './abortable.js';
-import { stripAutoVisualFromConversation } from './attachments.js';
+import { awaitWithAbort, awaitWithTimeout } from './abortable.ts';
+import { stripAutoVisualFromConversation } from './attachments.ts';
 
 export const IMAGE_STORAGE_VERSION = 1;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -106,7 +106,7 @@ async function writeImage(directory: FileSystemDirectoryHandle, path: ImagePath,
     await readImage(directory, path);
     return;
   } catch (error) {
-    if (error.name !== 'NotFoundError' && !/本地图片.*(?:为空|变化|损坏)/.test(error.message)) throw error;
+    if ((error as Error).name !== 'NotFoundError' && !/本地图片.*(?:为空|变化|损坏)/.test((error as Error).message)) throw error;
   }
   const file = await directory.getFileHandle(path.filename, { create: true });
   const writable = await file.createWritable();
@@ -148,7 +148,7 @@ export async function externalizeConversationImages(conversation: Conversation, 
       delete attachment.dataUrl;
       delete attachment.loadError;
     } catch (error) {
-      throw new Error(`保存图片“${attachment.name || '图片'}”失败：${error.message || '原图片文件不可用'}`);
+      throw new Error(`保存图片“${attachment.name || '图片'}”失败：${(error as Error).message || '原图片文件不可用'}`);
     }
   }
   return copy;
@@ -174,7 +174,7 @@ export async function hydrateConversationImages(conversation: Conversation, { di
       attachment.dataUrl = await reads.get(attachment.imagePath!);
       delete attachment.loadError;
     } catch (error) {
-      attachment.loadError = `无法读取图片“${attachment.name || '图片'}”（${attachment.imagePath}）：${error.name === 'NotFoundError' ? '原图片文件缺失，请恢复 images 文件夹或重新添加图片。' : error.message || '文件不可用'}`;
+      attachment.loadError = `无法读取图片“${attachment.name || '图片'}”（${attachment.imagePath}）：${(error as Error).name === 'NotFoundError' ? '原图片文件缺失，请恢复 images 文件夹或重新添加图片。' : (error as Error).message || '文件不可用'}`;
     }
   }));
   return copy;
@@ -220,7 +220,7 @@ async function scanUnusedConversationImages({ directoryHandle, getLiveRoots, sig
   try {
     imagesDir = await directoryHandle.getDirectoryHandle('images');
   } catch (error) {
-    if (error?.name === 'NotFoundError') return { deleted: 0, failed: 0, skipped: false };
+    if ((error as Error)?.name === 'NotFoundError') return { deleted: 0, failed: 0, skipped: false };
     return { deleted: 0, failed: 0, skipped: true, reason: 'images-unreadable' };
   }
 
@@ -256,7 +256,7 @@ async function scanUnusedConversationImages({ directoryHandle, getLiveRoots, sig
   try {
     conversationsDir = await directoryHandle.getDirectoryHandle('conversations');
   } catch (error) {
-    if (error?.name !== 'NotFoundError') {
+    if ((error as Error)?.name !== 'NotFoundError') {
       return { deleted: 0, failed: 0, skipped: true, reason: 'conversations-unreadable' };
     }
   }
@@ -298,7 +298,7 @@ export async function pruneUnusedConversationImages(options: ImageSweepOptions =
       await scan.imagesDir.removeEntry(filename);
       deleted += 1;
     } catch (error) {
-      if (error?.name !== 'NotFoundError') failed += 1;
+      if ((error as Error)?.name !== 'NotFoundError') failed += 1;
     }
   }
   return { deleted, failed, skipped: false };

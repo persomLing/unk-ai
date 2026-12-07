@@ -1,5 +1,5 @@
-import type { Conversation, Message, PageSource } from '../../../types/domain.js';
-import type { AgentTurn } from '../../../utils/agent-conversation.js';
+import type { Conversation, Message, PageSource } from '../../../types/domain.ts';
+import type { AgentTurn } from '../../../utils/agent-conversation.ts';
 
 export type AgentTurnUpdate = AgentTurn & { sources?: PageSource[]; errorMessage?: string; errorDetail?: string; errorCode?: string };
 type AgentTimelineMessage = Message & { agent: AgentTurn };
@@ -26,7 +26,7 @@ import {
   agentTurnForMessage,
   ensureAgentTurnMessage,
   fallbackAgentSummary,
-} from '../../../utils/agent-conversation.js';
+} from '../../../utils/agent-conversation.ts';
 
 const finalStatus = { finished: 'complete', failed: 'error', cancelled: 'stopped' };
 const terminal = (message: Message | null | undefined) => Boolean(finalStatus[message?.agent?.status as keyof typeof finalStatus])

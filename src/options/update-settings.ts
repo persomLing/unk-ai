@@ -1,12 +1,12 @@
-import type { GitHubUpdate } from './github-update.js';
+import type { GitHubUpdate } from './github-update.ts';
 interface UpdateSettingsOptions {
   root: HTMLElement;
   runtime: Pick<typeof chrome.runtime, 'getManifest' | 'getURL' | 'reload'>;
   win?: Window & { showDirectoryPicker?: (options: { id: string; mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle> };
 }
 
-import { checkGitHubUpdate, fetchUpdateArchive, RELEASES_URL } from './github-update.js';
-import { unpackUpdate, verifyInstallDirectory, writeUnpackedUpdate } from './unpacked-update.js';
+import { checkGitHubUpdate, fetchUpdateArchive, RELEASES_URL } from './github-update.ts';
+import { unpackUpdate, verifyInstallDirectory, writeUnpackedUpdate } from './unpacked-update.ts';
 
 export function installUpdateSettings({ root, runtime, win = window }: UpdateSettingsOptions): () => void {
   const installed = runtime.getManifest() as chrome.runtime.ManifestV3;
@@ -50,7 +50,7 @@ export function installUpdateSettings({ root, runtime, win = window }: UpdateSet
       if (!update) status('已是最新正式版本。', 'success');
       else status(canInstall ? `发现 v${update.version}。更新时请选择 Chrome 当前加载的扩展文件夹。`
         : `发现 v${update.version}。可以下载新版安装包。`, 'success');
-    } catch (error) { status(error?.name === 'TimeoutError' ? '检查更新超时，请稍后重试。' : error.message || '无法检查更新。', 'error'); }
+    } catch (error) { status((error as Error | null | undefined)?.name === 'TimeoutError' ? '检查更新超时，请稍后重试。' : (error as Error).message || '无法检查更新。', 'error'); }
     finally { busy = false; if (!lifetime.signal.aborted) paint(); }
   }
 
@@ -82,8 +82,8 @@ export function installUpdateSettings({ root, runtime, win = window }: UpdateSet
         runtime.reload();
       });
     } catch (error) {
-      if (error?.name === 'AbortError') status('已取消更新。');
-      else status(error?.name === 'TimeoutError' ? '更新等待超时，可以下载安装包手动更新。' : error.message || '安装更新失败。', 'error');
+      if ((error as Error | null | undefined)?.name === 'AbortError') status('已取消更新。');
+      else status((error as Error | null | undefined)?.name === 'TimeoutError' ? '更新等待超时，可以下载安装包手动更新。' : (error as Error).message || '安装更新失败。', 'error');
     } finally { busy = false; if (!lifetime.signal.aborted) paint(); }
   }
 

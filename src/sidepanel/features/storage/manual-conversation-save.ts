@@ -14,8 +14,8 @@ interface ManualSaveOptions {
   signal?: AbortSignal;
 }
 
-import { awaitWithTimeout } from '../../../utils/abortable.js';
-import { stripAutoVisualFromConversation } from '../../../utils/attachments.js';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { stripAutoVisualFromConversation } from '../../../utils/attachments.ts';
 
 const persistTimeout = '等待保存超时，请核对原对话的同步状态。';
 
