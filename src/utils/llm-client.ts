@@ -66,7 +66,7 @@ interface ChatRequestBody {
   temperature?: NumericOption;
   reasoning_effort?: string;
   stream_options?: { include_usage: true };
-  tools?: ToolDefinition[];
+  tools?: readonly ToolDefinition[];
   tool_choice?: ToolChoice;
 }
 
@@ -97,7 +97,7 @@ interface StreamOptions extends TextOptions {
   onReasoning?: ReasoningCallback;
   onUsage?: UsageCallback;
   includeUsage?: boolean;
-  tools?: ToolDefinition[];
+  tools?: readonly ToolDefinition[];
   toolChoice?: ToolChoice;
 }
 type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
@@ -193,7 +193,7 @@ type ModelPayload = Partial<Record<'id' | 'name' | 'display_name' | 'description
   generation?: { temperature?: unknown };
 };
 type ModelListPayload = ModelPayload[] | { data?: ModelPayload[]; models?: ModelPayload[] };
-type AgentOptions = TextOptions & { tools?: ToolDefinition[] };
+type AgentOptions = TextOptions & { tools?: readonly ToolDefinition[] };
 type ImageOptions = TransportOptions & { model?: string; prompt?: string; size?: string; referenceImage?: unknown };
 
 function notifyDiagnostic(observer: DiagnosticObserver | undefined, event: DiagnosticEvent): void {

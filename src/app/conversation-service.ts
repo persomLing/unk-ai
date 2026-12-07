@@ -28,7 +28,7 @@ import { createConversationQueue } from './conversation-queue.js';
 import { mentionsPageVisual, shouldAutoCaptureViewport } from '../utils/visual-intent.js';
 
 
-import type { Attachment, BackgroundActiveReply, Conversation, ImageAttachment, Message, PageCommandRequest, PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, SelectionSource, TurnRef } from '../types/domain.ts';
+import type { Attachment, BackgroundActiveReply, Conversation, ImageAttachment, Message, PageCommandRequest, PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, TurnRef } from '../types/domain.ts';
 import type { AgentSlot, PageCommandDescriptor } from '../types/slots.ts';
 import type { ReadingPolicy } from '../utils/reading-plan.js';
 import type { ReferenceImageInput } from '../utils/agent-reference-images.js';
@@ -36,7 +36,6 @@ import type { Selection } from '../utils/selection.js';
 import type { ConversationRepository } from './conversation-repository.js';
 import type { ModelGateway, ModelRun } from './model-gateway.js';
 import type { TurnRunner, TurnRun } from './turn-runner.js';
-import type { CaptureTargetBoundary, PrepareReadingBoundary } from './retry-page-preparation.js';
 
 type Awaitable<T> = T | Promise<T>;
 type Tab = PageTarget & { id?: number; title?: string; favIconUrl?: string; windowId?: number };
@@ -144,16 +143,6 @@ type SupplementalReading = ReadingOptions & {
 type ReplyInput = { conversation: Conversation; assistant: Message; run: TurnRun; assertOwner(): void };
 type Observer = (input: ReplyInput) => Awaitable<unknown>;
 type ServiceListener = (event: { type: string } & Record<string, unknown>) => void;
-type CaptureSelectionVisuals = (options: {
-  selection: SelectionSource;
-  target: PageTarget | null;
-  profile: RequestProfile | undefined;
-  attachments: Attachment[];
-  signal: AbortSignal;
-  sendMessage: ConversationDependencies['browser']['sendMessage'];
-}) => Promise<ImageAttachment[]>;
-type EffectiveTurnAttachments = (items: Attachment[], skill: ConversationSkill | null | undefined,
-  options: { allowConversationSkill: boolean }) => Attachment[];
 type Fingerprint = (options: Required<Pick<SubmissionOptions, 'attachments' | 'agentTask' | 'pageContextEnabled' | 'readingPolicy' | 'readingOptions'>> & {
   text: string; selection: Selection | null;
 }) => string;
@@ -428,7 +417,7 @@ export function createConversationService(deps: ConversationDependencies) {
       : structuredClone(
         options.fromQueue
           ? options.attachments || []
-          : (effectiveTurnAttachments as EffectiveTurnAttachments)(state.attachments, state.conversationSkill, {
+          : effectiveTurnAttachments(state.attachments, state.conversationSkill, {
             allowConversationSkill: !command && !imageCommand && !agentTask && !fundMode,
           }),
       );
@@ -480,7 +469,7 @@ export function createConversationService(deps: ConversationDependencies) {
     }
     catch (error) { toast(error.message, 'error'); return; }
     // Capture the target at the click/queue event, before configuration or storage awaits.
-    const pageTargetPromise = command || independent || imageCommand ? Promise.resolve(null) : options.pageTargetPromise || (capturePageTarget as CaptureTargetBoundary)({
+    const pageTargetPromise = command || independent || imageCommand ? Promise.resolve(null) : options.pageTargetPromise || capturePageTarget({
       queryActiveTab: () => browser.queryActiveTab(),
       sendMessage: message => browser.sendMessage(message),
       bindDocument: agentTask || (pageContextEnabled && readingPolicy.scope !== 'none'),
@@ -677,7 +666,7 @@ export function createConversationService(deps: ConversationDependencies) {
       const intendedTab = command
         ? (commandRequest!.rejectionReason || commandRequest!.explicitTarget || commandRequest!.target?.documentId)
           ? (commandRequest!.target || null)
-          : await waitForPreparation((capturePageTarget as CaptureTargetBoundary)({
+          : await waitForPreparation(capturePageTarget({
             queryActiveTab: async () => ({ ...commandRequest!.target, id: commandRequest!.target!.tabId }),
             sendMessage: message => browser.sendMessage(message), signal: submissionController.signal,
           }), '确认原视频页面超时，请重试。')
@@ -882,7 +871,7 @@ export function createConversationService(deps: ConversationDependencies) {
           const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
           setAssistantPhase(earlyAssistantMessage, 'reading');
           if (repository) readingPolicy = { ...readingPolicy, scope: 'page' };
-          requestPage = await (preparePageReading as unknown as PrepareReadingBoundary)(content, {
+          requestPage = await preparePageReading(content, {
             target, readingPolicy, signal: submissionController.signal,
             readPage: ({ target: readTarget, signal, timeoutMs }) => readCurrentPageForRequest(content, {
               target: readTarget, repository, deep: !deps.enhancePageReading && options.deep === true, signal, timeoutMs,
@@ -913,7 +902,7 @@ export function createConversationService(deps: ConversationDependencies) {
       const visualPage = requestPage;
       if (webSelection?.visuals?.length && !savedSelectedImages.length) {
         setAssistantPhase(earlyAssistantMessage, 'reading');
-        const selectedImages = await (captureSelectionVisuals as unknown as CaptureSelectionVisuals)({ selection: webSelection,
+        const selectedImages = await captureSelectionVisuals({ selection: webSelection,
           target: requestPage || intendedTab, profile: profiles.get(submissionOwner.runId), attachments,
           sendMessage: message => browser.sendMessage(message), signal: submissionController.signal });
         assertSubmission();
@@ -1255,7 +1244,7 @@ export function createConversationService(deps: ConversationDependencies) {
         assertImageAttachmentsAvailable(existing);
         const captured = retainedSelectionVisuals(retained.user.selection, existing);
         if (!captured.length) {
-          const images = await (captureSelectionVisuals as unknown as CaptureSelectionVisuals)({ selection: retained.user.selection, target,
+          const images = await captureSelectionVisuals({ selection: retained.user.selection, target,
             profile: fixedProfile, attachments: existing, signal: submissionController.signal,
             sendMessage: message => browser.sendMessage(message) });
           assertCurrent();

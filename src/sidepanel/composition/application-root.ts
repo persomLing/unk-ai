@@ -1,4 +1,4 @@
-import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, PageTarget, ProviderConfig, RequestProfile, TurnRef } from '../../types/domain.ts';
+import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, ProviderConfig, RequestProfile } from '../../types/domain.ts';
 import type { AgentSlot, ContextProviderDescriptor } from '../../types/slots.ts';
 import type { loadConversation as loadStoredConversation, saveConversationByStorage, updateConversationByStorage } from '../../utils/conversation-store.js';
 
@@ -41,26 +41,15 @@ type ApplicationListener = (event: ApplicationEvent) => void;
 type ApplicationState = ServiceDependencies['state'] & Parameters<typeof createContextService>[0]['state'] & { config?: Partial<ProviderConfig> | null };
 type ObservedStoragePort = 'ensureConversation' | 'ensureConfigured' | 'getDirectoryInfo' | 'promoteTemporaryConversation';
 type StorageObservation = (...args: never[]) => unknown;
-type CaptureFrameInput = Partial<Pick<TurnRef, 'conversationId' | 'turnId' | 'runId'>> & { target?: PageTarget };
+type CaptureFrameInput = Parameters<typeof captureVideoStill>[1];
 type CaptureFrameOptions = Parameters<typeof captureVideoStill>[2];
-type CaptureFrameOutcome = { outcome?: string };
 type ResearchTransport = ReturnType<typeof createPublicResearchTransport>;
 type ResearchOptions = Omit<NonNullable<Parameters<typeof createResearchToolSession>[0]>, 'fallbackSearch' | 'fallbackFetch' | 'seedUrls'> & {
   fallbackSearch?: ResearchTransport['search'] | null;
   fallbackFetch?: ResearchTransport['fetch'] | null;
-  seedUrls?: string[];
+  seedUrls?: readonly string[];
 };
 type ResearchTools = (options?: ResearchOptions) => ReturnType<typeof createResearchToolSession>;
-interface VideoIllustrationOptions {
-  repository: ReturnType<typeof createConversationRepository>;
-  modelGateway: ModelGateway;
-  getConfig: () => Partial<ProviderConfig>;
-  captureFrame: (input: CaptureFrameInput, options?: CaptureFrameOptions) => Promise<CaptureFrameOutcome>;
-  isCurrent: (ref: Pick<TurnRef, 'conversationId'>) => boolean;
-  makeId?: () => string;
-  now?: () => number;
-  recordDiagnostic?: RecordDiagnostic;
-}
 type AutoTitleUpdate = { conversationId: string; title: string; autoTitle: NonNullable<Conversation['autoTitle']> };
 interface AutoTitleOptions {
   modelGateway: ModelGateway;
@@ -145,7 +134,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   isManuallyRenamed = () => false, onAutoTitleUpdated = () => {},
   readVideoTranscript = (target, options) => readTranscriptFromPort(browser?.connect, target, options),
   scanVideo = (offer, options) => scanVideoPage(browser?.connect, offer, options),
-  researchTools = createResearchToolSession as ResearchTools, fundTools = createFundToolSession, researchOptions = {}, recordDiagnostic = () => {}, nowMs = Date.now, ...ports }: SidepanelApplicationOptions) {
+  researchTools = createResearchToolSession, fundTools = createFundToolSession, researchOptions = {}, recordDiagnostic = () => {}, nowMs = Date.now, ...ports }: SidepanelApplicationOptions) {
   // Config loads after this composition and may change later. ChatService
   // checks the search setting from each turn's frozen model profile.
   const publicResearch = createPublicResearchTransport(researchOptions);
@@ -267,9 +256,8 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   const getIllustrationConfig = () => ({ ...state.config,
     selectedModelId: state.selectedModelId || state.config?.selectedModelId,
     selectedEffort: state.selectedEffort || state.config?.selectedEffort });
-  // These adapters still use JavaScript defaults whose inferred types omit their injected ports.
-  const videoIllustration = (createVideoIllustration as unknown as (options: VideoIllustrationOptions) => ReturnType<typeof createVideoIllustration>)({ repository, modelGateway, getConfig: getIllustrationConfig,
-    captureFrame: diagnostics.wrap((input: CaptureFrameInput, options?: CaptureFrameOptions) => captureVideoStill(browser?.connect, input, options) as Promise<CaptureFrameOutcome>, {
+  const videoIllustration = createVideoIllustration({ repository, modelGateway, getConfig: getIllustrationConfig,
+    captureFrame: diagnostics.wrap((input: CaptureFrameInput, options?: CaptureFrameOptions) => captureVideoStill(browser?.connect, input, options), {
       event: 'diagnostic', source: 'diagnostics', stage: 'capture',
       identify: input => ({ conversationId: input?.conversationId, turnId: input?.turnId, runId: input?.runId,
         tabId: input?.target?.tabId, documentId: input?.target?.documentId }),

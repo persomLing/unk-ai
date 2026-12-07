@@ -62,7 +62,7 @@ type ConversationReference = NonNullable<ReturnType<typeof normalizeSingleConver
 type Annotation = ConversationReference & { id: string; comment: string; commentOriginalLength: number; commentTruncated: boolean };
 type ConversationSelection = (ConversationReference | (Omit<ConversationReference, 'sourceVersion'> & {
   sourceVersion: 2; revision: number; annotations: Annotation[];
-})) & { webpageSelection?: PageSelection; tabId?: never; documentId?: never };
+})) & { webpageSelection?: PageSelection; tabId?: never; documentId?: never; visuals?: never };
 export type Selection = PageSelection | ConversationSelection;
 
 const MAX_SELECTION = 12000;

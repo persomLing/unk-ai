@@ -5,7 +5,7 @@ type ContextAttachment = (Attachment | { type: 'file'; name: string; dataUrl?: s
 type ConversationMessage = Omit<Message, 'attachments'> & { attachments?: ContextAttachment[]; researchEnabled?: boolean };
 type ContextConversation = Pick<Conversation, 'contextSummary'> & { messages: ConversationMessage[] };
 type RawPage = NonNullable<Parameters<typeof normalizePageContext>[0]> & { url: string; text: string; title: string; capturedAt?: string };
-type RequestOptions = { requireImages?: boolean; pendingUser?: ConversationMessage; imageGenerationAvailable?: boolean };
+type RequestOptions = { requireImages?: boolean; pendingUser?: Omit<ConversationMessage, 'id'> & { id?: string }; imageGenerationAvailable?: boolean };
 type ContextUsageOptions = RequestOptions & { extraMessages?: TokenMessage[]; tools?: unknown[]; maxTokens?: number; additionalInputTokens?: number };
 type RequestContentPart =
   | { type: 'text'; text: string }

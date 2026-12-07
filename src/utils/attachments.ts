@@ -90,7 +90,7 @@ function loadImage(source: string): Promise<DecodedImage> {
   });
 }
 
-async function prepareImage(file: File): Promise<ImageAttachment> {
+async function prepareImage(file: File): Promise<ImageAttachment & { size: number }> {
   const error = tooLarge(file.size, MAX_IMAGE_BYTES, '图片');
   if (error) throw error;
   const original = await readAsDataUrl(file);
@@ -256,7 +256,7 @@ async function prepareDocument(file: File): Promise<PreparedDocument> {
   };
 }
 
-export async function prepareAttachment(file: unknown, kind: string): Promise<ImageAttachment | PreparedDocument> {
+export async function prepareAttachment(file: unknown, kind: string): Promise<(ImageAttachment & { size: number }) | PreparedDocument> {
   if (!(file instanceof File)) throw new Error('没有选择文件。');
   if (kind === 'image') {
     const extension = extensionOf(file.name);
@@ -273,7 +273,7 @@ export function prepareImageDataUrl(dataUrl: unknown, {
   pageTitle = '',
   pageUrl = '',
   source = 'page-capture',
-} = {}): ImageAttachment {
+} = {}): ImageAttachment & { size: number } {
   const safe = safeAttachmentDataUrl(dataUrl);
   if (!safe) throw new Error('截图格式不受支持。');
   const comma = safe.indexOf(',');

@@ -5,7 +5,6 @@ import type { TurnRun } from './turn-runner.ts';
 import type { captureReadingHistory } from '../utils/reading-options.ts';
 
 type ActiveTab = NonNullable<Awaited<ReturnType<ConversationDependencies['browser']['queryActiveTab']>>>;
-type Browser = ConversationDependencies['browser'];
 type ReadingHistory = ReturnType<typeof captureReadingHistory>;
 type RetryMessage = Message & { readingOptions?: Parameters<typeof normalizeReadingOptions>[0] };
 type RetryContext = { target: ActiveTab | null; page: PageContext | null };
@@ -22,15 +21,6 @@ interface RetryPagePreparation {
   retainedPageForRetry(conversation: Conversation | null | undefined, question: Message | null | undefined): PageContext | null;
   needsPagePreparation(question: Message, retainedPage: PageContext | null | undefined): boolean | '' | undefined;
 }
-export type CaptureTargetBoundary = (options: Pick<Browser, 'queryActiveTab' | 'sendMessage'> & { bindDocument?: boolean; signal?: AbortSignal }) => Promise<ActiveTab | null>;
-export type PrepareReadingBoundary = (question: string, options: {
-  target: ActiveTab;
-  readingPolicy: ReturnType<typeof readingPolicyForRetry>;
-  signal?: AbortSignal;
-  readPage(options: { target?: ActiveTab | null; signal?: AbortSignal; timeoutMs?: number }): ReturnType<ConversationDependencies['readCurrentPageForRequest']>;
-  sendMessage: Browser['sendMessage'];
-  onPhase(phase: ReplyPhase): void;
-}) => Promise<PageContext | null>;
 
 import { awaitWithTimeout } from '../utils/abortable.js';
 import { pageSourceFor } from '../utils/turn-source.js';
@@ -83,7 +73,7 @@ export function createRetryPagePreparation({
     if (state.disablePageContext) throw pageSwitchOffError();
     const originalUrl = normalizePageUrl(question.pageSource?.url);
     if (!originalUrl) throw new Error('这条提问没有记录页面来源，请针对当前页面重新提问。');
-    const target = await waitWithTimeout((capturePageTarget as CaptureTargetBoundary)({
+    const target = await waitWithTimeout(capturePageTarget({
       queryActiveTab: () => browser.queryActiveTab(),
       sendMessage: (message: object) => browser.sendMessage(message), signal,
     }), {
@@ -130,7 +120,7 @@ export function createRetryPagePreparation({
     const content = question.displayContent || question.content || '';
     const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
     const readingPolicy = readingPolicyForRetry(question);
-    let page = await (preparePageReading as unknown as PrepareReadingBoundary)(content, {
+    let page: PageContext | null = await preparePageReading(content, {
       target, readingPolicy: repository ? { ...readingPolicy, scope: 'page' } : readingPolicy, signal,
       readPage: ({ target: readTarget, signal: readSignal, timeoutMs }) => readCurrentPageForRequest(content, {
         target: readTarget, repository, signal: readSignal, timeoutMs,

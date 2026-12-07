@@ -175,7 +175,7 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
         }
         if (value.type === 'error') {
           const mediaDenied = value.code === 'VIDEO_MEDIA_INACCESSIBLE';
-          error(videoError(mediaDenied ? value.code : 'VIDEO_DECODE_UNSUPPORTED', mediaDenied
+          error(videoError(mediaDenied ? value.code! : 'VIDEO_DECODE_UNSUPPORTED', mediaDenied
             ? 'B 站视频分片无法读取（可能受跨域、地区或访问限制）。'
             : '无法解码这个视频流；加密流或不兼容的编码/分片格式不受支持。'));
           return;

@@ -25,7 +25,7 @@ export interface ModelRequestOptions {
   temperature?: number | null;
   reasoningEffort?: string;
   messages?: readonly TokenMessage[];
-  tools?: ToolDefinition[];
+  tools?: readonly ToolDefinition[];
   toolChoice?: 'auto' | 'none';
   onDelta?: StreamOptions['onDelta'];
   onReasoning?: StreamOptions['onReasoning'];
@@ -63,7 +63,7 @@ type PurposeResult<P extends ModelPurpose> =
   : string;
 
 export type ModelRequestResult<O extends ModelRequestOptions> =
-  O extends { purpose: 'answer'; tools: ToolDefinition[] } ? ToolCompletion
+  O extends { purpose: 'answer'; tools: readonly ToolDefinition[] } ? ToolCompletion
   : O extends { purpose: 'answer' } ? 'tools' extends keyof O ? string | ToolCompletion : string
   : PurposeResult<O['purpose']>;
 

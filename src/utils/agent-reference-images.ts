@@ -29,7 +29,7 @@ export interface AgentReferenceImage extends ReferenceImageInput {
   mime: ReferenceImageMime;
   size: number;
   dataUrl: string;
-  capture?: ImageAttachment['capture'];
+  capture?: Extract<ImageAttachment['capture'], { image: CaptureMetadata['image'] }>;
 }
 
 type ReferenceMessagePart = { type: 'text'; text: string }
@@ -45,7 +45,7 @@ const positive = (value: number | undefined): value is number => Number.isFinite
 const nonnegative = (value: number | undefined): value is number => Number.isFinite(value) && value! >= 0 && value! <= 100000000;
 const fail = (message: string) => Object.assign(new Error(message), { code: 'ERR_AGENT_REFERENCE_IMAGE' });
 
-function captureMetadata(value: CaptureMetadata | null | undefined): NonNullable<ImageAttachment['capture']> | null {
+function captureMetadata(value: CaptureMetadata | null | undefined): NonNullable<AgentReferenceImage['capture']> | null {
   if (value == null) return null;
   if (value.version !== 1 || !Number.isInteger(value.tabId) || value.tabId < 0
     || !/^https?:\/\//i.test(value.url || '') || !positive(value.image?.width) || !positive(value.image?.height)) {
@@ -54,7 +54,7 @@ function captureMetadata(value: CaptureMetadata | null | undefined): NonNullable
   let url;
   try { url = new URL(value.url).href; } catch { throw fail('截图页面来源无效，请重新截图。'); }
   if (url.length > 2000) throw fail('截图页面地址过长，请重新选择图片。');
-  const result: NonNullable<ImageAttachment['capture']> = { version: 1, tabId: value.tabId, url,
+  const result: NonNullable<AgentReferenceImage['capture']> = { version: 1, tabId: value.tabId, url,
     ...(text(value.documentId, 200) ? { documentId: text(value.documentId, 200) } : {}),
     capturedAt: text(value.capturedAt, 80), image: { width: value.image.width, height: value.image.height } };
   if (positive(value.viewport?.width) && positive(value.viewport?.height)) result.viewport = { width: value.viewport.width, height: value.viewport.height };

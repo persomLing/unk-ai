@@ -2,6 +2,7 @@ import type { ConversationRepository } from '../app/conversation-repository.ts';
 import type { ContextProviderDescriptor } from '../types/slots.ts';
 import type { ModelGateway } from '../app/model-gateway.ts';
 import type { TurnRunner } from '../app/turn-runner.ts';
+import type { McpProxyResponse } from './mcp-proxy.ts';
 import type {
   BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, BackgroundReplyRequest,
   Conversation, Message, RequestProfile, RunStatus, TerminalRunStatus, TurnRef,
@@ -20,11 +21,7 @@ type StoredConversation = Conversation | null | undefined;
 type AssistantFields = Record<string, unknown>;
 type SerializedError = { name: string; message: string; code?: string };
 type ErrorInput = Partial<Record<keyof SerializedError, unknown>>;
-type FundSessionOptions = Parameters<typeof createFundToolSession>[0] & {
-  storage?: StorageReader;
-  transport?: ReturnType<typeof createDirectMcpProxyTransport>;
-};
-type FundTools = (options?: FundSessionOptions) => ReturnType<typeof createFundToolSession>;
+type FundTools = typeof createFundToolSession;
 type AutoTitleOptions = {
   modelGateway: ModelGateway;
   getProfile: () => RequestProfile;
@@ -142,7 +139,7 @@ function createDirectMcpProxyTransport({ execute = executeMcpProxyRequest, abort
           retryable: response.code === 'MCP_TIMEOUT' || response.code === 'MCP_NETWORK_ERROR',
         });
       }
-      return response;
+      return (response as McpProxyResponse) as Extract<McpProxyResponse, { status: number }>;
     } finally {
       signal?.removeEventListener?.('abort', onAbort);
     }
@@ -230,7 +227,7 @@ export function createBackgroundReplyService({
       ...options,
       storage: chrome?.storage?.local,
       transport: options?.transport || directMcpTransport,
-    } as FundSessionOptions);
+    });
 
   function pruneRecent() {
     const current = now();

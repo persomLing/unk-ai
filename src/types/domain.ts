@@ -74,8 +74,8 @@ export interface PageContext extends PageTarget {
   deepReading?: Record<string, unknown> | null;
   readingAssessment?: { version: 1; mode: ReadingMode; status: ReadingStatus; reason: string;
     rechecked: boolean; addedEvidence: boolean; attempted: 'deep'[]; gaps: string[];
-    visualRecommended: boolean; networkRecommended: boolean; note: string };
-  readingPolicy?: ReadingPolicy;
+    visualRecommended: boolean; networkRecommended: boolean; note: string } | null;
+  readingPolicy?: ReadingPolicy | null;
   networkReading?: { status: string; note: string; records: unknown[] } | null;
   videoPlayer?: Record<string, unknown>;
   viewportSlice?: Record<string, unknown>;
@@ -100,9 +100,19 @@ interface AttachmentBase {
   size: number;
 }
 
-export interface ImageAttachment extends AttachmentBase {
+export type IllustrationAspect = 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9';
+export interface IllustrationLayout { version: 1; aspectRatio: IllustrationAspect }
+export interface IllustrationPlacement { version: 1; anchor?: string; time?: number; ratio?: number }
+
+export interface ImageAttachment extends Omit<AttachmentBase, 'size'> {
   type: 'image';
+  size?: number;
   mime?: string;
+  generated?: boolean;
+  videoGenerated?: boolean;
+  videoFrame?: { time: number; cueId?: string; verified?: boolean };
+  placement?: IllustrationPlacement | null;
+  illustrationLayout?: IllustrationLayout | null;
   // Images stored in a data folder may carry only a path until hydrated.
   dataUrl?: string;
   imagePath?: string;
@@ -114,9 +124,13 @@ export interface ImageAttachment extends AttachmentBase {
   pageTitle?: string;
   pageUrl?: string;
   caption?: string;
+  figureId?: string;
+  section?: string[];
+  nearby?: string;
+  truncated?: boolean;
   scope?: string;
   fullPage?: boolean;
-  capture?: PageImageCapture;
+  capture?: PageImageCapture | SelectionImageCapture;
 }
 
 interface PageImageCapture extends PageTarget {
@@ -128,6 +142,13 @@ interface PageImageCapture extends PageTarget {
   viewport?: { width: number; height: number };
   scroll?: { x: number; y: number };
   crop?: { x: number; y: number; width: number; height: number; coordinateSpace: 'image' };
+}
+
+interface SelectionImageCapture extends PageTarget {
+  version: 1;
+  tabId: number;
+  url: string;
+  visual: { id: string; type: string; src: string };
 }
 
 interface DocumentAttachment extends AttachmentBase {

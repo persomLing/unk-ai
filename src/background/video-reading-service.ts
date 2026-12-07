@@ -166,7 +166,7 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
         }
       }
       check(session);
-      const part = session.parts![index];
+      const part = session.parts![index]!;
       const partUrl = videoPageUrl({ bvid: viewData.bvid, part });
       const video = biliVideoMetadata(viewRaw, partUrl);
       const playerUrl = 'https://api.bilibili.com/x/player/wbi/v2?aid=' + video.aid + '&cid=' + video.cid;

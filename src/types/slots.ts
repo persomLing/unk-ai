@@ -34,7 +34,7 @@ export interface ReadingSlot {
 }
 
 export type VisualDecision =
-  | { screenshot: false; scope: 'none'; reason: string }
+  | { screenshot: false; scope: 'none'; reason: string; direct?: never }
   | { screenshot: true; scope: 'page' | 'viewport'; reason: string; direct?: boolean };
 
 interface TextModelRun {
