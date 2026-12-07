@@ -1,4 +1,4 @@
-(function (root, factory) {
+(function (root: typeof globalThis | undefined, factory: () => UnkContentExtractor) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
   // The worker reinjects this file for a fresh read. Replace an older loaded
@@ -6,6 +6,15 @@
   if (root) root.__unkAiExtractor = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+
+  type ExtractNode = Node & Partial<Pick<HTMLElement, "attributes" | "children" | "getAttribute" | "getBoundingClientRect" | "hidden" | "isContentEditable" | "querySelectorAll" | "style" | "tagName">> & Partial<Pick<HTMLInputElement, "indeterminate" | "checked">> & Partial<Pick<HTMLOptionElement, "selected">> & { data?: string };
+  type SearchRoot = { querySelectorAll?: ParentNode["querySelectorAll"] };
+  type TextBuffer = { text: string; code: boolean; cell: boolean };
+  type StructureLimits = Record<UnkStructureLimit, number>;
+  type LazyInput = NonNullable<Parameters<UnkContentPageStructure["materializeLazyContent"]>[0]>;
+  type LazyInterrupt = { addListener(listener: () => void): void; removeListener(listener: () => void): void; isSet(): boolean };
+  type ExtractedHeading = UnkExtractedPage["sections"][number];
+  type ExtractedFigure = UnkExtractedPage["figures"][number];
 
   const DEFAULT_BUDGET = 60000;
   const LAZY_TIMEOUT_MS = 5000;
@@ -67,23 +76,23 @@
   const CHECKABLE_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
   const SELECTABLE_ROLES = new Set(["option", "tab", "row", "gridcell", "treeitem"]);
 
-  function tagOf(node) {
+  function tagOf(node: ExtractNode | null | undefined): string {
     return String(node && (node.tagName || node.nodeName) || "").toUpperCase();
   }
 
-  function childrenOf(node) {
+  function childrenOf(node: ExtractNode | null | undefined): ExtractNode[] {
     if (!node) return [];
-    return Array.from(node.childNodes || node.children || []);
+    return Array.from<ExtractNode>(node.childNodes || node.children || []);
   }
 
-  function getAttribute(node, name) {
+  function getAttribute(node: ExtractNode, name: string): string | null {
     if (typeof node.getAttribute === "function") return node.getAttribute(name);
-    return node.attributes && node.attributes[name] != null
-      ? String(node.attributes[name])
+    return node.attributes && (node.attributes as NamedNodeMap & Record<string, unknown>)[name] != null
+      ? String((node.attributes as NamedNodeMap & Record<string, unknown>)[name])
       : null;
   }
 
-  function inlineStyleHides(node) {
+  function inlineStyleHides(node: ExtractNode): boolean {
     const style = node.style;
     if (style && (
       style.display === "none" ||
@@ -99,7 +108,7 @@
     );
   }
 
-  function isHidden(node, doc) {
+  function isHidden(node: ExtractNode, doc: Document | null | undefined): boolean {
     if (node.hidden === true || getAttribute(node, "hidden") != null) return true;
     if (String(getAttribute(node, "aria-hidden") || "").toLowerCase() === "true") return true;
     if (inlineStyleHides(node)) return true;
@@ -107,7 +116,7 @@
     const view = doc && doc.defaultView;
     if (!view || typeof view.getComputedStyle !== "function") return false;
     try {
-      const style = view.getComputedStyle(node);
+      const style = view.getComputedStyle(node as Element);
       return Boolean(style && (
         style.display === "none" ||
         style.visibility === "hidden" || style.visibility === "collapse" ||
@@ -118,7 +127,7 @@
     }
   }
 
-  function isNoise(node) {
+  function isNoise(node: ExtractNode): boolean {
     if (NOISE_TAGS.has(tagOf(node))) return true;
     const editable = getAttribute(node, "contenteditable");
     if (editable !== null && editable !== undefined && String(editable).toLowerCase() !== "false") return true;
@@ -132,7 +141,7 @@
     return false;
   }
 
-  function linkDensity(element, doc) {
+  function linkDensity(element: ExtractNode, doc: Document | null | undefined): number {
     const links = matchingElements(element, "a[href]");
     if (!links.length) return 0;
     const allText = collectText(element, doc).length;
@@ -141,14 +150,14 @@
     return linkText / allText;
   }
 
-  function collectAriaAwareText(container, doc) {
+  function collectAriaAwareText(container: ExtractNode, doc: Document | null | undefined): string {
     // Generic ARIA snapshots include live input values (including passwords)
     // and editable drafts. Keep reading text on the value-free traversal;
     // collectSemanticStructure below still supplies headings, links and tables.
     return collectText(container, doc);
   }
 
-  function normalizeInlineText(text) {
+  function normalizeInlineText(text: unknown): string {
     return String(text)
       .replace(/\r\n?/g, "\n")
       .replace(/\u00a0/g, " ")
@@ -158,7 +167,7 @@
       .trim();
   }
 
-  function normalizeCodeText(text) {
+  function normalizeCodeText(text: unknown): string {
     return String(text)
       .replace(/^\n/, "")
       .replace(/\r\n?/g, "\n")
@@ -172,11 +181,11 @@
   // A read-only recursive walk avoids innerText (and form .value entirely).
   // Each block owns its buffer, so a nested block cannot erase or duplicate
   // text that appeared before it in its parent.
-  function collectText(root, doc) {
-    const blocks = [];
+  function collectText(root: ExtractNode | null | undefined, doc: Document | null | undefined): string {
+    const blocks: TextBuffer[] = [];
     if (root && root.nodeType === 1 && (isNoise(root) || isHidden(root, doc))) return "";
 
-    function push(buffer) {
+    function push(buffer: TextBuffer) {
       const text = buffer.code
         ? normalizeCodeText(buffer.text)
         : normalizeInlineText(buffer.text);
@@ -184,7 +193,7 @@
       if (text) blocks.push({ text, code: buffer.code, cell: buffer.cell });
     }
 
-    function walk(node, buffer) {
+    function walk(node: ExtractNode, buffer: TextBuffer) {
       const type = node.nodeType == null ? 1 : node.nodeType;
       if (type === 3 || type === 4) {
         buffer.text += node.nodeValue == null ? (node.data || "") : node.nodeValue;
@@ -245,9 +254,9 @@
     return output.replace(/\n{3,}/g, "\n\n").trim();
   }
 
-  function collectCodeText(root, doc) {
+  function collectCodeText(root: ExtractNode | null | undefined, doc: Document | null | undefined): string {
     let text = "";
-    function walk(node) {
+    function walk(node: ExtractNode): void {
       const type = node.nodeType == null ? 1 : node.nodeType;
       if (type === 3 || type === 4) {
         text += node.nodeValue == null ? (node.data || "") : node.nodeValue;
@@ -264,38 +273,38 @@
     return text;
   }
 
-  function matchingElements(root, selector) {
+  function matchingElements<E extends Element = Element>(root: SearchRoot | null | undefined, selector: string): E[] {
     if (!root || typeof root.querySelectorAll !== "function") return [];
     try {
-      return Array.from(root.querySelectorAll(selector));
+      return Array.from(root.querySelectorAll<E>(selector));
     } catch (_) {
       return [];
     }
   }
 
-  function contains(parent, node) {
+  function contains(parent: Node | null | undefined, node: Node | null | undefined): boolean {
     for (let current = node; current; current = current.parentNode) {
       if (current === parent) return true;
     }
     return false;
   }
 
-  function commonParent(elements) {
+  function commonParent(elements: Node[]): Node | null {
     if (!elements.length) return null;
     const ancestors = [];
-    for (let node = elements[0]; node; node = node.parentNode) ancestors.push(node);
+    for (let node: Node | null | undefined = elements[0]; node; node = node.parentNode) ancestors.push(node);
     return ancestors.find((ancestor) => elements.every((element) => contains(ancestor, element))) || null;
   }
 
-  function hasReadableText(element, doc) {
+  function hasReadableText(element: Element, doc: Document | null | undefined): boolean {
     return !isHidden(element, doc) && !isNoise(element) && collectText(element, doc).length > 0;
   }
 
-  function readableLength(element, doc) {
+  function readableLength(element: Element, doc: Document | null | undefined): number {
     return collectText(element, doc).replace(/\s+/g, "").length;
   }
 
-  function scoreCandidate(element, doc) {
+  function scoreCandidate(element: Element, doc: Document | null | undefined) {
     const length = readableLength(element, doc);
     if (length < 80) return null;
     const score = length
@@ -305,7 +314,7 @@
     return { element, length, score };
   }
 
-  function chooseContainer(doc) {
+  function chooseContainer(doc: Document | null | undefined): ExtractNode | null {
     if (!doc) return null;
     // Docsify renders the article asynchronously inside this root. An empty
     // root is still authoritative: falling back to the surrounding shell would
@@ -314,7 +323,7 @@
       .filter((element) => String(getAttribute(element, "class") || "").split(/\s+/).includes("markdown-section"))
       .filter((element) => !isHidden(element, doc) && !isNoise(element));
     if (documentationRoots.length) {
-      return documentationRoots.sort((left, right) => readableLength(right, doc) - readableLength(left, doc))[0];
+      return documentationRoots.sort((left, right) => readableLength(right, doc) - readableLength(left, doc))[0]!;
     }
     const docsifyLoading = matchingElements(doc, "script").some((element) =>
       /(?:^|[/@._-])docsify(?:[/.@_-]|$)/i.test(String(getAttribute(element, "src") || "")));
@@ -330,7 +339,7 @@
         // ambiguous; the outer container includes both pieces of content.
         return !matchingElements(doc, tag).some((other) => other !== element && contains(other, element));
       });
-      if (candidates.length === 1) return candidates[0];
+      if (candidates.length === 1) return candidates[0]!;
       if (candidates.length > 1) return commonParent(candidates) || doc.body || doc.documentElement;
     }
     // Sites frequently build a lesson reader from generic <div> blocks with a
@@ -341,22 +350,22 @@
       .filter((element) => !isHidden(element, doc) && !isNoise(element))
       .map((element) => scoreCandidate(element, doc))
       .filter(Boolean)
-      .sort((left, right) => right.score - left.score);
+      .sort((left, right) => right!.score - left!.score);
     if (candidates.length) {
-      const best = candidates[0];
+      const best = candidates[0]!;
       if (best.length >= 500) return best.element;
     }
     return doc.body || doc.documentElement || null;
   }
 
-  function nearestAncestor(node, container, predicate) {
+  function nearestAncestor(node: Node | null | undefined, container: Node | null | undefined, predicate: (node: Node) => boolean): Node | null {
     for (let current = node && node.parentNode; current && current !== container; current = current.parentNode) {
       if (predicate(current)) return current;
     }
     return null;
   }
 
-  function resolvePageUrl(value, doc) {
+  function resolvePageUrl(value: unknown, doc: Document | null | undefined): string {
     const source = String(value || "").trim();
     if (!source || source.startsWith("data:")) return "";
     try {
@@ -366,27 +375,27 @@
     }
   }
 
-  function trimmedText(value, limit = TEXT_LIMITS.label) {
+  function trimmedText(value: unknown, limit: number = TEXT_LIMITS.label): string {
     return String(value || "").replace(/\s+/g, " ").trim().slice(0, limit);
   }
 
-  function numericAttribute(node, name) {
-    const value = Number.parseInt(getAttribute(node, name), 10);
+  function numericAttribute(node: ExtractNode, name: string): number {
+    const value = Number.parseInt(getAttribute(node, name)!, 10);
     return Number.isFinite(value) && value > 0 ? value : 1;
   }
 
-  function textOf(node, doc, limit = TEXT_LIMITS.label) {
+  function textOf(node: ExtractNode | null | undefined, doc: Document | null | undefined, limit: number = TEXT_LIMITS.label): string {
     return trimmedText(node ? collectText(node, doc) : "", limit);
   }
 
-  function accessibleName(node, doc, limit = TEXT_LIMITS.label) {
+  function accessibleName(node: ExtractNode, doc: Document | null | undefined, limit: number = TEXT_LIMITS.label): string {
     const labelledBy = String(getAttribute(node, "aria-labelledby") || "")
       .split(/\s+/)
       .filter(Boolean);
     if (labelledBy.length) {
       const ids = new Set(labelledBy);
       const labels = matchingElements(doc || node.ownerDocument, "[id]")
-        .filter((item) => ids.has(getAttribute(item, "id")))
+        .filter((item) => ids.has(getAttribute(item, "id")!))
         .map((item) => textOf(item, doc, limit));
       const joined = trimmedText(labels.join(" "), limit);
       if (joined) return joined;
@@ -425,12 +434,12 @@
     return title || textOf(node, doc, limit);
   }
 
-  function roleOf(node) {
+  function roleOf(node: ExtractNode): string {
     const explicit = trimmedText(getAttribute(node, "role"), 80).toLowerCase().split(/\s+/)[0];
-    return explicit || NATIVE_LANDMARK_ROLES[tagOf(node)] || "";
+    return explicit || NATIVE_LANDMARK_ROLES[tagOf(node) as keyof typeof NATIVE_LANDMARK_ROLES] || "";
   }
 
-  function hasAccessibleName(node) {
+  function hasAccessibleName(node: ExtractNode): boolean {
     return Boolean(
       trimmedText(getAttribute(node, "aria-label"), 80) ||
       trimmedText(getAttribute(node, "aria-labelledby"), 80) ||
@@ -438,10 +447,10 @@
     );
   }
 
-  function normalizeLimits(options) {
+  function normalizeLimits(options?: UnkExtractPageOptions | null): StructureLimits {
     const raw = options && typeof options === "object" ? (options.limits || options) : {};
-    const limits = {};
-    for (const [name, fallback] of Object.entries(DEFAULT_STRUCTURE_LIMITS)) {
+    const limits = {} as StructureLimits;
+    for (const [name, fallback] of (Object.entries(DEFAULT_STRUCTURE_LIMITS) as [UnkStructureLimit, number][])) {
       const number = Number(raw[name]);
       limits[name] = Number.isFinite(number)
         ? Math.max(0, Math.floor(number))
@@ -450,7 +459,7 @@
     return limits;
   }
 
-  function normalizeExtractOptions(budgetOrOptions) {
+  function normalizeExtractOptions(budgetOrOptions?: number | UnkExtractPageOptions | null): ReturnType<UnkContentExtractor['normalizeExtractOptions']> {
     if (budgetOrOptions && typeof budgetOrOptions === "object") {
       return {
         budget: normalizeBudget(budgetOrOptions.maxBudget ?? budgetOrOptions.budget),
@@ -469,7 +478,7 @@
     };
   }
 
-  function tableRows(table) {
+  function tableRows(table: ExtractNode): ExtractNode[] {
     const rows = [];
     for (const child of childrenOf(table)) {
       if (tagOf(child) === "TR") rows.push(child);
@@ -480,16 +489,16 @@
     return rows.length ? rows : matchingElements(table, "tr");
   }
 
-  function tableCells(row) {
-    const direct = Array.from(row?.children || row?.childNodes || [])
+  function tableCells(row: ExtractNode): ExtractNode[] {
+    const direct = Array.from<ExtractNode>(row?.children || row?.childNodes || [])
       .filter((node) => ["TD", "TH"].includes(tagOf(node)));
     if (direct.length) return direct;
     return childrenOf(row).filter((node) => ["TD", "TH"].includes(tagOf(node)));
   }
 
-  function collectTable(table, doc, limits) {
+  function collectTable(table: ExtractNode, doc: Document | null | undefined, limits: StructureLimits): Omit<UnkExtractedStructure['tables'][number], 'section'> {
     const captionNode = matchingElements(table, "caption")[0];
-    const output = {
+    const output: Omit<UnkExtractedStructure['tables'][number], 'section'> = {
       caption: captionNode ? textOf(captionNode, doc, TEXT_LIMITS.caption) : "",
       headers: [],
       rows: [],
@@ -498,15 +507,15 @@
     };
     const allRows = tableRows(table);
     output.rowCount = allRows.length;
-    const headerSet = new Set();
+    const headerSet = new Set<string>();
 
     for (const [rowIndex, row] of allRows.slice(0, limits.rowsPerTable).entries()) {
-      const cells = [];
+      const cells: UnkExtractedTableCell[] = [];
       const sourceCells = tableCells(row);
       for (const [cellIndex, cell] of sourceCells.slice(0, limits.cellsPerRow).entries()) {
         const header = tagOf(cell) === "TH";
         const text = textOf(cell, doc, TEXT_LIMITS.cell);
-        const cellOutput = {
+        const cellOutput: UnkExtractedTableCell = {
           text,
           column: cellIndex,
           row: rowIndex,
@@ -530,9 +539,9 @@
     return output;
   }
 
-  function formField(node, doc) {
+  function formField(node: ExtractNode, doc: Document | null | undefined): UnkExtractedFormField {
     const tag = tagOf(node).toLowerCase();
-    const field = {
+    const field: UnkExtractedFormField = {
       tag,
       type: trimmedText(getAttribute(node, "type"), 40).toLowerCase() || (tag === "button" ? "button" : ""),
       name: trimmedText(getAttribute(node, "name"), 100),
@@ -550,15 +559,15 @@
     } else if (!FORM_FIELD_TAGS.has(tagOf(node)) || tag === "button") {
       const checked = getAttribute(node, "aria-checked");
       const selected = getAttribute(node, "aria-selected");
-      if (CHECKABLE_ROLES.has(role) && (["true", "false"].includes(checked)
+      if (CHECKABLE_ROLES.has(role) && (["true", "false"].includes(checked!)
           || checked === "mixed" && ["checkbox", "menuitemcheckbox"].includes(role))) {
         field.checked = checked === "mixed" ? "mixed" : checked === "true";
       }
-      if (SELECTABLE_ROLES.has(role) && ["true", "false"].includes(selected)) field.selected = selected === "true";
+      if (SELECTABLE_ROLES.has(role) && ["true", "false"].includes(selected!)) field.selected = selected === "true";
     }
     const options = [];
     if (tag === "select") {
-      const allOptions = matchingElements(node, "option");
+      const allOptions = matchingElements<HTMLOptionElement>(node, "option");
       const selectedOptions = [];
       let selectionKnown = allOptions.length <= 40;
       for (const option of allOptions.slice(0, 40)) {
@@ -566,7 +575,7 @@
         // OPTION is excluded from the article traversal; read its label text
         // explicitly without consulting option.value or select.value.
         const label = trimmedText(getAttribute(option, "label"), 120)
-          || trimmedText(collectText({ childNodes: childrenOf(option) }, doc), 120);
+          || trimmedText(collectText({ childNodes: childrenOf(option) } as unknown as ExtractNode, doc), 120);
         if (label) options.push(label);
         if (typeof option.selected !== "boolean") selectionKnown = false;
         if (option.selected === true && label) selectedOptions.push(label);
@@ -580,12 +589,12 @@
     return field;
   }
 
-  function collectForm(form, doc, limits) {
-    const fields = [];
+  function collectForm(form: ExtractNode, doc: Document | null | undefined, limits: StructureLimits): Omit<UnkExtractedStructure['forms'][number], 'section'> {
+    const fields: UnkExtractedFormField[] = [];
     const pending = childrenOf(form).reverse();
     let visited = 0;
     while (pending.length && visited < limits.nodes && fields.length < limits.fieldsPerForm) {
-      const node = pending.pop();
+      const node = pending.pop()!;
       visited += 1;
       if (node.nodeType !== 1 || isHidden(node, doc)) continue;
       const tag = tagOf(node);
@@ -605,23 +614,23 @@
     };
   }
 
-  function isEditableNode(node) {
+  function isEditableNode(node: ExtractNode): boolean {
     const editable = getAttribute(node, "contenteditable");
     return node.isContentEditable === true
       || (editable != null && String(editable).toLowerCase() !== "false")
       || (tagOf(node) !== "SELECT" && ["textbox", "searchbox", "combobox"].includes(roleOf(node)));
   }
 
-  function isChoiceControl(node) {
+  function isChoiceControl(node: ExtractNode): boolean {
     const tag = tagOf(node);
     if (tag === "SELECT") return true;
     if (tag === "INPUT") return ["checkbox", "radio"].includes(String(getAttribute(node, "type") || "").toLowerCase());
     return CHECKABLE_ROLES.has(roleOf(node)) || SELECTABLE_ROLES.has(roleOf(node));
   }
 
-  function collectSemanticStructure(container, doc, inputLimits) {
+  function collectSemanticStructure(container: ExtractNode | null | undefined, doc: Document | null | undefined, inputLimits?: Partial<StructureLimits>): UnkExtractedStructure {
     const limits = normalizeLimits({ limits: inputLimits });
-    const output = {
+    const output: UnkExtractedStructure = {
       landmarks: [],
       headings: [],
       links: [],
@@ -634,13 +643,13 @@
     // Document-order DFS. Heading state is intentionally shared across
     // siblings: a heading opens a section for every following node until a
     // heading of the same or a higher level replaces it.
-    const headingLevels = [];
-    let headingPath = [];
-    let ungroupedChoices = null;
+    const headingLevels: ExtractedHeading[] = [];
+    let headingPath: string[] = [];
+    let ungroupedChoices: UnkExtractedStructure['forms'][number] | null = null;
     const pending = [container];
     let visited = 0;
     while (pending.length && visited < limits.nodes) {
-      const node = pending.pop();
+      const node = pending.pop()!;
       visited += 1;
       const type = node.nodeType == null ? 1 : node.nodeType;
       if (type !== 1) continue;
@@ -704,12 +713,12 @@
       }
 
       if (/^H[1-6]$/.test(tag) && output.headings.length < limits.headings) {
-        const heading = {
+        const heading: ExtractedHeading = {
           level: Number(tag.slice(1)),
           text: textOf(node, doc, TEXT_LIMITS.heading),
         };
         if (heading.text) {
-          while (headingLevels.length && headingLevels.at(-1).level >= heading.level) {
+          while (headingLevels.length && headingLevels.at(-1)!.level >= heading.level) {
             headingLevels.pop();
           }
           headingLevels.push({ level: heading.level, text: heading.text });
@@ -733,8 +742,8 @@
 
       const children = childrenOf(node);
       for (let index = children.length - 1; index >= 0; index -= 1) {
-        const childType = children[index].nodeType;
-        if (childType == null || childType === 1) pending.push(children[index]);
+        const childType = children[index]!.nodeType;
+        if (childType == null || childType === 1) pending.push(children[index]!);
       }
     }
 
@@ -750,11 +759,11 @@
     return output;
   }
 
-  function figureCaption(node, container, doc) {
+  function figureCaption(node: ExtractNode, container: ExtractNode | null | undefined, doc: Document | null | undefined): string {
     const figure = nearestAncestor(node, container, (element) =>
       tagOf(element) === "FIGURE" || tagOf(element) === "FIELDSET");
     if (!figure) return "";
-    const caption = matchingElements(figure, "figcaption")[0];
+    const caption = matchingElements(figure as ExtractNode, "figcaption")[0];
     const text = caption ? collectText(caption, doc) : collectText(figure, doc);
     return text.replace(/\s+/g, " ").trim().slice(0, 500);
   }
@@ -765,17 +774,17 @@
    * figure, while the UI tells it to request a real screenshot when visual
    * judgement is required.
    */
-  function collectStructure(container, doc) {
+  function collectStructure(container: ExtractNode | null | undefined, doc: Document | null | undefined): Pick<UnkExtractedPage, 'sections' | 'figures'> {
     if (!container) return { sections: [], figures: [] };
-    const sections = [];
-    const figures = [];
-    const headingStack = [];
+    const sections: ExtractedHeading[] = [];
+    const figures: ExtractedFigure[] = [];
+    const headingStack: ExtractedHeading[] = [];
 
     function sectionPath() {
       return headingStack.map((item) => item.text).filter(Boolean).slice(-3);
     }
 
-    function walk(node) {
+    function walk(node: ExtractNode): void {
       const type = node.nodeType == null ? 1 : node.nodeType;
       if (type !== 1 || isHidden(node, doc)) return;
       const tag = tagOf(node);
@@ -785,14 +794,14 @@
         const text = collectText(node, doc).replace(/\s+/g, " ").trim().slice(0, 180);
         if (text) {
           const level = Number(tag.slice(1));
-          while (headingStack.length && headingStack.at(-1).level >= level) headingStack.pop();
+          while (headingStack.length && headingStack.at(-1)!.level >= level) headingStack.pop();
           headingStack.push({ level, text });
           if (sections.length < 120) sections.push({ level, text });
         }
       }
 
       if (figures.length < 80 && (tag === "IMG" || tag === "CANVAS" || tag === "SVG")) {
-        const figure = { type: tag.toLowerCase(), section: sectionPath() };
+        const figure = { type: tag.toLowerCase(), section: sectionPath() } as ExtractedFigure;
         if (tag === "IMG") {
           figure.alt = String(getAttribute(node, "alt") || "").replace(/\s+/g, " ").trim().slice(0, 300);
           figure.title = String(getAttribute(node, "title") || "").replace(/\s+/g, " ").trim().slice(0, 300);
@@ -822,13 +831,13 @@
     return { sections, figures };
   }
 
-  function normalizeBudget(value) {
+  function normalizeBudget(value: unknown): number {
     if (value === undefined) return DEFAULT_BUDGET;
     const budget = Number(value);
     return Number.isFinite(budget) ? Math.max(0, Math.floor(budget)) : DEFAULT_BUDGET;
   }
 
-  function truncateText(text, budget) {
+  function truncateText(text: string, budget: number): { text: string; truncated: boolean } {
     if (text.length <= budget) return { text, truncated: false };
     if (budget === 0) return { text: "", truncated: true };
     if (budget <= TRUNCATION_MARKER.length) {
@@ -844,20 +853,20 @@
     };
   }
 
-  function numberOr(value, fallback) {
+  function numberOr(value: unknown, fallback: number): number {
     const number = Number(value);
     return Number.isFinite(number) && number >= 0 ? number : fallback;
   }
 
-  function namedError(name, message) {
+  function namedError(name: string, message: string): Error {
     const error = new Error(message);
     error.name = name;
     return error;
   }
 
-  function delayOrAbort(ms, signal, interrupted) {
+  function delayOrAbort(ms: number, signal: AbortSignal | undefined, interrupted: LazyInterrupt | undefined): Promise<void> {
     if (!ms) return Promise.resolve();
-    return new Promise((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       if (signal?.aborted || interrupted?.isSet?.()) {
         reject(namedError("AbortError", "懒加载材料化已取消。"));
         return;
@@ -868,7 +877,7 @@
         resolve();
       }, ms);
       const onAbort = () => {
-        clearTimeout(timer);
+        clearTimeout(timer!);
         signal?.removeEventListener?.("abort", onAbort);
         interrupted?.removeListener?.(onAbort);
         reject(namedError("AbortError", "懒加载材料化已取消。"));
@@ -882,7 +891,7 @@
    * Read-only lazy-load materialization. It only scrolls and restores the
    * original position; it never clicks, types, focuses, or mutates content.
    */
-  async function materializeLazyContent(input = {}) {
+  async function materializeLazyContent(input: LazyInput = {}): ReturnType<UnkContentPageStructure['materializeLazyContent']> {
     const view = input.window || (typeof window !== "undefined" ? window : null);
     const doc = input.document || view?.document ||
       (typeof document !== "undefined" ? document : null);
@@ -897,13 +906,13 @@
       Math.floor(numberOr(input.maxSteps, 8)),
     ));
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    let timer = null;
-    let interruption = null;
-    const interruptListeners = new Set();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let interruption: Error | null = null;
+    const interruptListeners = new Set<() => void>();
     const notifyInterruption = () => {
       for (const listener of interruptListeners) listener();
     };
-    const interrupted = {
+    const interrupted: LazyInterrupt = {
       addListener(listener) { interruptListeners.add(listener); },
       removeListener(listener) { interruptListeners.delete(listener); },
       isSet() { return Boolean(interruption); },
@@ -953,7 +962,7 @@
       viewportHeight,
     );
     const bottom = Math.max(0, totalHeight - viewportHeight);
-    const positions = [];
+    const positions: number[] = [];
     for (let index = 0; index < maxSteps; index += 1) {
       const y = Math.min(
         bottom,
@@ -996,7 +1005,7 @@
         return { steps: positions.length, positions, restored: true };
       } finally {
         restore();
-        clearTimeout(timer);
+        clearTimeout(timer!);
         externalSignal?.removeEventListener?.("abort", onExternalAbort);
       }
     })();
@@ -1011,7 +1020,7 @@
 
   const COMMENT_PAGE_URL_RE = /^https?:\/\/(?:[^/]*\.)?(?:bilibili\.com\/video\/|youtube\.com\/watch|youtu\.be\/|x\.com\/|twitter\.com\/|reddit\.com\/|zhihu\.com\/|v2ex\.com\/t\/|news\.ycombinator\.com\/item|github\.com\/[^/]+\/[^/]+\/(?:issues|pull|discussions)\/)/i;
 
-  function rectIntersectsViewport(rect, view) {
+  function rectIntersectsViewport(rect: DOMRectReadOnly | null | undefined, view: Window | null | undefined): boolean {
     if (!rect || !(rect.width > 0 && rect.height > 0)) return false;
     const vh = Number(view?.innerHeight || 0);
     const vw = Number(view?.innerWidth || 0);
@@ -1020,11 +1029,11 @@
     return rect.bottom > 0 && rect.top < vh && horizOk;
   }
 
-  function collectVideoPlayerContext(doc) {
+  function collectVideoPlayerContext(doc: Document | null | undefined): UnkExtractedPage['videoPlayer'] | null {
     if (!doc) return null;
     const view = doc.defaultView;
-    const videos = matchingElements(doc, "video");
-    let primary = null;
+    const videos = matchingElements<HTMLVideoElement>(doc, "video");
+    let primary: HTMLVideoElement | null = null;
     let primaryArea = 0;
     let primaryInViewport = false;
     for (const video of videos) {
@@ -1114,7 +1123,7 @@
     };
   }
 
-  function collectViewportSlice(container, doc, bodyText, bodyTruncated) {
+  function collectViewportSlice(container: ExtractNode | null | undefined, doc: Document | null | undefined, bodyText: string, bodyTruncated: boolean): UnkExtractedPage['viewportSlice'] | null {
     const view = doc?.defaultView;
     const viewportHeight = Number(view?.innerHeight || 0);
     if (!container || viewportHeight <= 0) return null;
@@ -1124,9 +1133,9 @@
       container,
       "h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,dt,dd",
     );
-    const chosen = [];
+    const chosen: Element[] = [];
     const seenText = new Set();
-    const parts = [];
+    const parts: string[] = [];
     let chars = 0;
     let truncated = false;
     for (let index = 0; index < Math.min(candidates.length, 600); index += 1) {
@@ -1153,7 +1162,7 @@
     return output ? { text: output, truncated } : null;
   }
 
-  function isInteractiveOrScriptNoise(node) {
+  function isInteractiveOrScriptNoise(node: ExtractNode): boolean {
     const tag = tagOf(node);
     if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "NAV"].includes(tag)) {
       return true;
@@ -1162,10 +1171,10 @@
     return editable !== null && editable !== undefined && String(editable).toLowerCase() !== "false";
   }
 
-  function collectCommentText(root, doc) {
+  function collectCommentText(root: ExtractNode, doc: Document | null | undefined): string {
     if (!root || root.nodeType !== 1 || isHidden(root, doc) || isInteractiveOrScriptNoise(root)) return "";
-    const parts = [];
-    function walk(node) {
+    const parts: string[] = [];
+    function walk(node: ExtractNode): void {
       const type = node.nodeType == null ? 1 : node.nodeType;
       if (type === 3 || type === 4) {
         parts.push(node.nodeValue == null ? (node.data || "") : node.nodeValue);
@@ -1190,7 +1199,7 @@
     return parts.join("").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().slice(0, 500);
   }
 
-  function collectPageComments(doc, url, hasVideo, bodyText) {
+  function collectPageComments(doc: Document | null | undefined, url: string, hasVideo: boolean, bodyText: string): UnkExtractedPage['pageComments'] | null {
     if (!doc) return null;
     if (!hasVideo && !COMMENT_PAGE_URL_RE.test(String(url || ""))) return null;
     const commentNodes = matchingElements(
@@ -1218,7 +1227,7 @@
     return items.length ? { items, count: items.length, truncated, loadedOnly: true } : null;
   }
 
-  function collectVisualSignal(doc, bodyText, videoPlayer) {
+  function collectVisualSignal(doc: Document | null | undefined, bodyText: string, videoPlayer: UnkExtractedPage['videoPlayer'] | null): UnkExtractedPage['visualSignal'] | null {
     const hasVisibleVideo = Boolean(videoPlayer?.inViewport);
     let visualDominant = false;
     const compactLength = String(bodyText || "").replace(/\s+/g, "").length;
@@ -1252,10 +1261,10 @@
     return { hasVisibleVideo, visualDominant };
   }
 
-  function collectPageAnchors(container, doc) {
+  function collectPageAnchors(container: ExtractNode | null | undefined, doc: Document | null | undefined): NonNullable<UnkExtractedPage['anchors']> {
     if (!container || !doc) return [];
     const blocks = matchingElements(container, "h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr");
-    const chosen = [];
+    const chosen: Element[] = [];
     const anchors = [];
     const seen = new Set();
     for (let index = 0; index < Math.min(blocks.length, 800); index += 1) {
@@ -1278,9 +1287,9 @@
     return anchors;
   }
 
-  function extractPageContent(maxBudgetOrOptions = DEFAULT_BUDGET, maybeOptions) {
+  function extractPageContent(maxBudgetOrOptions: number | UnkExtractPageOptions = DEFAULT_BUDGET, maybeOptions?: UnkExtractPageOptions): UnkExtractedPage {
     const options = maybeOptions && typeof maybeOptions === "object"
-      ? normalizeExtractOptions({ ...maybeOptions, maxBudget: maxBudgetOrOptions })
+      ? normalizeExtractOptions({ ...maybeOptions, maxBudget: maxBudgetOrOptions as number })
       : normalizeExtractOptions(maxBudgetOrOptions);
     const doc = (maybeOptions && maybeOptions.document) ||
       (maxBudgetOrOptions && typeof maxBudgetOrOptions === "object" ? maxBudgetOrOptions.document : null) ||
@@ -1297,7 +1306,7 @@
     const viewportSlice = collectViewportSlice(container, doc, text, result.truncated);
     const pageComments = collectPageComments(doc, url, Boolean(videoPlayer), result.text);
     const visualSignal = collectVisualSignal(doc, result.text, videoPlayer);
-    const output = {
+    const output: UnkExtractedPage = {
       title,
       url,
       text: result.text,

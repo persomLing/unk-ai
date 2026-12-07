@@ -1,14 +1,14 @@
-(function (root) {
+(function (root?: typeof globalThis) {
   "use strict";
   const runtime = root?.chrome?.runtime;
   if (!runtime?.onMessage?.addListener) return;
-  if (root.__unkAiFigurePicker) return;
-  root.__unkAiFigurePicker = true;
+  if (root!.__unkAiFigurePicker) return;
+  root!.__unkAiFigurePicker = true;
 
   let active = false;
-  let overlay = null;
-  let tooltip = null;
-  let highlighted = null;
+  let overlay: HTMLDivElement | null = null;
+  let tooltip: HTMLDivElement | null = null;
+  let highlighted: { element: HTMLElement | SVGElement; outline: string; offset: string } | null = null;
 
   const SELECTOR = [
     "figure",
@@ -37,9 +37,9 @@
     }
   }
 
-  function labelOf(element) {
+  function labelOf(element: Element): string {
     const figure = element.closest("figure");
-    const caption = figure?.querySelector("figcaption")?.innerText;
+    const caption = figure?.querySelector<HTMLElement>("figcaption")?.innerText;
     return String(
       element.getAttribute("aria-label")
       || element.getAttribute("title")
@@ -55,7 +55,7 @@
     overlay.setAttribute("data-unk-figure-picker", "chrome");
     overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgba(18,28,22,.06);";
     tooltip = document.createElement("div");
-    tooltip.style.cssText = "position:fixed;z-index:2147483648;pointer-events:none;display:none;padding:6px 9px;border-radius:6px;background:#1f2722;color:#fff;font:12px/1.4 system-ui,sans-serif;box-shadow:0 3px 12px #0003;max-width:320px;";
+    tooltip!.style.cssText = "position:fixed;z-index:2147483648;pointer-events:none;display:none;padding:6px 9px;border-radius:6px;background:#1f2722;color:#fff;font:12px/1.4 system-ui,sans-serif;box-shadow:0 3px 12px #0003;max-width:320px;";
     overlay.appendChild(tooltip);
     document.documentElement.appendChild(overlay);
   }
@@ -67,7 +67,7 @@
     highlighted = null;
   }
 
-  function highlight(element, x, y) {
+  function highlight(element: HTMLElement | SVGElement, x: number, y: number): void {
     if (highlighted?.element !== element) {
       clearHighlight();
       highlighted = {
@@ -78,10 +78,10 @@
       element.style.outline = "2px solid #4c9b78";
       element.style.outlineOffset = "3px";
     }
-    tooltip.textContent = labelOf(element);
-    tooltip.style.display = "block";
-    tooltip.style.left = `${Math.min(x + 14, innerWidth - 330)}px`;
-    tooltip.style.top = `${Math.min(y + 14, innerHeight - 50)}px`;
+    tooltip!.textContent = labelOf(element);
+    tooltip!.style.display = "block";
+    tooltip!.style.left = `${Math.min(x + 14, innerWidth - 330)}px`;
+    tooltip!.style.top = `${Math.min(y + 14, innerHeight - 50)}px`;
   }
 
   function stop() {
@@ -95,18 +95,18 @@
     document.removeEventListener("keydown", onKey, true);
   }
 
-  function onMove(event) {
+  function onMove(event: MouseEvent) {
     if (!active) return;
     const element = document.elementFromPoint(event.clientX, event.clientY);
     const candidate = element?.closest(SELECTOR);
-    if (candidate) highlight(candidate, event.clientX, event.clientY);
+    if (candidate) highlight(candidate as HTMLElement | SVGElement, event.clientX, event.clientY);
     else {
       clearHighlight();
-      if (tooltip) tooltip.style.display = "none";
+      if (tooltip) tooltip!.style.display = "none";
     }
   }
 
-  function onClick(event) {
+  function onClick(event: MouseEvent) {
     if (!active) return;
     const candidate = document.elementFromPoint(event.clientX, event.clientY)?.closest(SELECTOR);
     if (!candidate) return;
@@ -118,7 +118,7 @@
     overlay?.remove();
     overlay = null;
     try {
-      runtime.sendMessage({
+      runtime!.sendMessage({
         type: "PAGE_FIGURE_PICKED",
         payload: {
           label: labelOf(candidate),
@@ -142,11 +142,11 @@
     document.removeEventListener("keydown", onKey, true);
   }
 
-  function onKey(event) {
+  function onKey(event: KeyboardEvent) {
     if (event.key === "Escape") stop();
   }
 
-  runtime.onMessage.addListener((message) => {
+  runtime.onMessage.addListener((message: { type?: string } | null | undefined) => {
     if (message?.type !== "START_FIGURE_PICKER") return undefined;
     ensureChrome();
     active = true;

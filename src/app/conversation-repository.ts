@@ -43,8 +43,8 @@ interface SaveOptions {
 interface RepositoryDependencies {
   getConversation(): Conversation | null | undefined;
   saver?: {
-    save(conversation: Conversation, options: SaveOptions): Promise<Conversation | null | undefined>;
-    schedule(conversation: Conversation, options: SaveOptions): unknown;
+    save?(conversation: Conversation, options: SaveOptions): Promise<Conversation | null | undefined>;
+    schedule?(conversation: Conversation, options: SaveOptions): unknown;
   };
   createId?: () => string;
   now?: () => string;

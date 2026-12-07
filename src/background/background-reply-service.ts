@@ -1,3 +1,92 @@
+import type { ConversationRepository } from '../app/conversation-repository.ts';
+import type { ContextProviderDescriptor } from '../types/slots.ts';
+import type { ModelGateway } from '../app/model-gateway.ts';
+import type { TurnRunner } from '../app/turn-runner.ts';
+import type {
+  BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, BackgroundReplyRequest,
+  Conversation, Message, RequestProfile, RunStatus, TerminalRunStatus, TurnRef,
+} from '../types/domain.ts';
+
+type Timer = ReturnType<typeof setTimeout>;
+type Port = chrome.runtime.Port;
+type StorageReader = Pick<chrome.storage.StorageArea, 'get'>;
+type StartMessage = Extract<BackgroundReplyRequest, { type: 'START' }>;
+type SnapshotEvent = Extract<BackgroundReplyEvent, { type: 'snapshot' }>;
+type RecentReply = SnapshotEvent['recentRuns'][number];
+type ActiveReply = Omit<BackgroundActiveReply, 'status'> & { status: RunStatus };
+type WorkerEvent = Exclude<BackgroundReplyEvent, { type: 'snapshot' }> | Omit<SnapshotEvent, 'activeRuns'> & { activeRuns: ActiveReply[] };
+type MutateConversation = (conversation: Conversation) => unknown;
+type StoredConversation = Conversation | null | undefined;
+type AssistantFields = Record<string, unknown>;
+type SerializedError = { name: string; message: string; code?: string };
+type ErrorInput = Partial<Record<keyof SerializedError, unknown>>;
+type FundSessionOptions = Parameters<typeof createFundToolSession>[0] & {
+  storage?: StorageReader;
+  transport?: ReturnType<typeof createDirectMcpProxyTransport>;
+};
+type FundTools = (options?: FundSessionOptions) => ReturnType<typeof createFundToolSession>;
+type AutoTitleOptions = {
+  modelGateway: ModelGateway;
+  getProfile: () => RequestProfile;
+  commitMetadata: (input: { title: string; autoTitle: NonNullable<Conversation['autoTitle']> }) => Promise<boolean>;
+  now: () => string;
+  isManuallyRenamed: (id: string) => boolean;
+  onTitleUpdated: (event: { conversationId: string; title: string; autoTitle: NonNullable<Conversation['autoTitle']> }) => void;
+  enabled: () => boolean;
+  makeId: () => string;
+};
+type ResearchTools = typeof createResearchToolSession;
+
+interface DirectTransportOptions {
+  execute?: typeof executeMcpProxyRequest;
+  abort?: typeof abortMcpProxyRequest;
+  fetchImpl?: typeof fetch;
+}
+
+interface DirectRequest {
+  url?: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+interface ReplyServiceOptions {
+  chrome?: typeof globalThis.chrome;
+  fetchImpl?: typeof fetch;
+  loadConversation?: (id: string) => Promise<StoredConversation>;
+  writeConversation?: ((conversation: Conversation) => Promise<StoredConversation>) | null;
+  updateConversation?: (id: string, mutate: MutateConversation, options?: { signal?: AbortSignal }) => Promise<StoredConversation>;
+  now?: () => number;
+  setTimer?: typeof setTimeout;
+  clearTimer?: typeof clearTimeout;
+  setIntervalImpl?: typeof setInterval;
+  clearIntervalImpl?: typeof clearInterval;
+  makeId?: () => string;
+  researchTools?: ResearchTools | null;
+  fundTools?: FundTools | null;
+  createModelGatewayImpl?: typeof createModelGateway;
+  mcpProxyExecute?: typeof executeMcpProxyRequest;
+  mcpProxyAbort?: typeof abortMcpProxyRequest;
+  keepaliveMs?: number;
+  recentTtlMs?: number;
+}
+
+interface ReplyJob {
+  ref: TurnRef;
+  commandId: string;
+  kind: 'chat' | 'image';
+  startedAt: number;
+  deadlineAt: number;
+  conversation: Conversation;
+  repository: ConversationRepository;
+  runner: TurnRunner;
+  lastAssistant: BackgroundAssistantSnapshot | null;
+  lastError: SerializedError | null;
+  disposeResources(): void;
+}
+
 import { createTurnRunner } from '../app/turn-runner.js';
 import { createConversationRepository } from '../app/conversation-repository.js';
 import { createChatService } from '../app/chat-service.js';
@@ -30,9 +119,9 @@ import {
 const CONVERSATION_ORGANIZATION_KEY = 'conversationOrganization';
 
 /** Direct in-process MCP transport for Service Worker execution (never calls runtime.sendMessage to self). */
-function createDirectMcpProxyTransport({ execute = executeMcpProxyRequest, abort = abortMcpProxyRequest, fetchImpl } = {}) {
+function createDirectMcpProxyTransport({ execute = executeMcpProxyRequest, abort = abortMcpProxyRequest, fetchImpl }: DirectTransportOptions = {}) {
   let seq = 0;
-  return async function directMcpTransport({ url, method = 'POST', headers = {}, body = '', timeoutMs = 18000, signal } = {}) {
+  return async function directMcpTransport({ url, method = 'POST', headers = {}, body = '', timeoutMs = 18000, signal }: DirectRequest = {}) {
     if (signal?.aborted) throw new DOMException('已取消 MCP 请求。', 'AbortError');
     const requestId = `sw-mcp-${Date.now()}-${++seq}`;
     const onAbort = () => {
@@ -60,7 +149,7 @@ function createDirectMcpProxyTransport({ execute = executeMcpProxyRequest, abort
   };
 }
 
-function serializeError(error) {
+function serializeError(error: ErrorInput | null | undefined): SerializedError | null {
   if (!error) return null;
   return {
     name: String(error.name || 'Error'),
@@ -69,7 +158,7 @@ function serializeError(error) {
   };
 }
 
-async function readSuggestionsEnabled(storage, fallback = true) {
+async function readSuggestionsEnabled(storage: StorageReader | undefined, fallback = true): Promise<boolean> {
   if (!storage?.get) return Boolean(fallback);
   try {
     const result = await awaitWithTimeout(storage.get(NEXT_EXPLORATION_KEY), { timeoutMs: 3000 });
@@ -80,12 +169,12 @@ async function readSuggestionsEnabled(storage, fallback = true) {
   }
 }
 
-async function readManuallyRenamed(storage, conversationId, fallback = false) {
+async function readManuallyRenamed(storage: StorageReader | undefined, conversationId: string, fallback = false): Promise<boolean> {
   if (fallback) return true;
   if (!storage?.get || !conversationId) return false;
   try {
     const result = await awaitWithTimeout(storage.get(CONVERSATION_ORGANIZATION_KEY), { timeoutMs: 3000 });
-    return Boolean(result?.[CONVERSATION_ORGANIZATION_KEY]?.titles?.[conversationId]);
+    return Boolean((result?.[CONVERSATION_ORGANIZATION_KEY] as { titles?: Record<string, unknown> } | undefined)?.titles?.[conversationId]);
   } catch {
     return false;
   }
@@ -101,7 +190,7 @@ export function createBackgroundReplyService({
   fetchImpl = globalThis.fetch,
   loadConversation = defaultLoadConversation,
   writeConversation = null,
-  updateConversation = writeConversation ? async (id, mutate, { signal } = {}) => {
+  updateConversation = writeConversation ? async (id: string, mutate: MutateConversation, { signal }: { signal?: AbortSignal } = {}) => {
     const latest = await loadConversation(id);
     signal?.throwIfAborted();
     return latest && mutate(latest) ? writeConversation(latest) : null;
@@ -119,14 +208,14 @@ export function createBackgroundReplyService({
   mcpProxyAbort = abortMcpProxyRequest,
   keepaliveMs = BACKGROUND_REPLY_KEEPALIVE_MS,
   recentTtlMs = BACKGROUND_REPLY_RECENT_TTL_MS,
-} = {}) {
-  const ports = new Set();
-  const activeJobs = new Map();
-  const recentSettled = new Map();
-  const cancelledStarts = new Map();
-  const pendingEffects = new Set();
-  const resourceJobs = new Set();
-  let keepaliveTimer = null;
+}: ReplyServiceOptions = {}) {
+  const ports = new Set<Port>();
+  const activeJobs = new Map<string, ReplyJob>();
+  const recentSettled = new Map<string, RecentReply>();
+  const cancelledStarts = new Map<string, number>();
+  const pendingEffects = new Set<Promise<unknown>>();
+  const resourceJobs = new Set<ReplyJob>();
+  let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
 
   const directMcpTransport = createDirectMcpProxyTransport({
@@ -135,13 +224,13 @@ export function createBackgroundReplyService({
     fetchImpl,
   });
 
-  const resolvedFundTools = typeof fundTools === 'function'
+  const resolvedFundTools: FundTools = typeof fundTools === 'function'
     ? fundTools
     : options => createFundToolSession({
       ...options,
       storage: chrome?.storage?.local,
       transport: options?.transport || directMcpTransport,
-    });
+    } as FundSessionOptions);
 
   function pruneRecent() {
     const current = now();
@@ -168,14 +257,14 @@ export function createBackgroundReplyService({
           // Keepalive ping is best-effort.
         }
       }, keepaliveMs);
-      keepaliveTimer?.unref?.();
+      (keepaliveTimer as unknown as { unref?(): void } | null)?.unref?.();
     } else if (!needed && keepaliveTimer !== null) {
       clearIntervalImpl(keepaliveTimer);
       keepaliveTimer = null;
     }
   }
 
-  function trackEffect(promise) {
+  function trackEffect<T>(promise: Promise<T>): Promise<T> {
     pendingEffects.add(promise);
     syncKeepalive();
     const release = () => {
@@ -186,7 +275,7 @@ export function createBackgroundReplyService({
     return promise;
   }
 
-  function broadcast(message) {
+  function broadcast(message: WorkerEvent): void {
     for (const port of [...ports]) {
       try {
         port.postMessage(message);
@@ -196,7 +285,7 @@ export function createBackgroundReplyService({
     }
   }
 
-  function sendTo(port, message) {
+  function sendTo(port: Port, message: WorkerEvent): void {
     try {
       port.postMessage(message);
     } catch {
@@ -204,7 +293,7 @@ export function createBackgroundReplyService({
     }
   }
 
-  function activeSnapshotFor(job) {
+  function activeSnapshotFor(job: ReplyJob): ActiveReply {
     const active = job.runner.active();
     const pair = job.repository.get(job.ref);
     const assistant = safeAssistantSnapshot(pair?.assistant || job.lastAssistant);
@@ -241,7 +330,7 @@ export function createBackgroundReplyService({
     };
   }
 
-  async function startJob(port, message) {
+  async function startJob(port: Port, message: StartMessage): Promise<void> {
     const requestId = message?.requestId;
     const payload = message?.payload;
     const ref = payload?.ref;
@@ -284,8 +373,8 @@ export function createBackgroundReplyService({
 
     const conversation = structuredClone(payload.conversation);
     const profile = structuredClone(payload.profile);
-    const startedAt = Number.isFinite(payload.startedAt) ? payload.startedAt : now();
-    const timeoutMs = Number.isFinite(payload.timeoutMs) && payload.timeoutMs > 0 ? payload.timeoutMs : 240000;
+    const startedAt = Number.isFinite(payload.startedAt) ? payload.startedAt! : now();
+    const timeoutMs = Number.isFinite(payload.timeoutMs) && payload.timeoutMs! > 0 ? payload.timeoutMs! : 240000;
     const commandId = typeof payload.commandId === 'string' && payload.commandId ? payload.commandId : ref.assistantId;
 
     const assistantIndex = Array.isArray(conversation.messages)
@@ -312,9 +401,9 @@ export function createBackgroundReplyService({
     assistantMessage.status = 'streaming';
 
     const kind = payload.kind === 'image' || directImageForMessage(userMessage) ? 'image' : 'chat';
-    let checkpointTimer = null;
+    let checkpointTimer: Timer | null = null;
     const saver = {
-      schedule(_conversation, { message: assistant } = {}) {
+      schedule(_conversation: Conversation, { message: assistant }: { message?: Message } = {}) {
         if (assistant?.status !== 'streaming' || checkpointTimer !== null) return;
         checkpointTimer = setTimer(() => {
           checkpointTimer = null;
@@ -347,18 +436,18 @@ export function createBackgroundReplyService({
 
     let suggestionsOn = Boolean(payload.suggestionsEnabled);
     let manuallyRenamed = Boolean(payload.isManuallyRenamed);
-    let suggestionTask;
-    let generationWork;
-    let autoTitle;
+    let suggestionTask: Promise<void> | undefined;
+    let generationWork: Promise<void> | undefined;
+    let autoTitle: ReturnType<typeof createConversationAutoTitle> | undefined;
     const effectsController = new AbortController();
-    let mutationQueue = Promise.resolve();
-    function saveMutation(mutate) {
+    let mutationQueue: Promise<unknown> = Promise.resolve();
+    function saveMutation(mutate: MutateConversation): Promise<StoredConversation> {
       const pending = mutationQueue.then(() => performMutation(mutate));
       mutationQueue = pending.catch(() => {});
       return pending;
     }
 
-    async function performMutation(mutate) {
+    async function performMutation(mutate: MutateConversation): Promise<StoredConversation> {
       const signal = effectsController.signal;
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
       try {
@@ -381,11 +470,11 @@ export function createBackgroundReplyService({
     }
 
     const contextAssembler = createContextAssembler({
-      providers: [createSkillContextProvider(), createVideoContextProvider()],
+      providers: [createSkillContextProvider() as ContextProviderDescriptor, createVideoContextProvider() as ContextProviderDescriptor],
     });
     const contextState = {
       compressing: false,
-      compressionController: null,
+      compressionController: null as AbortController | null,
       config: { contextLength: profile.contextLength },
     };
     const contextService = createContextService({
@@ -423,28 +512,35 @@ export function createBackgroundReplyService({
       onSuggestionTask: task => { suggestionTask = task; },
       compress: contextService.compress,
       fundTools: resolvedFundTools,
-      researchTools: researchTools ? options => researchTools({
+      researchTools: researchTools ? options => (researchTools as unknown as (input: Omit<NonNullable<Parameters<ResearchTools>[0]>, "fallbackSearch" | "fallbackFetch"> & {
+        fallbackSearch: typeof publicResearch.search;
+        fallbackFetch: typeof publicResearch.fetch;
+      }) => ReturnType<ResearchTools>)({
         ...options,
         fallbackSearch: publicResearch.search,
         fallbackFetch: publicResearch.fetch,
       }) : null,
     });
-    const generateImage = createImageReply({
+    const generateImage = (createImageReply as (options: {
+      repository: ConversationRepository;
+      getProfile: () => RequestProfile;
+      makeId: () => string;
+    }) => ReturnType<typeof createImageReply>)({
       repository,
       getProfile: () => profile,
       makeId,
     });
 
     const originalMessageIds = conversation.messages.map(item => item.id);
-    const sameTimeline = latest => latest.messages.length === originalMessageIds.length
+    const sameTimeline = (latest: Conversation) => latest.messages.length === originalMessageIds.length
       && latest.messages.every((item, index) => item.id === originalMessageIds[index]);
-    function persistAssistant(assistant) {
+    function persistAssistant(assistant: Message): Promise<StoredConversation> {
       return saveMutation(latest => {
         const index = latest.messages.findIndex(item => item.id === boundRef.assistantId && item.runId === boundRef.runId);
         if (index < 0 || !latest.messages.some(item => item.id === boundRef.userId)) return false;
-        const previous = latest.messages[index];
+        const previous = latest.messages[index]!;
         if (previous.terminalRunId === boundRef.runId) return false;
-        if (assistant.status === 'streaming' && (previous.runRevision || 0) > assistant.runRevision) return false;
+        if (assistant.status === 'streaming' && (previous.runRevision || 0) > assistant.runRevision!) return false;
         latest.messages[index] = assistant;
         if (sameTimeline(latest) && conversation.contextSummary) latest.contextSummary = structuredClone(conversation.contextSummary);
         latest.updatedAt = new Date(now()).toISOString();
@@ -461,7 +557,7 @@ export function createBackgroundReplyService({
       deadlineAt: startedAt + timeoutMs,
     });
     const boundRef = run.bind({ conversation, user: userMessage, assistant: assistantMessage });
-    const job = {
+    const job: ReplyJob = {
       ref: boundRef,
       commandId,
       kind,
@@ -485,12 +581,12 @@ export function createBackgroundReplyService({
     };
     resourceJobs.add(job);
 
-    let lastBroadcasted = safeAssistantSnapshot(assistantMessage) || {};
-    const buildDeltaPatch = current => {
-      const patch = {};
+    let lastBroadcasted: BackgroundAssistantSnapshot = safeAssistantSnapshot(assistantMessage) || {};
+    const buildDeltaPatch = (current: BackgroundAssistantSnapshot): BackgroundAssistantSnapshot => {
+      const patch: BackgroundAssistantSnapshot = {};
       for (const key of Object.keys(current)) {
-        if (JSON.stringify(current[key]) !== JSON.stringify(lastBroadcasted[key])) {
-          patch[key] = current[key];
+        if (JSON.stringify((current as AssistantFields)[key]) !== JSON.stringify((lastBroadcasted as AssistantFields)[key])) {
+          (patch as AssistantFields)[key] = (current as AssistantFields)[key];
         }
       }
       lastBroadcasted = current;
@@ -516,7 +612,7 @@ export function createBackgroundReplyService({
         if (!pair) return;
         const current = safeAssistantSnapshot(pair.assistant);
         job.lastAssistant = current;
-        const patch = buildDeltaPatch(current);
+        const patch = buildDeltaPatch(current!);
         if (Object.keys(patch).length) {
           broadcast({ type: 'message', ref: boundRef, patch });
         }
@@ -541,8 +637,8 @@ export function createBackgroundReplyService({
         void trackEffect((async () => {
           if (pair) await persistAssistant(structuredClone(pair.assistant));
           if (disposed) return;
-          const recent = {
-            ref: boundRef, status: event.status, assistant: structuredClone(finalAssistant),
+          const recent: RecentReply = {
+            ref: boundRef, status: event.status as TerminalRunStatus, assistant: structuredClone(finalAssistant),
             ...(terminalError ? { error: terminalError } : {}),
             ...(conversation.contextSummary ? { contextSummary: structuredClone(conversation.contextSummary) } : {}),
             settledAt: now(),
@@ -553,7 +649,7 @@ export function createBackgroundReplyService({
           broadcast({
             type: 'terminal',
             ref: boundRef,
-            status: event.status,
+            status: event.status as TerminalRunStatus,
             assistant: finalAssistant,
             ...(terminalError ? { error: terminalError } : {}),
           });
@@ -575,16 +671,16 @@ export function createBackgroundReplyService({
             });
             if (!saved || disposed) return;
             const patch = { suggestions: decorated.suggestions, runRevision: decorated.runRevision };
-            Object.assign(recent.assistant, patch);
+            Object.assign(recent.assistant!, patch);
             broadcast({ type: 'decorated', ref: boundRef, assistant: patch });
           }
 
           async function nameConversation() {
             if (!payload.autoTitleEnabled || disposed) return;
-            autoTitle = createConversationAutoTitle({
+            autoTitle = (createConversationAutoTitle as unknown as (options: AutoTitleOptions) => ReturnType<typeof createConversationAutoTitle>)({
               modelGateway,
               getProfile: () => profile,
-              commitMetadata: async ({ title, autoTitle: meta }) => {
+              commitMetadata: async ({ title, autoTitle: meta }: { title: string; autoTitle: NonNullable<Conversation['autoTitle']> }) => {
                 manuallyRenamed = await readManuallyRenamed(chrome?.storage?.local, conversationId, manuallyRenamed);
                 if (manuallyRenamed || disposed) return false;
                 return Boolean(await saveMutation(latest => {
@@ -594,8 +690,8 @@ export function createBackgroundReplyService({
                   return true;
                 }));
               },
-              isManuallyRenamed: id => Boolean(manuallyRenamed || id !== conversationId),
-              onTitleUpdated: ({ conversationId: updatedId, title, autoTitle: meta }) => {
+              isManuallyRenamed: (id: string) => Boolean(manuallyRenamed || id !== conversationId),
+              onTitleUpdated: ({ conversationId: updatedId, title, autoTitle: meta }: { conversationId: string; title: string; autoTitle: NonNullable<Conversation['autoTitle']> }) => {
                 recent.title = title;
                 recent.autoTitle = structuredClone(meta);
                 broadcast({ type: 'auto-title', ref: boundRef, conversationId: updatedId, title, autoTitle: meta });
@@ -644,7 +740,7 @@ export function createBackgroundReplyService({
               conversation,
               assistant: assistantMessage,
               profile,
-              contextWindow: payload.contextWindow,
+              contextWindow: payload.contextWindow!,
               run,
               modelRun,
               favicon: payload.favicon || '',
@@ -668,14 +764,14 @@ export function createBackgroundReplyService({
     })());
   }
 
-  function cancelRun(conversationId, runId = '') {
+  function cancelRun(conversationId: string, runId = ''): boolean {
     const job = activeJobs.get(conversationId);
     if (!job) return false;
     if (runId && job.ref.runId !== runId) return false;
     return job.runner.cancel(new DOMException('请求已取消。', 'AbortError'));
   }
 
-  function handlePort(port) {
+  function handlePort(port: Port): void {
     if (port?.name !== BACKGROUND_REPLY_PORT) return;
     if (!isTrustedSidepanelSender(chrome, port.sender)) {
       try { port.disconnect?.(); } catch {}
@@ -685,7 +781,7 @@ export function createBackgroundReplyService({
     port.onDisconnect?.addListener?.(() => {
       ports.delete(port);
     });
-    port.onMessage?.addListener?.(message => {
+    port.onMessage?.addListener?.((message: BackgroundReplyRequest) => {
       if (disposed || !message || typeof message !== 'object') return;
       if (message.type === 'LIST') {
         sendTo(port, { type: 'snapshot', requestId: message.requestId, ...listRuns() });
@@ -700,7 +796,7 @@ export function createBackgroundReplyService({
         if (!conversationId || !runId || cancelRun(conversationId, runId)) return;
         pruneRecent();
         cancelledStarts.set(JSON.stringify([conversationId, runId]), now());
-        if (cancelledStarts.size > BACKGROUND_REPLY_RECENT_LIMIT * 4) cancelledStarts.delete(cancelledStarts.keys().next().value);
+        if (cancelledStarts.size > BACKGROUND_REPLY_RECENT_LIMIT * 4) cancelledStarts.delete(cancelledStarts.keys().next().value!);
       }
     });
   }

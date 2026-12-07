@@ -1,3 +1,44 @@
+export interface McpProxyRequest {
+  type?: string;
+  requestId?: unknown;
+  method?: unknown;
+  headers?: unknown;
+  body?: unknown;
+  url?: unknown;
+  timeoutMs?: unknown;
+}
+
+interface McpQuota {
+  limit: number | null;
+  remaining: number | null;
+  used: number | null;
+}
+
+type McpProxyErrorCode = 'MCP_NETWORK_ERROR' | 'MCP_TIMEOUT' | 'MCP_ABORTED' | 'MCP_FORBIDDEN';
+
+export type McpProxyResponse = {
+  ok: boolean;
+  code?: never;
+  error?: never;
+  status: number;
+  statusText: string;
+  contentType: string;
+  sessionId: string;
+  quota?: McpQuota;
+  body: string;
+} | { ok: false; status?: never; code: McpProxyErrorCode; error: string };
+
+interface ProxyOptions {
+  fetchImpl?: typeof fetch;
+  storage?: Parameters<typeof getAccountSession>[0];
+}
+
+interface ActiveRequest {
+  controller: AbortController;
+  abortedByCaller: boolean;
+  timedOut: boolean;
+}
+
 import { getAccountSession, isBuiltInAccountMcpProxyUrl } from '../utils/account-auth.js';
 import { awaitWithAbort } from '../utils/abortable.js';
 
@@ -6,9 +47,9 @@ const DEFAULT_PROXY_TIMEOUT_MS = 20000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap per MCP HTTP response.
 const MCP_CALLER_PATHS = new Set(['/src/sidepanel/index.html', '/src/options/index.html']);
 
-const activeRequests = new Map();
+const activeRequests = new Map<string, ActiveRequest>();
 
-function validateProxyUrl(rawUrl, { allowedAccountServerUrl = '' } = {}) {
+function validateProxyUrl(rawUrl: unknown, { allowedAccountServerUrl = '' } = {}): string {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || '').trim());
@@ -27,8 +68,8 @@ function validateProxyUrl(rawUrl, { allowedAccountServerUrl = '' } = {}) {
   return parsed.toString();
 }
 
-function sanitizeHeaders(rawHeaders) {
-  const clean = {};
+function sanitizeHeaders(rawHeaders: unknown): Record<string, string> {
+  const clean: Record<string, string> = {};
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
   for (const [key, value] of Object.entries(rawHeaders)) {
     const name = String(key || '').trim();
@@ -40,9 +81,9 @@ function sanitizeHeaders(rawHeaders) {
   return clean;
 }
 
-function extractQuotaHeaders(headers) {
+function extractQuotaHeaders(headers: Pick<Headers, 'get'> | null | undefined): McpQuota | null {
   if (!headers?.get) return null;
-  const readNum = (...names) => {
+  const readNum = (...names: string[]) => {
     for (const name of names) {
       const raw = headers.get(name);
       if (raw !== null && raw !== undefined && String(raw).trim() !== '') {
@@ -60,7 +101,7 @@ function extractQuotaHeaders(headers) {
   return { limit, remaining, used: computedUsed };
 }
 
-async function readBoundedText(response, signal, maxBytes = MAX_RESPONSE_BYTES) {
+async function readBoundedText(response: Response, signal: AbortSignal, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
   if (!response.body?.getReader) {
     const text = await awaitWithAbort(response.text(), signal);
     return text.length > maxBytes ? text.slice(0, maxBytes) : text;
@@ -89,7 +130,7 @@ async function readBoundedText(response, signal, maxBytes = MAX_RESPONSE_BYTES) 
   }
 }
 
-export function abortMcpProxyRequest(requestId) {
+export function abortMcpProxyRequest(requestId: unknown): boolean {
   const id = String(requestId || '').trim();
   if (!id) return false;
   const entry = activeRequests.get(id);
@@ -100,10 +141,10 @@ export function abortMcpProxyRequest(requestId) {
   return true;
 }
 
-export async function executeMcpProxyRequest(message, {
+export async function executeMcpProxyRequest(message: McpProxyRequest | null | undefined, {
   fetchImpl = globalThis.fetch,
   storage = globalThis.chrome?.storage?.local,
-} = {}) {
+}: ProxyOptions = {}): Promise<McpProxyResponse> {
   const requestId = String(message?.requestId || '').trim() || crypto.randomUUID();
   if (activeRequests.has(requestId)) throw new Error('MCP 请求编号正在使用。');
   const method = String(message?.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST';
@@ -129,7 +170,7 @@ export async function executeMcpProxyRequest(message, {
       url = validateProxyUrl(message?.url);
     } catch (validationError) {
       const session = storage?.get
-        ? await awaitWithAbort(getAccountSession(storage).catch(() => null), controller.signal) : null;
+        ? await awaitWithAbort(getAccountSession(storage).catch((): null => null), controller.signal) : null;
       if (session?.mode !== 'account' || session.status !== 'active' || !session.token || !session.serverUrl) {
         throw validationError;
       }
@@ -177,7 +218,7 @@ export async function executeMcpProxyRequest(message, {
   }
 }
 
-function isMcpCaller(sender, runtimeId) {
+function isMcpCaller(sender: chrome.runtime.MessageSender | null | undefined, runtimeId: string | undefined): boolean {
   if (!runtimeId || sender?.id !== runtimeId || typeof sender.url !== 'string') return false;
   if (sender.origin !== undefined && sender.origin !== `chrome-extension://${runtimeId}`) return false;
   try {
@@ -189,7 +230,8 @@ function isMcpCaller(sender, runtimeId) {
   }
 }
 
-export function handleMcpProxyMessage(message, sender, sendResponse, { runtimeId = globalThis.chrome?.runtime?.id, fetchImpl = globalThis.fetch } = {}) {
+export function handleMcpProxyMessage(message: McpProxyRequest | null | undefined, sender: chrome.runtime.MessageSender | null | undefined,
+  sendResponse: (response: McpProxyResponse | { ok: boolean }) => void, { runtimeId = globalThis.chrome?.runtime?.id, fetchImpl = globalThis.fetch } = {}): boolean {
   if (message?.type !== 'MCP_HTTP_REQUEST' && message?.type !== 'MCP_HTTP_ABORT') return false;
   if (!isMcpCaller(sender, runtimeId)) {
     sendResponse({ ok: false, code: 'MCP_FORBIDDEN', error: '仅允许扩展内部调用 MCP 代理。' });

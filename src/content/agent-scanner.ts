@@ -1,4 +1,41 @@
-(function (root) {
+type AgentScannerNode = Element & Partial<Pick<HTMLElement, 'innerText' | 'isContentEditable' | 'focus' | 'click' | 'hidden'>
+  & Pick<HTMLInputElement, 'type' | 'labels' | 'disabled' | 'multiple' | 'files' | 'webkitdirectory' | 'checked' | 'indeterminate' | 'value' | 'readOnly' | 'form' | 'select'>
+  & Pick<HTMLSelectElement, 'options' | 'selectedOptions'> & Pick<HTMLDetailsElement, 'open'>>;
+type AgentScannerTreeNode = Node & Partial<Pick<AgentScannerNode, 'id' | 'tagName' | 'children' | 'hidden' | 'isContentEditable' | 'getAttribute' | 'attributes'>> & { data?: string };
+type AgentScannerRegion = 'table' | 'list' | 'cards' | 'main';
+type AgentScannerOwner = { taskId?: string; epoch?: number };
+type AgentScannerRect = Pick<DOMRectReadOnly, 'top' | 'left' | 'right' | 'bottom'>;
+type AgentScannerFileControl = { accept?: string; multiple?: boolean; directory?: boolean; viaLabel?: boolean; viaOverlay?: boolean };
+interface AgentScannerMeta extends Record<string, unknown> {
+  tag: string; role: string; name: string; text: string; disabled: boolean;
+  href?: string; readOnly?: boolean; readable?: boolean; regionKind?: AgentScannerRegion; uploadOnly?: boolean;
+}
+interface AgentScannerLayout { region: string; regionName: string; position: string; visible: boolean; scrollContainerId?: string; scrollContainerKey?: string }
+interface AgentScannerRecord {
+  element: AgentScannerNode; meta: AgentScannerMeta;
+  bounds: { top: number; left: number; x: number; y: number; width: number; height: number } | null;
+  uploadAnchor?: AgentScannerNode; uploadAnchorSignature?: string;
+  choiceAnchor?: AgentScannerNode; choiceAnchorSignature?: string;
+  fileOverlayParent?: AgentScannerNode; fileOverlayAnchorSignature?: string;
+}
+type AgentScannerSnapshot = Map<string, AgentScannerRecord> & { taskId: string; epoch?: number; url: string; createdAt: number };
+type AgentScannerWindow = typeof globalThis & Window & { __unkAiAgentSnapshots?: Map<string, AgentScannerSnapshot> };
+type AgentScannerObservation = { styles: WeakMap<Node, CSSStyleDeclaration | null>; rects: WeakMap<Element, DOMRect>; metrics: Record<string, string | number | boolean> };
+type AgentScannerContract = NonNullable<typeof globalThis.__unkAiAgentScanner>;
+type AgentScannerResult = { ok?: boolean; error?: string; message?: string } & Record<string, unknown>;
+type AgentScannerLookup = { record?: AgentScannerRecord; error?: string; message?: string; rect?: DOMRect };
+type AgentScannerInspect = { meta?: AgentScannerMeta | Record<string, never>; signature?: string; url?: string; error?: string; message?: string };
+type AgentScannerTrace = { stage: string; stages: Record<string, unknown>[]; executionStatus?: 'not-started' | 'started' | 'verified' | 'uncertain'; snapshotAgeMs?: number; changedFields?: string[]; errorName?: string };
+type AgentScannerExpected = AgentScannerOwner & { expiresAt?: number; frameUrl?: string; pageUrl?: string; regionId?: string; query?: string; frameOrigin?: string; signature?: string; actionId?: string; tabId?: number; frameId?: number; documentId?: string; topUrl?: string; referenceId?: string };
+type AgentScannerUploadTarget = Pick<AgentScannerExpected, 'taskId' | 'epoch' | 'tabId' | 'frameId' | 'documentId' | 'frameUrl' | 'frameOrigin'> & { url?: string; snapshotId?: string; elementId?: string };
+type AgentScannerUpload = { target?: AgentScannerUploadTarget; referenceId?: string; name?: string; mime?: string; size?: number; base64?: string };
+type AgentScannerArgs = { key?: unknown; amount?: unknown; direction?: unknown; text?: unknown; value?: unknown; submit?: boolean; referenceId?: string; upload?: AgentScannerUpload };
+type AgentScannerProbe = AgentScannerOwner & { actionId: string; referenceId?: string; tabId?: number; frameId?: number; documentId?: string; frameUrl: string; pageUrl?: string; element: AgentScannerNode; scope: AgentScannerNode; baseline: Map<HTMLImageElement, string>; base64: string; mime?: string; size: number; createdAt: number };
+type AgentScannerRow = { label: string; text: string; truncated: boolean; labelSource?: string; cells?: { label: string; text: string }[] };
+type AgentScannerSettlement = AgentScannerOwner & { finish(): void };
+type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController };
+
+(function (root: AgentScannerWindow) {
   "use strict";
 
   if (root.__unkAiAgentScanner?.version === 12) return;
@@ -29,9 +66,9 @@
   const MAX_SCROLL_CONTAINERS = 8;
   const MAX_READABLE_REGIONS = 6;
   const MAX_CANDIDATES = 6000;
-  const readableNodes = new WeakMap();
-  let observationCache = null;
-  const nodeKeys = new WeakMap();
+  const readableNodes = new WeakMap<Element, AgentScannerRegion>();
+  let observationCache: AgentScannerObservation | null = null;
+  const nodeKeys = new WeakMap<Element, string>();
   const documentKey = Math.random().toString(36).slice(2, 10);
   let nodeSequence = 0;
   const MAX_SUMMARY = 1600;
@@ -40,12 +77,12 @@
   const MAX_SELECT_SELECTED = 10;
   const SELECT_SETTLE_MS = 120;
   const ELEMENT_SEMANTIC_FIELDS = 'tag role name text type autocomplete domId fieldName disabled contentEditable inputMode href targetOrigin targetBlank download formRole formAction formOrigin formIsSearch scrollOnly readable readOnly regionKind fileInput uploadOnly'.split(' ');
-  const semanticValue = (key, value) => key === 'fileInput' && value
-    ? { accept: value.accept || '', multiple: value.multiple === true, directory: value.directory === true,
-      viaLabel: value.viaLabel === true, viaOverlay: value.viaOverlay === true } : value;
-  const semanticSignature = value => JSON.stringify(Object.fromEntries(ELEMENT_SEMANTIC_FIELDS
+  const semanticValue = (key: string, value: unknown): unknown => key === 'fileInput' && value
+    ? { accept: (value as AgentScannerFileControl).accept || '', multiple: (value as AgentScannerFileControl).multiple === true, directory: (value as AgentScannerFileControl).directory === true,
+      viaLabel: (value as AgentScannerFileControl).viaLabel === true, viaOverlay: (value as AgentScannerFileControl).viaOverlay === true } : value;
+  const semanticSignature = (value: Record<string, unknown>) => JSON.stringify(Object.fromEntries(ELEMENT_SEMANTIC_FIELDS
     .filter(key => Object.prototype.hasOwnProperty.call(value || {}, key)).map(key => [key, semanticValue(key, value[key])])));
-  const changedSemanticFields = (before, after) => ELEMENT_SEMANTIC_FIELDS.filter(key =>
+  const changedSemanticFields = (before: Record<string, unknown> | undefined, after: Record<string, unknown> | undefined) => ELEMENT_SEMANTIC_FIELDS.filter(key =>
     JSON.stringify(semanticValue(key, before?.[key])) !== JSON.stringify(semanticValue(key, after?.[key])));
   const CAPTCHA_HINT = /captcha|recaptcha|hcaptcha|验证码|人机验证|verify you are human|not a robot|安全验证/i;
   const LOGIN_HINT = /login|signin|sign-in|登录|登陆/i;
@@ -56,39 +93,39 @@
   const OVERLAY_STYLE_ID = "__unk_ai_agent_overlay_style";
   const OVERLAY_EVENT = "__unk_ai_agent_takeover";
   const TAKEOVER_EVENTS = ["pointerdown", "click", "keydown", "wheel", "beforeinput", "input"];
-  const cancelledTasks = new Map();
-  const pendingSettlements = new Set();
-  const uploadReceiptProbes = new Map();
-  const uploadReceiptReads = new Set();
-  let takeoverGuard = null;
-  let overlayOwner = null;
+  const cancelledTasks = new Map<string, number>();
+  const pendingSettlements = new Set<AgentScannerSettlement>();
+  const uploadReceiptProbes = new Map<string, AgentScannerProbe>();
+  const uploadReceiptReads = new Set<AgentScannerReceiptWait>();
+  let takeoverGuard: (Required<AgentScannerOwner> & { handler: EventListener }) | null = null;
+  let overlayOwner: AgentScannerOwner | null = null;
   let performing = false;
-  let releaseTakeoverClick = null;
+  let releaseTakeoverClick: (() => void) | null = null;
 
-  function text(value, max = MAX_NAME) {
+  function text(value: unknown, max = MAX_NAME) {
     return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
   }
 
-  function safeStyle(element) {
-    if (observationCache?.styles.has(element)) return observationCache.styles.get(element);
+  function safeStyle(element: AgentScannerTreeNode | null | undefined): CSSStyleDeclaration | null | undefined {
+    if (observationCache?.styles.has(element!)) return observationCache.styles.get(element!);
     try {
-      const result = root.getComputedStyle ? root.getComputedStyle(element) : null;
-      observationCache?.styles.set(element, result);
+      const result = root.getComputedStyle ? root.getComputedStyle(element as Element) : null;
+      observationCache?.styles.set(element!, result);
       return result;
     } catch {
       return null;
     }
   }
 
-  function rectOf(element) {
-    if (observationCache?.rects.has(element)) return observationCache.rects.get(element);
+  function rectOf(element: Element): DOMRect {
+    if (observationCache?.rects.has(element)) return observationCache.rects.get(element)!;
     const result = element.getBoundingClientRect();
     observationCache?.rects.set(element, result);
     return result;
   }
 
-  function hiddenByAncestor(element) {
-    let node = element;
+  function hiddenByAncestor(element: AgentScannerNode): boolean {
+    let node: AgentScannerNode | null = element;
     while (node && node.nodeType === 1) {
       if (node.getAttribute?.("aria-hidden") === "true") return true;
       node = parentOf(node);
@@ -96,18 +133,18 @@
     return false;
   }
 
-  function parentOf(element) {
-    return element?.parentElement || element?.getRootNode?.()?.host || null;
+  function parentOf(element: AgentScannerNode | null | undefined): AgentScannerNode | null {
+    return element?.parentElement || (element?.getRootNode?.() as ShadowRoot | undefined)?.host || null;
   }
 
-  function stableKey(element) {
+  function stableKey(element: Element): string {
     if (!nodeKeys.has(element)) nodeKeys.set(element, `${documentKey}:${++nodeSequence}`);
-    return nodeKeys.get(element);
+    return nodeKeys.get(element)!;
   }
 
   // Document hit tests stop at a shadow host. Descend only through the actual
   // hit host's open roots; never infer an inner hit from its host alone.
-  function deepElementFromPoint(x, y) {
+  function deepElementFromPoint(x: number, y: number): Element | null {
     let hit = root.document.elementFromPoint(x, y);
     const visited = new Set();
     while (hit?.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function') {
@@ -122,14 +159,14 @@
     return hit;
   }
 
-  function containsHit(element, hit) {
-    for (let depth = 0; hit && depth < 32; depth++, hit = hit.getRootNode?.()?.host) {
+  function containsHit(element: Element, hit: Element | null): boolean {
+    for (let depth = 0; hit && depth < 32; depth++, hit = (hit.getRootNode?.() as ShadowRoot | undefined)?.host!) {
       if (element.contains(hit)) return true;
     }
     return false;
   }
 
-  function visibleRect(element) {
+  function visibleRect(element: AgentScannerNode): AgentScannerRect | null {
     let rect;
     try { rect = rectOf(element); } catch { return null; }
     if (!rect || rect.width < 4 || rect.height < 4) return null;
@@ -141,7 +178,7 @@
       const style = safeStyle(parent);
       if (!style) continue;
       let bounds;
-      try { bounds = parent.getBoundingClientRect ? rectOf(parent) : null; } catch { continue; }
+      try { bounds = (parent.getBoundingClientRect as (() => DOMRect) | undefined) ? rectOf(parent) : null; } catch { continue; }
       if (!bounds) continue;
       if (/auto|scroll|hidden|clip|overlay/.test(style.overflowX || style.overflow || '')) {
         clipped.left = Math.max(clipped.left, bounds.left);
@@ -155,7 +192,7 @@
     return clipped.right - clipped.left >= 2 && clipped.bottom - clipped.top >= 2 ? clipped : null;
   }
 
-  function isVisible(element) {
+  function isVisible(element: AgentScannerNode | null | undefined): boolean {
     if (!element || !element.isConnected) return false;
     if (hiddenByAncestor(element)) return false;
     const style = safeStyle(element);
@@ -168,24 +205,24 @@
     return Boolean(visibleRect(element));
   }
 
-  function visibleAssociatedLabel(element, types) {
-    if (element?.tagName?.toLowerCase() !== 'input' || !types.includes(element.type) || isVisible(element)) return null;
+  function visibleAssociatedLabel(element: AgentScannerNode, types: string[]): HTMLLabelElement | null {
+    if (element?.tagName?.toLowerCase() !== 'input' || !types.includes(element.type!) || isVisible(element)) return null;
     const labels = element.labels;
     for (let index = 0; index < Math.min(Number(labels?.length) || 0, 8); index++) {
-      const label = labels[index];
+      const label = labels![index];
       if (label?.tagName?.toLowerCase() === 'label' && label.control === element && isVisible(label)
         && safeStyle(label)?.pointerEvents !== 'none') return label;
     }
     return null;
   }
 
-  function visibleUploadLabel(element) { return visibleAssociatedLabel(element, ['file']); }
-  function visibleChoiceLabel(element) { return visibleAssociatedLabel(element, ['checkbox', 'radio']); }
+  function visibleUploadLabel(element: AgentScannerNode) { return visibleAssociatedLabel(element, ['file']); }
+  function visibleChoiceLabel(element: AgentScannerNode) { return visibleAssociatedLabel(element, ['checkbox', 'radio']); }
 
   // An opacity-zero native input can be the actual hit-testable upload surface.
   // Require a visible, named upload area and a meaningful hit-testable rectangle;
   // offscreen, display-none, 1px and pointer-events-none inputs stay unsupported.
-  function transparentUploadArea(element, { requireUploadMeaning = true } = {}) {
+  function transparentUploadArea(element: AgentScannerNode, { requireUploadMeaning = true } = {}) {
     if (element?.tagName?.toLowerCase() !== 'input' || element.type !== 'file' || isVisible(element)
       || !element.isConnected || hiddenByAncestor(element)) return null;
     const style = safeStyle(element);
@@ -194,7 +231,7 @@
     const parent = parentOf(element);
     if (!parent || ['BODY', 'HTML'].includes(parent.tagName) || !isVisible(parent)) return null;
     const bounds = rectOf(element), area = rectOf(parent);
-    if (!['left', 'right', 'top', 'bottom'].every(key => Number.isFinite(bounds[key]) && Number.isFinite(area[key]))
+    if (!(['left', 'right', 'top', 'bottom'] as const).every(key => Number.isFinite(bounds[key]) && Number.isFinite(area[key]))
       || bounds.left < area.left - 1 || bounds.right > area.right + 1
       || bounds.top < area.top - 1 || bounds.bottom > area.bottom + 1) return null;
     const meaning = accessibleName(element) || accessibleName(parent);
@@ -207,7 +244,7 @@
     } catch { return null; }
   }
 
-  function observableTarget(element) {
+  function observableTarget(element: AgentScannerNode): boolean {
     if (isVisible(element) || visibleUploadLabel(element) || visibleChoiceLabel(element) || transparentUploadArea(element)) return true;
     if (element?.tagName?.toLowerCase() === 'input' && element.type === 'file' && observationCache) {
       observationCache.metrics.uploadRequiresHandoff = true;
@@ -215,7 +252,7 @@
     return false;
   }
 
-  function scrollState(element = null) {
+  function scrollState(element: AgentScannerNode | null = null) {
     const page = !element;
     const node = element || root.document.scrollingElement || root.document.documentElement;
     const style = page ? null : safeStyle(node);
@@ -233,8 +270,8 @@
       directions: [top > 1 && 'up', top < maxTop - 1 && 'down', left > 1 && 'left', left < maxLeft - 1 && 'right'].filter(Boolean) };
   }
 
-  function regionFor(element) {
-    let node = element;
+  function regionFor(element: AgentScannerNode) {
+    let node: AgentScannerNode | null = element;
     for (let depth = 0; node && depth < 40; depth += 1, node = parentOf(node)) {
       const role = node.getAttribute?.('role') || '';
       const tag = String(node.tagName || '').toLowerCase();
@@ -249,16 +286,16 @@
     return { region: 'content', name: '' };
   }
 
-  function interactive(element) {
+  function interactive(element: AgentScannerNode): boolean {
     if (typeof element.matches === 'function') return element.matches(INTERACTIVE_SELECTOR);
     return /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(element.tagName || '')
       || Boolean(element.isContentEditable) || Boolean(element.getAttribute?.('role'));
   }
 
-  function navigationKind(href) {
+  function navigationKind(href: string) {
     try {
       const target = new URL(href), current = new URL(root.location.href);
-      const documentPart = url => {
+      const documentPart = (url: URL) => {
         const route = /^#!?\//.test(url.hash) ? url.hash.replace(/^#!/, '#').split('?') : null;
         const params = new URLSearchParams(route?.[1] || '');
         params.delete('id');
@@ -269,21 +306,21 @@
     } catch { return 'document'; }
   }
 
-  function layoutOf(element, ids, visualTarget = element) {
+  function layoutOf(element: AgentScannerNode, ids: Map<Element, string>, visualTarget = element) {
     const region = regionFor(visualTarget);
     const rect = rectOf(visualTarget);
     const x = (rect.left + rect.width / 2) / Math.max(1, root.innerWidth);
     const y = (rect.top + rect.height / 2) / Math.max(1, root.innerHeight);
     let container = parentOf(visualTarget);
     while (container && (!ids.has(container) || !scrollState(container))) container = parentOf(container);
-    const layout = { region: region.region, regionName: region.name,
+    const layout: AgentScannerLayout = { region: region.region, regionName: region.name,
       position: `${x < 0.34 ? 'left' : x > 0.66 ? 'right' : 'center'}-${y < 0.34 ? 'top' : y > 0.66 ? 'bottom' : 'middle'}`,
       visible: Boolean(visibleRect(visualTarget)) };
     if (container && scrollState(container)) {
       layout.scrollContainerId = ids.get(container);
       layout.scrollContainerKey = stableKey(container);
     }
-    const state = {};
+    const state: Record<string, string | boolean> = {};
     for (const name of ['expanded', 'selected']) {
       const value = element.getAttribute?.(`aria-${name}`);
       if (value === 'true' || value === 'false') state[name] = value === 'true';
@@ -292,22 +329,22 @@
       const value = element.getAttribute?.(`aria-${name}`);
       if (value === 'true' || value === 'false' || value === 'mixed') state[name] = value === 'mixed' ? 'mixed' : value === 'true';
     }
-    if (element.tagName === 'INPUT' && ['checkbox', 'radio'].includes(element.type)) {
+    if (element.tagName === 'INPUT' && ['checkbox', 'radio'].includes(element.type!)) {
       state.checked = element.type === 'checkbox' && element.indeterminate ? 'mixed' : Boolean(element.checked);
     }
     const current = element.getAttribute?.('aria-current');
     if (current && current !== 'false') state.current = text(current, 30);
-    if (element.tagName === 'SUMMARY' && element.parentElement?.tagName === 'DETAILS') state.expanded = Boolean(element.parentElement.open);
+    if (element.tagName === 'SUMMARY' && element.parentElement?.tagName === 'DETAILS') state.expanded = Boolean((element.parentElement as HTMLDetailsElement).open);
     return { stableKey: stableKey(element), layout, ...(Object.keys(state).length ? { state } : {}),
       ...(scrollState(element) ? { scroll: scrollState(element) } : {}),
       ...(element.tagName === 'SELECT' ? { select: selectState(element) } : {}) };
   }
 
-  function selectState(element) {
-    const source = element.options || [];
+  function selectState(element: AgentScannerNode) {
+    const source: HTMLOptionsCollection | HTMLOptionElement[] = element.options || [];
     const optionCount = source.length;
     let truncated = optionCount > MAX_SELECT_OPTIONS;
-    const describe = option => {
+    const describe = (option: HTMLOptionElement) => {
       const value = String(option.value ?? '');
       const label = String(option.text ?? option.label ?? '').replace(/\s+/g, ' ').trim();
       truncated ||= value.length > 160 || label.length > 160;
@@ -315,19 +352,19 @@
     };
     const options = [];
     for (let index = 0; index < Math.min(optionCount, MAX_SELECT_OPTIONS); index++) {
-      const option = source[index];
+      const option = source[index]!;
       options.push({ ...describe(option), selected: Boolean(option.selected),
-        disabled: Boolean(option.disabled || (option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled)) });
+        disabled: Boolean(option.disabled || (option.parentElement?.tagName === 'OPTGROUP' && (option.parentElement as HTMLOptGroupElement).disabled)) });
     }
     const selected = [];
     const selectedOptions = element.selectedOptions;
     if (selectedOptions) {
-      for (let index = 0; index < Math.min(selectedOptions.length, MAX_SELECT_SELECTED); index++) selected.push(describe(selectedOptions[index]));
+      for (let index = 0; index < Math.min(selectedOptions.length, MAX_SELECT_SELECTED); index++) selected.push(describe(selectedOptions[index]!));
       truncated ||= selectedOptions.length > MAX_SELECT_SELECTED;
     } else {
       for (let index = 0; index < Math.min(optionCount, MAX_CANDIDATES); index++) {
-        if (!source[index].selected) continue;
-        if (selected.length < MAX_SELECT_SELECTED) selected.push(describe(source[index]));
+        if (!source[index]!.selected) continue;
+        if (selected.length < MAX_SELECT_SELECTED) selected.push(describe(source[index]!));
         else truncated = true;
       }
       truncated ||= optionCount > MAX_CANDIDATES;
@@ -335,16 +372,16 @@
     return { multiple: Boolean(element.multiple), optionCount, options, selected, truncated };
   }
 
-  function labelsFor(element) {
+  function labelsFor(element: AgentScannerNode): string[] {
     const values = [];
     if (element.labels && typeof element.labels[Symbol.iterator] === "function") {
       for (const label of element.labels) values.push(text(label.innerText || label.textContent));
     }
-    const rootNode = element.getRootNode?.();
+    const rootNode = element.getRootNode?.() as (ShadowRoot | Document) | undefined;
     const id = element.getAttribute?.("id");
     if (rootNode?.querySelector && id) {
       try {
-        for (const label of rootNode.querySelectorAll(`label[for="${CSS.escape(id)}"]`)) {
+        for (const label of rootNode.querySelectorAll<HTMLLabelElement>(`label[for="${CSS.escape(id)}"]`)) {
           values.push(text(label.innerText || label.textContent));
         }
       } catch {
@@ -354,10 +391,10 @@
     return values.filter(Boolean);
   }
 
-  function referencedText(element) {
+  function referencedText(element: AgentScannerNode): string {
     const ids = text(element.getAttribute?.("aria-labelledby"), 500).split(/\s+/).filter(Boolean);
     if (!ids.length) return "";
-    const rootNode = element.getRootNode?.();
+    const rootNode = element.getRootNode?.() as (ShadowRoot | Document) | undefined;
     return ids.map((id) => {
       try {
         return text(rootNode?.getElementById?.(id)?.innerText || "");
@@ -367,7 +404,7 @@
     }).filter(Boolean).join(" ");
   }
 
-  function accessibleName(element) {
+  function accessibleName(element: AgentScannerNode): string {
     const editable = /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) || element.isContentEditable;
     const candidates = [
       element.getAttribute?.("aria-label"),
@@ -386,7 +423,7 @@
     return "";
   }
 
-  function roleOf(element) {
+  function roleOf(element: AgentScannerNode): string {
     const explicit = text(element.getAttribute?.("role"), 40).toLowerCase();
     if (explicit) return explicit;
     const tag = element.tagName.toLowerCase();
@@ -407,7 +444,7 @@
     return tag;
   }
 
-  function absoluteUrl(value) {
+  function absoluteUrl(value: unknown): string {
     try {
       return new URL(String(value || ""), root.location.href).href;
     } catch {
@@ -415,7 +452,7 @@
     }
   }
 
-  function originOfUrl(value) {
+  function originOfUrl(value: unknown): string {
     try {
       const parsed = new URL(String(value || ""));
       return ["http:", "https:"].includes(parsed.protocol) ? parsed.origin : "";
@@ -424,11 +461,11 @@
     }
   }
 
-  function formOf(element) {
+  function formOf(element: AgentScannerNode) {
     return element.form || element.closest?.("form") || null;
   }
 
-  function metaOf(element, { checkOverlayMeaning = true } = {}) {
+  function metaOf(element: AgentScannerNode, { checkOverlayMeaning = true } = {}): AgentScannerMeta {
     const tag = element.tagName.toLowerCase();
     const uploadLabel = visibleUploadLabel(element);
     const choiceLabel = visibleChoiceLabel(element);
@@ -480,16 +517,16 @@
   }
 
   function collectElements(limit = MAX_ELEMENTS) {
-    const elements = [];
-    const containers = [];
-    const regions = [];
+    const elements: AgentScannerNode[] = [];
+    const containers: AgentScannerNode[] = [];
+    const regions: AgentScannerNode[] = [];
     const layoutCandidates = new Set();
     const seen = new Set();
     const visitedShadowRoots = new Set();
     let visited = 0;
     let layoutVisited = 0;
     let workTruncated = false;
-    const inspectLayout = (host) => {
+    const inspectLayout = (host: AgentScannerNode): void => {
       const kind = readableKind(host);
       if (kind && isVisible(host)) {
         layoutCandidates.add(host);
@@ -508,14 +545,14 @@
         visit(host.shadowRoot);
       }
     };
-    const visit = (scope) => {
+    const visit = (scope: Document | ShadowRoot): void => {
       if (!scope?.querySelectorAll || visited >= MAX_CANDIDATES) return;
       // Browsers traverse candidates incrementally instead of materializing a
       // whole-document NodeList. The fallback is for limited DOM adapters.
       if (typeof root.document.createTreeWalker === 'function') {
         const walker = root.document.createTreeWalker(scope, 1);
-        let host;
-        while ((host = walker.nextNode())) {
+        let host: AgentScannerNode | null;
+        while ((host = walker.nextNode() as AgentScannerNode | null)) {
           if (++layoutVisited > MAX_CANDIDATES) { workTruncated = true; break; }
           if (interactive(host)) {
             visited += 1;
@@ -556,22 +593,22 @@
     visit(root.document);
     // Reserve entries for scroll targets, then share the remaining capacity
     // among page regions instead of letting a long first menu consume it all.
-    const priority = node => ({ table: 100, cards: 70, list: 50, main: 10 })[readableNodes.get(node)] + Math.min(30, elementChildren(node).length);
+    const priority = (node: AgentScannerNode) => ({ table: 100, cards: 70, list: 50, main: 10 })[readableNodes.get(node)!] + Math.min(30, elementChildren(node).length);
     const mainRegion = regions.find(node => node.tagName === 'MAIN' || node.getAttribute?.('role') === 'main')
       || regions.find(node => readableNodes.get(node) === 'main');
     const selectedRegions = [...(mainRegion ? [mainRegion] : []), ...regions.filter(node => node !== mainRegion)
       .sort((a, b) => priority(b) - priority(a))].slice(0, MAX_READABLE_REGIONS);
     const result = [...new Set([...containers, ...selectedRegions])];
-    const groups = new Map();
+    const groups = new Map<string, AgentScannerNode[]>();
     for (const element of elements) {
       if (result.includes(element)) continue;
       const region = regionFor(element).region;
       if (!groups.has(region)) groups.set(region, []);
-      groups.get(region).push(element);
+      groups.get(region)!.push(element);
     }
     while (result.length < limit && [...groups.values()].some(group => group.length)) {
       for (const group of groups.values()) {
-        if (group.length && result.length < limit) result.push(group.shift());
+        if (group.length && result.length < limit) result.push(group.shift()!);
       }
     }
     const selected = result.slice(0, limit);
@@ -584,14 +621,14 @@
     return selected;
   }
 
-  function childrenOf(node) {
+  function childrenOf(node: AgentScannerTreeNode | null | undefined): AgentScannerTreeNode[] {
     return Array.from(node?.childNodes || node?.children || []);
   }
 
-  function excludedTextNode(node) {
+  function excludedTextNode(node: AgentScannerTreeNode | null | undefined): boolean {
     const tag = String(node?.tagName || '').toUpperCase();
     if (/^(INPUT|TEXTAREA|SELECT|SCRIPT|STYLE|NOSCRIPT|TEMPLATE|IFRAME|SVG|TITLE)$/.test(tag)) return true;
-    const editable = node?.getAttribute?.('contenteditable') ?? node?.attributes?.contenteditable;
+    const editable = node?.getAttribute?.('contenteditable') ?? (node?.attributes as unknown as Record<string, string> | undefined)?.contenteditable;
     if (node?.isContentEditable || (editable != null && editable !== 'false')) return true;
     if (node?.id === OVERLAY_ID || node?.id === OVERLAY_STYLE_ID || node?.hidden
       || node?.getAttribute?.('aria-hidden') === 'true') return true;
@@ -602,8 +639,8 @@
 
   // Stop traversing once the output or work budget is reached. Never clone a
   // subtree or touch form values/innerText to build a short observation.
-  function boundedText(node, maxChars = MAX_SUMMARY, maxNodes = 4000) {
-    const stack = [node];
+  function boundedText(node: AgentScannerTreeNode | null | undefined, maxChars = MAX_SUMMARY, maxNodes = 4000) {
+    const stack: (AgentScannerTreeNode | null | undefined | string)[] = [node];
     let output = '', visited = 0, truncated = false;
     while (stack.length) {
       if (visited >= maxNodes || output.length >= maxChars) { truncated = true; break; }
@@ -626,7 +663,7 @@
       if (children.length) {
         if (block) stack.push('\n');
         for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]);
-      } else if (!('childNodes' in current) && typeof current.textContent === 'string') {
+      } else if (!('childNodes' in (current as Partial<Node>)) && typeof current.textContent === 'string') {
         // Minimal DOM adapters can supply leaf text without Text nodes.
         const raw = current.textContent.replace(/\s+/g, ' ');
         const remaining = maxChars - output.length;
@@ -637,27 +674,27 @@
     return { text: output.slice(0, maxChars).replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim(), truncated, visited };
   }
 
-  function readOnlyText(node, maxChars = MAX_SUMMARY) { return boundedText(node, maxChars).text; }
+  function readOnlyText(node: AgentScannerTreeNode | null | undefined, maxChars = MAX_SUMMARY) { return boundedText(node, maxChars).text; }
 
-  function elementChildren(node) { return childrenOf(node).filter(child => (child.nodeType ?? 1) === 1); }
+  function elementChildren(node: AgentScannerTreeNode | null | undefined): AgentScannerNode[] { return childrenOf(node).filter(child => (child.nodeType ?? 1) === 1) as AgentScannerNode[]; }
 
-  function meaningfulName(value) {
+  function meaningfulName(value: unknown): boolean {
     const label = String(value || '').trim();
     return label.length > 0 && label.length <= 160 && /[\p{L}]/u.test(label)
       && !/^(?:暂无数据|未知|N\/?A|null|undefined|详情|展开|收起|点击|查看|信用分|评分|缓存命中率|输入价格|输出价格|价格|rank|index|details?|view|expand|collapse)(?:\b|\s|[:：]|$)/i.test(label);
   }
 
-  function visibleTextLeaves(node, maxNodes = 200) {
+  function visibleTextLeaves(node: AgentScannerNode, maxNodes = 200) {
     return descendants(node, maxNodes).nodes.filter(child => {
       if (elementChildren(child).length) return false;
-      for (let ancestor = child; ancestor && ancestor !== node; ancestor = parentOf(ancestor)) {
+      for (let ancestor: AgentScannerNode | null = child; ancestor && ancestor !== node; ancestor = parentOf(ancestor)) {
         if (ancestor.tagName === 'BUTTON' || ancestor.getAttribute?.('role') === 'button' || excludedTextNode(ancestor)) return false;
       }
       return Boolean(readOnlyText(child, 161));
     });
   }
 
-  function blockLinkCard(node) {
+  function blockLinkCard(node: AgentScannerNode): boolean {
     if (node.tagName !== 'A' || !node.getAttribute?.('href')) return false;
     const children = elementChildren(node);
     const block = /^(?:block|flex|grid|inline-block|inline-flex|inline-grid)$/.test(safeStyle(node)?.display || '')
@@ -667,20 +704,20 @@
     return block && children.length > 0 && visibleTextLeaves(node, 160).length >= 3;
   }
 
-  function repeatedChildren(node) {
-    const groups = new Map();
+  function repeatedChildren(node: AgentScannerNode): AgentScannerNode[] {
+    const groups = new Map<string, AgentScannerNode[]>();
     for (const child of elementChildren(node).slice(0, 1000)) {
       if (excludedTextNode(child)) continue;
       const ordinaryCard = /^(DIV|SECTION|ARTICLE|LI)$/.test(child.tagName || '') && elementChildren(child).length >= 2;
       if (!ordinaryCard && !blockLinkCard(child)) continue;
       const key = `${child.tagName}:${String(typeof child.className === 'string' ? child.className : '').split(/\s+/).slice(0, 3).join('.')}`;
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(child);
+      groups.get(key)!.push(child);
     }
     return [...groups.values()].filter(group => group.length >= 3).sort((a, b) => b.length - a.length)[0] || [];
   }
 
-  function readableKind(node) {
+  function readableKind(node: AgentScannerNode): AgentScannerRegion | "" {
     if (!node?.tagName || node.closest?.('nav, header, [role="navigation"], #' + OVERLAY_ID) || excludedTextNode(node)) return '';
     const tag = node.tagName.toLowerCase(), role = node.getAttribute?.('role');
     if (tag === 'table' || role === 'table' || role === 'grid') return 'table';
@@ -690,17 +727,17 @@
     return '';
   }
 
-  function regionName(node, kind) {
+  function regionName(node: AgentScannerNode, kind: AgentScannerRegion): string {
     const explicit = text(node.getAttribute?.('aria-label') || node.getAttribute?.('title'), 100);
     const heading = node.querySelector?.('h1, h2, h3, caption');
     return explicit || readOnlyText(heading, 100) || ({ table: '数据表格', list: '列表内容', cards: '重复卡片列表', main: '主内容区域' })[kind] || '页面区域';
   }
 
-  function descendants(node, maxNodes = 6000) {
-    const result = [], stack = [...elementChildren(node)].reverse();
+  function descendants(node: AgentScannerNode | null | undefined, maxNodes = 6000) {
+    const result: AgentScannerNode[] = [], stack = [...elementChildren(node)].reverse();
     let visited = 0;
     while (stack.length && visited < maxNodes) {
-      const current = stack.pop(); visited += 1;
+      const current = stack.pop()!; visited += 1;
       if (excludedTextNode(current)) continue;
       result.push(current);
       for (const child of elementChildren(current).reverse()) stack.push(child);
@@ -708,10 +745,10 @@
     return { nodes: result, truncated: stack.length > 0, visited };
   }
 
-  function readRegion(snapshotId, elementId, expected = {}) {
+  function readRegion(snapshotId: string, elementId: string, expected: AgentScannerExpected = {}) {
     const started = root.performance?.now?.() ?? Date.now();
-    const verifyRegion = () => {
-      if (Date.now() >= expected.expiresAt) return { error: 'ERR_PAGE_READ_TIMEOUT' };
+    const verifyRegion = (): AgentScannerLookup => {
+      if (Date.now() >= expected.expiresAt!) return { error: 'ERR_PAGE_READ_TIMEOUT' };
       const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
       if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) return { error: 'ERR_SNAPSHOT_EXPIRED' };
       if (root.location.href !== expected.frameUrl || snapshot.url !== expected.frameUrl) return { error: 'ERR_PAGE_CHANGED' };
@@ -725,23 +762,23 @@
     };
     const initial = verifyRegion();
     if (initial.error) return initial;
-    const region = initial.record.element;
+    const region = initial.record!.element;
     const query = String(expected.query || '').trim();
     if (query.length > 80) return { error: 'ERR_ACTION_INVALID' };
     const collection = descendants(region);
     const queryTerms = query.toLocaleLowerCase().split(/[\s,，、;；]+/).filter(Boolean);
-    const matchesQuery = value => queryTerms.every(term => String(value || '').toLocaleLowerCase().includes(term));
-    let source = region, sourceKind = initial.record.meta.regionKind;
+    const matchesQuery = (value: unknown) => queryTerms.every(term => String(value || '').toLocaleLowerCase().includes(term));
+    let source = region, sourceKind: AgentScannerRegion | '' | undefined = initial.record!.meta.regionKind;
     if (sourceKind === 'main') {
       const choices = collection.nodes.map(node => ({ node, kind: readableKind(node) }))
         .filter(choice => ['table', 'list', 'cards'].includes(choice.kind)).slice(0, 32);
       const matching = choices.map(choice => ({ ...choice, matched: matchesQuery(readOnlyText(choice.node, 6000)) }))
         .filter(choice => choice.matched)
         .sort((a, b) => elementChildren(b.node).length - elementChildren(a.node).length);
-      if (matching.length) { source = matching[0].node; sourceKind = matching[0].kind; }
+      if (matching.length) { source = matching[0]!.node; sourceKind = matching[0]!.kind; }
     }
     const table = sourceKind === 'table' ? source : null;
-    let rowNodes = [], headers = [];
+    let rowNodes: AgentScannerNode[] = [], headers: string[] = [];
     if (table) {
       const tableNodes = table === region ? collection.nodes : descendants(table).nodes;
       const tableRows = tableNodes.filter(node => node.tagName === 'TR' || node.getAttribute?.('role') === 'row');
@@ -754,7 +791,7 @@
     }
     rowNodes = rowNodes.filter(node => !excludedTextNode(node));
     const totalRows = rowNodes.length;
-    const rows = [];
+    const rows: AgentScannerRow[] = [];
     let remaining = 32000, truncated = collection.truncated || rowNodes.length > 200, visited = collection.visited;
     for (const row of rowNodes.slice(0, 200)) {
       if (remaining <= 0) { truncated = true; break; }
@@ -762,9 +799,9 @@
       visited += body.visited; truncated ||= body.truncated;
       if (!body.text) continue;
       let label = '';
-      const result = { label: '', text: body.text, truncated: body.truncated };
+      const result: AgentScannerRow = { label: '', text: body.text, truncated: body.truncated };
       if (table) {
-        result.cells = elementChildren(row).filter(cell => /^(TD|TH)$/.test(cell.tagName) || ['cell', 'gridcell', 'rowheader'].includes(cell.getAttribute?.('role')))
+        result.cells = elementChildren(row).filter(cell => /^(TD|TH)$/.test(cell.tagName) || ['cell', 'gridcell', 'rowheader'].includes(cell.getAttribute?.('role')!))
           .slice(0, 30).map((cell, index) => {
             const value = boundedText(cell, 400, 1000);
             result.truncated ||= value.truncated;
@@ -773,7 +810,7 @@
         const identityColumn = headers.findIndex(header => /商家|供应商|店铺|名称|(?:^|\b)(?:name|merchant|provider|vendor)(?:\b|$)/i.test(header));
         const candidate = identityColumn >= 0 ? result.cells[identityColumn] : result.cells.find((cell, index) =>
           !/排名|序号|排行|序列|^(?:rank|index|no\.?|#)$/i.test(headers[index] || '') && meaningfulName(cell.text));
-        label = meaningfulName(candidate?.text) ? candidate.text : '';
+        label = meaningfulName(candidate?.text) ? candidate!.text : '';
         if (label) result.labelSource = identityColumn >= 0 ? 'table-header' : 'table-cell';
       } else {
         const nodes = descendants(row, 200).nodes;
@@ -814,15 +851,15 @@
       .replace(/\s+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
-    const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+    const headings = Array.from(document.querySelectorAll<HTMLElement>("h1, h2, h3"))
       .filter((node) => !node.closest?.("[contenteditable]:not([contenteditable='false'])"))
       .slice(0, 12)
       .map((heading) => text(heading.innerText || heading.textContent, 160))
       .filter(Boolean);
     const description = text(document.querySelector("meta[name='description']")?.getAttribute("content"), 300);
-    const facts = [];
-    const factPairs = [];
-    const pushFact = (value) => {
+    const facts: string[] = [];
+    const factPairs: string[] = [];
+    const pushFact = (value: unknown) => {
       const raw = String(value || "").replace(/\s+/g, " ").trim();
       if (!raw || raw.length > 240) return;
       const line = raw;
@@ -872,18 +909,18 @@
   function mainContent() {
     const main = root.document.querySelector('main, article, [role="main"], .markdown-section');
     if (!main) return {};
-    const heading = main.querySelector?.('h1, h2') || null;
+    const heading = main.querySelector?.<HTMLElement>('h1, h2') || null;
     return { content: { heading: text(heading?.innerText || heading?.textContent, 180), text: text(readOnlyText(main), 1200) } };
   }
 
   function pruneSnapshots() {
-    while (root.__unkAiAgentSnapshots.size >= MAX_SNAPSHOTS) {
-      const oldest = root.__unkAiAgentSnapshots.keys().next().value;
-      root.__unkAiAgentSnapshots.delete(oldest);
+    while (root.__unkAiAgentSnapshots!.size >= MAX_SNAPSHOTS) {
+      const oldest = root.__unkAiAgentSnapshots!.keys().next().value!;
+      root.__unkAiAgentSnapshots!.delete(oldest);
     }
   }
 
-  function scan(snapshotId, options = {}) {
+  function scan(snapshotId: string, options: AgentScannerOwner & { maxElements?: number } = {}) {
     if (!snapshotId || typeof snapshotId !== "string") {
       return { error: "ERR_SNAPSHOT_INVALID", message: "缺少快照 ID。" };
     }
@@ -896,7 +933,7 @@
     try {
     const found = collectElements(limit);
     const ids = new Map(found.map((element, index) => [element, `e${index + 1}`]));
-    const records = new Map();
+    const records = new Map<string, AgentScannerRecord>() as AgentScannerSnapshot;
     records.taskId = String(options.taskId || "");
     records.epoch = options.epoch;
     records.url = root.location.href;
@@ -951,7 +988,7 @@
     } finally { observationCache = null; }
   }
 
-  function recordFor(snapshotId, elementId) {
+  function recordFor(snapshotId: string, elementId: string): AgentScannerLookup {
     const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
     if (!snapshot) return { error: "ERR_SNAPSHOT_EXPIRED", message: "页面快照已过期，请重新观察。" };
     const record = snapshot.get(elementId);
@@ -959,26 +996,26 @@
     return { record };
   }
 
-  function sameOwner(owner, taskId, epoch) {
+  function sameOwner(owner: AgentScannerOwner | null | undefined, taskId?: string, epoch?: number) {
     return owner && (!taskId || owner.taskId === taskId) && (epoch === undefined || owner.epoch === epoch);
   }
 
-  function removeTakeoverGuard(taskId, epoch) {
+  function removeTakeoverGuard(taskId?: string, epoch?: number) {
     if (!sameOwner(takeoverGuard, taskId, epoch)) return;
-    for (const name of TAKEOVER_EVENTS) root.removeEventListener?.(name, takeoverGuard.handler, true);
+    for (const name of TAKEOVER_EVENTS) root.removeEventListener?.(name, takeoverGuard!.handler, true);
     takeoverGuard = null;
   }
 
-  function blockTakeoverEvent(event) {
+  function blockTakeoverEvent(event: Event): void {
     if (event.cancelable !== false) event.preventDefault?.();
     event.stopImmediatePropagation?.();
   }
 
   // A pointerdown cancellation alone does not suppress its later browser click.
-  function suppressTakeoverClick(pointerdown) {
+  function suppressTakeoverClick(pointerdown: Event & { pointerId?: number }) {
     releaseTakeoverClick?.();
-    let timer;
-    const matchesPointer = (event) => !Number.isFinite(pointerdown.pointerId)
+    let timer: number | undefined;
+    const matchesPointer = (event: Event & { pointerId?: number }) => !Number.isFinite(pointerdown.pointerId)
       || !Number.isFinite(event.pointerId) || event.pointerId === pointerdown.pointerId;
     const release = () => {
       root.clearTimeout?.(timer);
@@ -988,10 +1025,10 @@
       root.removeEventListener?.("blur", interrupted, true);
       if (releaseTakeoverClick === release) releaseTakeoverClick = null;
     };
-    const interrupted = (event) => {
+    const interrupted = (event: Event) => {
       if (event.isTrusted && (event.type === "blur" ? event.target === root : matchesPointer(event))) release();
     };
-    const swallow = (event) => {
+    const swallow = (event: Event) => {
       if (!event.isTrusted || !matchesPointer(event)) return;
       blockTakeoverEvent(event);
       if (event.type === "click") release();
@@ -1012,11 +1049,11 @@
   function enableTakeoverGuard(taskId = "", epoch = 0) {
     taskId = String(taskId || "");
     if (!taskId) return true;
-    if (cancelledTasks.has(taskId) && epoch <= cancelledTasks.get(taskId)) return false;
+    if (cancelledTasks.has(taskId) && epoch <= cancelledTasks.get(taskId)!) return false;
     if (sameOwner(takeoverGuard, taskId, epoch)) return true;
     if (takeoverGuard?.taskId === taskId && takeoverGuard.epoch > epoch) return false;
     removeTakeoverGuard();
-    const handler = (event) => {
+    const handler = (event: Event) => {
       if (!event.isTrusted || performing) return;
       const reason = event.type === "wheel" ? "user-scrolled-page"
         : event.type === "keydown" ? "user-typed-page"
@@ -1036,16 +1073,16 @@
     return true;
   }
 
-  function cancelTask(taskId, epoch) {
+  function cancelTask(taskId: string, epoch?: number): { ok: true } {
     let cancelledEpoch = epoch;
-    if (sameOwner(takeoverGuard, taskId, epoch)) cancelledEpoch ??= takeoverGuard.epoch;
+    if (sameOwner(takeoverGuard, taskId, epoch)) cancelledEpoch ??= takeoverGuard!.epoch;
     for (const [id, snapshot] of root.__unkAiAgentSnapshots || []) {
       if (sameOwner(snapshot, taskId, epoch)) {
         cancelledEpoch = Math.max(Number(cancelledEpoch) || 0, Number(snapshot.epoch) || 0);
-        root.__unkAiAgentSnapshots.delete(id);
+        root.__unkAiAgentSnapshots!.delete(id);
       }
     }
-    if (Number.isFinite(cancelledEpoch)) cancelledTasks.set(taskId, Math.max(cancelledTasks.get(taskId) ?? -1, cancelledEpoch));
+    if (Number.isFinite(cancelledEpoch)) cancelledTasks.set(taskId, Math.max(cancelledTasks.get(taskId) ?? -1, cancelledEpoch!));
     for (const pending of pendingSettlements) if (sameOwner(pending, taskId, epoch)) pending.finish();
     for (const [id, probe] of uploadReceiptProbes) if (sameOwner(probe, taskId, epoch)) uploadReceiptProbes.delete(id);
     for (const read of uploadReceiptReads) if (sameOwner(read, taskId, epoch)) read.controller.abort();
@@ -1053,9 +1090,9 @@
     return { ok: true };
   }
 
-  function inspect(snapshotId, elementId, { checkOverlayMeaning = true } = {}) {
-    const failure = result => {
-      const trace = { stage: 'inspect', stages: [] };
+  function inspect(snapshotId: string, elementId: string, { checkOverlayMeaning = true } = {}): AgentScannerInspect {
+    const failure = (result: AgentScannerLookup) => {
+      const trace: AgentScannerTrace = { stage: 'inspect', stages: [] };
       traceStage(trace, 'inspect', root.__unkAiAgentSnapshots?.get(snapshotId)?.get(elementId)?.element);
       return diagnosticResult(result, trace);
     };
@@ -1064,21 +1101,21 @@
     if (elementId) {
       const found = verify(snapshotId, elementId, { ignoreMoved: true, checkOverlayMeaning });
       if (found.error) return failure(found);
-      element = found.record.element;
+      element = found.record!.element;
     }
     const meta = element?.tagName ? metaOf(element, { checkOverlayMeaning }) : {};
     return { meta, signature: semanticSignature(meta), url: root.location.href };
   }
 
-  function inViewport(rect) {
+  function inViewport(rect: AgentScannerRect): boolean {
     return rect.bottom > 0 && rect.top < root.innerHeight && rect.right > 0 && rect.left < root.innerWidth;
   }
 
-  function verify(snapshotId, elementId, { editable = false, ignoreMoved = false, checkOverlayMeaning = true } = {}) {
+  function verify(snapshotId: string, elementId: string, { editable = false, ignoreMoved = false, checkOverlayMeaning = true } = {}): AgentScannerLookup {
     const found = recordFor(snapshotId, elementId);
     if (found.error) return found;
-    const { record } = found;
-    const element = record.element;
+    const { record } = found as { record: AgentScannerRecord };
+    const element = record!.element;
     if (!element.isConnected) return { error: "ERR_ELEMENT_DETACHED", message: "目标元素已从页面移除，请重新观察。" };
     const visualTarget = record.uploadAnchor || record.choiceAnchor || element;
     if (record.uploadAnchor && (visibleUploadLabel(element) !== record.uploadAnchor
@@ -1122,10 +1159,10 @@
     return { record, rect };
   }
 
-  function verifyAfterScroll(snapshotId, elementId, { editable = false } = {}) {
+  function verifyAfterScroll(snapshotId: string, elementId: string, { editable = false } = {}): AgentScannerLookup {
     const found = verify(snapshotId, elementId, { editable, ignoreMoved: true });
     if (found.error) return found;
-    const element = found.record.choiceAnchor || found.record.element;
+    const element = found.record!.choiceAnchor || found.record!.element;
     try {
       element.scrollIntoView({ block: "center", inline: "center" });
     } catch {
@@ -1146,13 +1183,13 @@
     } catch {
       top = null;
     }
-    if (!top || (!containsHit(element, top) && (found.record.choiceAnchor || !top.contains(element)))) {
+    if (!top || (!containsHit(element, top) && (found.record!.choiceAnchor || !top.contains(element)))) {
       return { error: "ERR_ELEMENT_OCCLUDED", message: "目标元素被其他元素遮挡。" };
     }
     return { record: found.record, rect };
   }
 
-  function setNativeValue(element, value) {
+  function setNativeValue(element: AgentScannerNode, value: string): void {
     const tag = element.tagName.toLowerCase();
     const prototype = tag === 'select' ? root.HTMLSelectElement?.prototype
       : tag === "textarea" ? root.HTMLTextAreaElement?.prototype : root.HTMLInputElement?.prototype;
@@ -1161,12 +1198,12 @@
     else element.value = value;
   }
 
-  function dispatchInput(element) {
+  function dispatchInput(element: Element): void {
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function traceStage(trace, stage, element, fields = {}) {
+  function traceStage(trace: AgentScannerTrace, stage: string, element?: AgentScannerNode | null, fields: Record<string, unknown> = {}): void {
     try {
       trace.stage = stage;
       if (trace.stages.length >= 16) return;
@@ -1183,7 +1220,7 @@
     } catch { /* Metadata collection cannot prevent or repeat the action. */ }
   }
 
-  function diagnosticResult(result, trace) {
+  function diagnosticResult<T extends AgentScannerResult>(result: T, trace: AgentScannerTrace): T {
     try {
       return { ...result, diagnostics: { version: 1, stages: trace.stages,
         ...(trace.executionStatus ? { executionStatus: trace.executionStatus } : {}),
@@ -1194,17 +1231,17 @@
     } catch { return result; }
   }
 
-  function traceFailure(trace, error) {
+  function traceFailure(trace: AgentScannerTrace, error: { name?: string } | undefined) {
     try {
-      if (['Error', 'TypeError', 'InvalidStateError', 'NotAllowedError', 'SecurityError', 'NotFoundError'].includes(error?.name)) trace.errorName = error.name;
+      if (['Error', 'TypeError', 'InvalidStateError', 'NotAllowedError', 'SecurityError', 'NotFoundError'].includes(error?.name!)) trace.errorName = error!.name;
     } catch { /* Never retain an external exception message. */ }
   }
 
-  function performClick(snapshotId, elementId, trace) {
+  function performClick(snapshotId: string, elementId: string, trace: AgentScannerTrace): AgentScannerResult {
     const found = verify(snapshotId, elementId);
     if (found.error) return found;
-    const element = found.record.element;
-    const visualTarget = found.record.choiceAnchor || element;
+    const element = found.record!.element;
+    const visualTarget = found.record!.choiceAnchor || element;
     try {
       visualTarget.scrollIntoView({ block: "center", inline: "center" });
     } catch {
@@ -1213,25 +1250,25 @@
     const verified = verifyAfterScroll(snapshotId, elementId);
     if (verified.error) return verified;
     try {
-      if (!verified.record.choiceAnchor) verified.record.element.focus?.({ preventScroll: true });
+      if (!verified.record!.choiceAnchor) verified.record!.element.focus?.({ preventScroll: true });
     } catch {
       // Focus is best effort.
     }
     trace.executionStatus = 'started';
-    (verified.record.choiceAnchor || verified.record.element).click();
+    (verified.record!.choiceAnchor || verified.record!.element).click!();
     return {
       ok: true,
-      message: `已点击「${verified.record.meta.name || '目标元素'}」`,
+      message: `已点击「${verified.record!.meta.name || '目标元素'}」`,
       url: root.location.href,
       title: root.document.title || "",
     };
   }
 
-  function performType(snapshotId, elementId, args, trace) {
+  function performType(snapshotId: string, elementId: string, args: AgentScannerArgs, trace: AgentScannerTrace): AgentScannerResult {
     traceStage(trace, 'target', root.__unkAiAgentSnapshots?.get(snapshotId)?.get(elementId)?.element);
     const found = verifyAfterScroll(snapshotId, elementId, { editable: true });
     if (found.error) return found;
-    const element = found.record.element;
+    const element = found.record!.element;
     try {
       element.focus?.({ preventScroll: true });
     } catch {
@@ -1306,25 +1343,25 @@
       filled: true,
       chars: value.length,
       submitted,
-      message: `已在「${found.record.meta.name || '输入框'}」输入 ${value.length} 个字符${submitted ? '并提交' : ''}`,
+      message: `已在「${found.record!.meta.name || '输入框'}」输入 ${value.length} 个字符${submitted ? '并提交' : ''}`,
     };
   }
 
   function focusNext() {
     const focusable = Array.from(root.document.querySelectorAll(
       "a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])",
-    )).filter((element) => isVisible(element) && !element.disabled);
+    )).filter((element) => isVisible(element) && !(element as AgentScannerNode).disabled);
     const active = root.document.activeElement;
-    const index = focusable.indexOf(active);
-    focusable[(index + 1) % Math.max(1, focusable.length)]?.focus?.();
+    const index = focusable.indexOf(active!);
+    (focusable[(index + 1) % Math.max(1, focusable.length)] as AgentScannerNode | undefined)?.focus?.();
   }
 
-  function performPress(snapshotId, elementId, args, trace) {
+  function performPress(snapshotId: string, elementId: string, args: AgentScannerArgs, trace: AgentScannerTrace): AgentScannerResult {
     if (elementId) {
       const found = verify(snapshotId, elementId);
       if (found.error) return found;
       try {
-        found.record.element.focus?.({ preventScroll: true });
+        found.record!.element.focus?.({ preventScroll: true });
       } catch {
         // Focus is best effort.
       }
@@ -1333,7 +1370,7 @@
     const target = root.document.activeElement;
     trace.executionStatus = 'started';
     if (key === "Enter") {
-      const form = target?.form;
+      const form = (target as AgentScannerNode | null)?.form;
       if (form?.requestSubmit) {
         form.requestSubmit();
       } else {
@@ -1349,14 +1386,14 @@
     return { ok: true, pressed: key, message: `已按 ${key}` };
   }
 
-  function performScroll(snapshotId, elementId, args, trace) {
+  function performScroll(snapshotId: string, elementId: string, args: AgentScannerArgs, trace: AgentScannerTrace): AgentScannerResult {
     const direction = String(args.direction || "down");
     const amount = Math.min(5, Math.max(1, Number(args.amount) || 1));
-    let element = null;
+    let element: AgentScannerNode | null = null;
     if (elementId) {
       const found = recordFor(snapshotId, elementId);
       if (found.error) return found;
-      element = found.record.element;
+      element = found.record!.element;
     }
     const before = scrollState(element);
     const vertical = direction === 'up' || direction === 'down';
@@ -1386,11 +1423,11 @@
         : status === 'at_boundary' ? `「${name}」已到滚动边界，没有移动。` : `「${name}」没有产生滚动位移。` };
   }
 
-  async function performSelect(snapshotId, elementId, args, expected, trace) {
+  async function performSelect(snapshotId: string, elementId: string, args: AgentScannerArgs, expected: AgentScannerExpected, trace: AgentScannerTrace): Promise<AgentScannerResult> {
     traceStage(trace, 'target', root.__unkAiAgentSnapshots?.get(snapshotId)?.get(elementId)?.element);
     const found = verify(snapshotId, elementId);
     if (found.error) return found;
-    const element = found.record.element;
+    const element = found.record!.element;
     if (element.tagName.toLowerCase() !== "select") {
       return { ok: false, error: "ERR_NOT_EDITABLE", message: "目标不是原生 select。" };
     }
@@ -1399,7 +1436,7 @@
     const option = Array.from(element.options || []).find((item) =>
       item.value === wanted || text(item.text, 300) === wanted);
     if (!option) return { ok: false, error: "ERR_ACTION_FAILED", message: "没有找到这个选项。" };
-    if (option.disabled || (option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled)) {
+    if (option.disabled || (option.parentElement?.tagName === 'OPTGROUP' && (option.parentElement as HTMLOptGroupElement).disabled)) {
       return { ok: false, error: 'ERR_ELEMENT_DISABLED', message: '这个选项当前不可用。' };
     }
     const selectedValue = String(option.value);
@@ -1409,7 +1446,7 @@
     traceStage(trace, 'events', element);
     dispatchInput(element);
     traceStage(trace, 'settle', element);
-    await new Promise(resolve => {
+    await new Promise<void>(resolve => {
       const pending = { taskId: expected.taskId, epoch: expected.epoch, finish() {
         root.clearTimeout(timer);
         pendingSettlements.delete(pending);
@@ -1434,7 +1471,7 @@
       trace.executionStatus = 'uncertain';
       return { ...current, message: '选择后目标已不可核对，结果未确认。' };
     }
-    const changedFields = changedSemanticFields(found.record.meta, current.meta);
+    const changedFields = changedSemanticFields(found.record!.meta, current.meta);
     if (changedFields.length) {
       trace.changedFields = changedFields;
       trace.executionStatus = 'uncertain';
@@ -1447,7 +1484,7 @@
     return { ok: true, selected: text(option.text, 300), message: `已核实选择「${text(option.text, 80)}」` };
   }
 
-  async function performUpload(snapshotId, elementId, args, expected, trace) {
+  async function performUpload(snapshotId: string, elementId: string, args: AgentScannerArgs, expected: AgentScannerExpected, trace: AgentScannerTrace): Promise<AgentScannerResult> {
     let selectionStarted = false;
     let nativeUploadName = '';
     let guardFailure = '';
@@ -1466,7 +1503,7 @@
       if (current.error) { guardFailure = current.error; return false; }
       // A nameless overlay borrowed its name from the visible area at capture.
       // After selection, normal preview/count text may replace that area text.
-      const record = snapshot.get(elementId);
+      const record = snapshot.get(elementId)!;
       const signature = selectionStarted && record.fileOverlayParent && !nativeUploadName && !accessibleName(record.element)
         ? semanticSignature({ ...current.meta, name: record.meta.name }) : current.signature;
       if (signature !== expected.signature) { guardFailure = 'ERR_ELEMENT_CHANGED'; return false; }
@@ -1475,7 +1512,7 @@
     traceStage(trace, 'target');
     const found = verify(snapshotId, elementId);
     if (found.error) return found;
-    const element = found.record.element;
+    const element = found.record!.element;
     nativeUploadName = accessibleName(element);
     const setter = Object.getOwnPropertyDescriptor(root.HTMLInputElement?.prototype || {}, 'files')?.set;
     if (element.tagName?.toLowerCase() !== 'input' || element.type !== 'file'
@@ -1485,21 +1522,21 @@
     const payload = args.upload;
     const binding = payload?.target;
     if (!payload || payload.referenceId !== args.referenceId || !/^reference-[1-3]$/.test(payload.referenceId || '')
-      || binding?.taskId !== expected.taskId || binding.epoch !== expected.epoch || binding.tabId !== expected.tabId
-      || binding.frameId !== expected.frameId || binding.documentId !== expected.documentId
-      || binding.url !== expected.topUrl || binding.frameUrl !== root.location.href || binding.frameOrigin !== expected.frameOrigin
-      || binding.snapshotId !== snapshotId || binding.elementId !== elementId
-      || !Number.isInteger(payload.size) || payload.size <= 0 || payload.size > 8 * 1024 * 1024
+      || binding?.taskId !== expected.taskId || binding!.epoch !== expected.epoch || binding!.tabId !== expected.tabId
+      || binding!.frameId !== expected.frameId || binding!.documentId !== expected.documentId
+      || binding!.url !== expected.topUrl || binding!.frameUrl !== root.location.href || binding!.frameOrigin !== expected.frameOrigin
+      || binding!.snapshotId !== snapshotId || binding!.elementId !== elementId
+      || !Number.isInteger(payload.size) || payload.size! <= 0 || payload.size! > 8 * 1024 * 1024
       || typeof payload.base64 !== 'string' || payload.base64.length > 11184812
       || typeof payload.name !== 'string' || payload.name.length > 120 || /[\\/\u0000-\u001f]/.test(payload.name)) {
       return { ok: false, error: 'ERR_UPLOAD_INVALID', message: '参考图片缺少有效的任务或页面绑定。' };
     }
-    const extensions = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' };
-    if (!Object.hasOwn(extensions, payload.mime)) return { ok: false, error: 'ERR_UPLOAD_INVALID', message: '参考图片格式不可上传。' };
+    const extensions: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' };
+    if (!Object.hasOwn(extensions, payload.mime!)) return { ok: false, error: 'ERR_UPLOAD_INVALID', message: '参考图片格式不可上传。' };
     const accept = String(element.getAttribute('accept') || '').toLowerCase();
     if (accept.length > 200) return unavailable();
     const filters = accept.split(',').map(value => value.trim()).filter(Boolean);
-    if (filters.length && !filters.some(value => value === 'image/*' || value === payload.mime || value === extensions[payload.mime]
+    if (filters.length && !filters.some(value => value === 'image/*' || value === payload.mime || value === extensions[payload.mime!]
       || (payload.mime === 'image/jpeg' && value === '.jpeg'))) return unavailable();
     let file, transfer;
     try {
@@ -1512,7 +1549,7 @@
       if (transfer.files.length !== 1 || file.size !== payload.size) return unavailable();
     } catch (error) { traceFailure(trace, error); return unavailable(); }
     if (!guard()) return { ok: false, error: guardFailure || 'ERR_UPLOAD_SCOPE', message: '任务、文件输入框或可见上传区域已变化，尚未选择文件。' };
-    let receiptScope = found.record.fileOverlayParent || found.record.uploadAnchor || element;
+    let receiptScope = found.record!.fileOverlayParent || found.record!.uploadAnchor || element;
     for (let depth = 0; depth < 2; depth++) {
       const parent = parentOf(receiptScope);
       if (!parent || ['BODY', 'HTML'].includes(parent.tagName)) break;
@@ -1531,7 +1568,7 @@
     if (!guard()) return uncertain();
     element.dispatchEvent(new Event('change', { bubbles: true }));
     traceStage(trace, 'settle', element);
-    await new Promise(resolve => {
+    await new Promise<void>(resolve => {
       const pending = { taskId: expected.taskId, epoch: expected.epoch, finish() {
         root.clearTimeout(timer); pendingSettlements.delete(pending); resolve();
       } };
@@ -1541,17 +1578,17 @@
     traceStage(trace, 'check', element);
     if (!guard()) return uncertain();
     const selected = element.files;
-    const valueMatched = selected?.length === 1 && selected[0].name === file.name && selected[0].type === file.type
-      && selected[0].size === file.size && selected[0].lastModified === file.lastModified;
+    const valueMatched = selected?.length === 1 && selected[0]!.name === file.name && selected[0]!.type === file.type
+      && selected[0]!.size === file.size && selected[0]!.lastModified === file.lastModified;
     traceStage(trace, 'check', element, { valueMatched });
     if (!valueMatched) {
       const result = uncertain();
       if (!baseline || !expected.actionId) return result;
-      if (uploadReceiptProbes.size >= 3) uploadReceiptProbes.delete(uploadReceiptProbes.keys().next().value);
+      if (uploadReceiptProbes.size >= 3) uploadReceiptProbes.delete(uploadReceiptProbes.keys().next().value!);
       uploadReceiptProbes.set(expected.actionId, { taskId: expected.taskId, epoch: expected.epoch,
         actionId: expected.actionId, referenceId: payload.referenceId, tabId: expected.tabId, frameId: expected.frameId,
         documentId: expected.documentId, frameUrl: root.location.href, pageUrl: expected.topUrl,
-        element, scope: receiptScope, baseline, base64: payload.base64, mime: payload.mime, size: payload.size,
+        element, scope: receiptScope, baseline, base64: payload.base64, mime: payload.mime, size: payload.size!,
         createdAt: Date.now() });
       return { ...result, upload: { referenceId: payload.referenceId, requiresAcceptanceVerification: true,
         epoch: expected.epoch, documentId: expected.documentId, frameId: expected.frameId } };
@@ -1561,27 +1598,27 @@
       message: '已核实参考图片被选入页面文件框；网站是否上传成功仍需观察页面结果。' };
   }
 
-  function uploadPreviewSnapshot(scope) {
+  function uploadPreviewSnapshot(scope: AgentScannerNode): Map<HTMLImageElement, string> | null {
     if (!scope?.isConnected || !scope.querySelectorAll || ['BODY', 'HTML', 'INPUT'].includes(scope.tagName)) return null;
     try {
-      const nodes = scope.querySelectorAll('img');
+      const nodes = scope.querySelectorAll<HTMLImageElement>('img');
       if (nodes.length > 24) return null;
       return new Map(Array.from(nodes, node => [node, String(node.currentSrc || node.src || '')]));
     } catch { return null; }
   }
 
   /** Read only a new, locally scoped image preview; never fetch a network image. */
-  async function verifyUploadReceipt(snapshotId, elementId, expected = {}) {
+  async function verifyUploadReceipt(snapshotId: string, elementId: string, expected: AgentScannerExpected = {}) {
     const unconfirmed = () => ({ ok: false, error: 'ERR_UPLOAD_ACCEPTANCE_UNCONFIRMED',
       message: '尚未核对到本次参考图片的新预览，不会重新上传或继续提交。' });
-    const probe = uploadReceiptProbes.get(expected.actionId);
+    const probe = uploadReceiptProbes.get(expected.actionId!);
     if (!probe || probe.referenceId !== expected.referenceId || probe.taskId !== expected.taskId || probe.epoch !== expected.epoch
       || probe.tabId !== expected.tabId || probe.frameId !== expected.frameId || probe.documentId !== expected.documentId
       || probe.frameUrl !== expected.frameUrl || probe.pageUrl !== expected.pageUrl || Date.now() - probe.createdAt > 15000
       || !Number.isFinite(expected.expiresAt) || typeof root.AbortController !== 'function') return unconfirmed();
-    const assertCurrent = (node, source) => {
+    const assertCurrent = (node?: HTMLImageElement, source?: string) => {
       const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
-      if (Date.now() >= expected.expiresAt || uploadReceiptProbes.get(expected.actionId) !== probe
+      if (Date.now() >= expected.expiresAt! || uploadReceiptProbes.get(expected.actionId!) !== probe
         || !snapshot || snapshot.taskId !== probe.taskId || snapshot.epoch !== probe.epoch
         || snapshot.url !== probe.frameUrl || root.location.href !== probe.frameUrl
         || snapshot.get(elementId)?.element !== probe.element || !probe.scope.isConnected
@@ -1594,8 +1631,8 @@
     const controller = new root.AbortController();
     const read = { taskId: probe.taskId, epoch: probe.epoch, controller };
     uploadReceiptReads.add(read);
-    const timer = root.setTimeout(() => controller.abort(), Math.max(1, Math.min(3000, expected.expiresAt - Date.now())));
-    const wait = promise => new Promise((resolve, reject) => {
+    const timer = root.setTimeout(() => controller.abort(), Math.max(1, Math.min(3000, expected.expiresAt! - Date.now())));
+    const wait = <T>(promise: Promise<T>) => new Promise<T>((resolve, reject) => {
       const abort = () => reject(new Error('upload receipt cancelled'));
       if (controller.signal.aborted) return abort();
       controller.signal.addEventListener('abort', abort, { once: true });
@@ -1652,9 +1689,9 @@
     finally { root.clearTimeout(timer); controller.abort(); uploadReceiptReads.delete(read); }
   }
 
-  function perform(snapshotId, elementId, action, args = {}, expected = {}) {
-    const trace = { stage: 'snapshot', stages: [], executionStatus: 'not-started' };
-    const finish = result => diagnosticResult(result, trace);
+  function perform(snapshotId: string, elementId: string, action: string, args: AgentScannerArgs = {}, expected: AgentScannerExpected = {}): AgentScannerResult | Promise<AgentScannerResult> {
+    const trace: AgentScannerTrace = { stage: 'snapshot', stages: [], executionStatus: 'not-started' };
+    const finish = (result: AgentScannerResult) => diagnosticResult(result, trace);
     if (elementId && root.__unkAiAgentSnapshots?.get(snapshotId)?.get(elementId)?.meta.uploadOnly && action !== 'upload_reference_image') {
       return finish({ error: 'ERR_UPLOAD_ONLY', message: '这个文件输入目标仅允许专用参考图片上传，不能用作普通点击或输入。' });
     }
@@ -1666,7 +1703,7 @@
     }
     try {
       const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
-      if (Number.isFinite(snapshot?.createdAt)) trace.snapshotAgeMs = Math.max(0, Date.now() - snapshot.createdAt);
+      if (Number.isFinite(snapshot?.createdAt)) trace.snapshotAgeMs = Math.max(0, Date.now() - snapshot!.createdAt);
       traceStage(trace, 'snapshot');
       if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) {
         return finish({ error: "ERR_SNAPSHOT_EXPIRED", message: "任务或页面快照已失效。" });
@@ -1680,7 +1717,7 @@
       if (current.error) return finish(current);
       traceStage(trace, 'element-signature');
       let expectedMeta;
-      try { expectedMeta = JSON.parse(expected.signature); } catch { /* Invalid expected signatures never authorize a write. */ }
+      try { expectedMeta = JSON.parse(expected.signature!); } catch { /* Invalid expected signatures never authorize a write. */ }
       const validSignature = expectedMeta && typeof expectedMeta === 'object' && !Array.isArray(expectedMeta);
       const changedFields = validSignature ? changedSemanticFields(expectedMeta, current.meta) : [];
       if (changedFields.length) trace.changedFields = changedFields;
@@ -1718,7 +1755,7 @@
     }
   }
 
-  function removeOverlay(taskId, epoch) {
+  function removeOverlay(taskId?: string, epoch?: number): { ok: true } {
     removeTakeoverGuard(taskId, epoch);
     if (overlayOwner && !sameOwner(overlayOwner, taskId, epoch)) return { ok: true };
     try {
@@ -1795,13 +1832,13 @@
         ["unk-agent-overlay-action", "点击、输入或滚动页面即可暂停并接管"],
       ]) {
         const line = doc.createElement("span");
-        line.className = className;
-        line.textContent = copy;
+        line.className = className!;
+        line.textContent = copy!;
         card.appendChild(line);
       }
       overlay.appendChild(card);
-      overlay.querySelector(".unk-agent-overlay-title").textContent = label;
-      overlay.querySelector(".unk-agent-overlay-detail").textContent = text(goal, 240) || "UNK AI 正在执行你确认过的任务";
+      overlay.querySelector(".unk-agent-overlay-title")!.textContent = label;
+      overlay.querySelector(".unk-agent-overlay-detail")!.textContent = text(goal, 240) || "UNK AI 正在执行你确认过的任务";
       doc.documentElement.appendChild(overlay);
       return { ok: true };
     } catch {
@@ -1810,5 +1847,5 @@
   }
 
   if (!root.__unkAiAgentSnapshots) root.__unkAiAgentSnapshots = new Map();
-  root.__unkAiAgentScanner = { version: 12, scan, readRegion, inspect, perform, verifyUploadReceipt, cancelTask, showOverlay, removeOverlay };
-})(typeof globalThis !== "undefined" ? globalThis : this);
+  root.__unkAiAgentScanner = { version: 12, scan, readRegion, inspect, perform, verifyUploadReceipt, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
+})((typeof globalThis !== "undefined" ? globalThis : this) as AgentScannerWindow);

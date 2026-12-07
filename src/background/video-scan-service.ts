@@ -1,3 +1,18 @@
+import type { PageTarget } from '../types/domain.ts';
+
+type ScanApi = Pick<typeof chrome, 'runtime' | 'tabs' | 'scripting'>;
+type ScanTarget = PageTarget & { tabId: number; url: string };
+type ScanHost = ScanTarget & { documentId: string };
+interface ScanJob { controller: AbortController; signal: AbortSignal; host: ScanHost | null }
+interface ScanServiceOptions { chrome?: ScanApi; fetch?: typeof fetch; decoderFile?: string; scanMs?: number; blockMs?: number; ioMs?: number }
+type VideoDetails = ReturnType<typeof biliVideoMetadata>;
+type VideoMedia = ReturnType<typeof selectBilibiliDash>;
+type ScanOffer = { target: ScanTarget; video: VideoDetails; kind?: string; reason?: string };
+type ScanError = { code?: string; message?: string };
+type ScanRequest = { type?: string; requestId?: string; runId?: string; conversationId?: string; turnId?: string; deadlineAt?: number; offer?: unknown; startMs?: number; scannedMs?: number; quality?: number; resume?: boolean };
+type DecoderMessage = { type?: string; requestId?: string; code?: string; scannedMs?: number; status?: string; result?: unknown };
+interface BiliProtection { data: { rights?: { pay?: unknown; is_stein_gate?: unknown }; is_chargeable_season?: unknown; is_upower_exclusive?: unknown } }
+
 import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.js';
 import { assertPageTarget } from '../utils/page-target.js';
 import { biliVideoMetadata } from '../sidepanel/features/video-notes/bilibili-adapter.js';
@@ -9,15 +24,15 @@ import { FRAME_SCAN, VIDEO_SCAN_PORT, VIDEO_DECODER_PORT, bilibiliHostOrigin, ca
 const hostLost = () => videoError('VIDEO_SCAN_HOST_LOST', '原 B 站页面已离开，画面扫描已停止。');
 const invalid = () => videoError('VIDEO_SCAN_INVALID', '画面扫描任务或返回数据不有效，已停止。');
 
-function isSidepanel(api, sender) {
+function isSidepanel(api: ScanApi, sender: chrome.runtime.MessageSender | undefined): boolean {
   if (sender?.id !== api.runtime.id || sender.tab) return false;
   try {
-    const url = new URL(sender.url), panel = new URL(api.runtime.getURL('src/sidepanel/index.html'));
+    const url = new URL(sender!.url!), panel = new URL(api.runtime.getURL('src/sidepanel/index.html'));
     return url.protocol === panel.protocol && url.host === panel.host && url.pathname === panel.pathname;
   } catch { return false; }
 }
 
-async function fetchMetadata(fetcher, url, signal) {
+async function fetchMetadata(fetcher: typeof fetch, url: string, signal: AbortSignal): Promise<unknown> {
   signal = AbortSignal.any([signal, AbortSignal.timeout(FRAME_SCAN.blockMs)]);
   let response;
   try { response = await awaitWithAbort(fetcher(url, { signal, credentials: 'include', redirect: 'error',
@@ -43,22 +58,22 @@ async function fetchMetadata(fetcher, url, signal) {
 }
 
 export function createVideoScanService({ chrome: api = globalThis.chrome, fetch: fetcher = globalThis.fetch, decoderFile,
-  scanMs = FRAME_SCAN.scanMs, blockMs = FRAME_SCAN.blockMs, ioMs = 5000 } = {}) {
-  const jobs = new Set(), leases = new Set(), ports = new Map();
+  scanMs = FRAME_SCAN.scanMs, blockMs = FRAME_SCAN.blockMs, ioMs = 5000 }: ScanServiceOptions = {}) {
+  const jobs = new Set<ScanJob>(), leases = new Set<number>(), ports = new Map<chrome.runtime.Port, () => void>();
   let disposed = false;
 
-  async function readHost(job, tabId, documentId) {
+  async function readHost(job: ScanJob, tabId: number, documentId?: string): Promise<ScanHost> {
     const target = { tabId, ...(documentId ? { documentIds: [documentId] } : { frameIds: [0] }) };
     const frames = await awaitWithTimeout(api.scripting.executeScript({ target, world: 'ISOLATED', injectImmediately: true,
       func: () => location.href }), { signal: job.signal, timeoutMs: ioMs });
     job.signal.throwIfAborted();
     const frame = frames?.find(entry => entry.frameId === 0);
     if (!frame?.documentId || !bilibiliHostOrigin(frame.result)) throw hostLost();
-    return { tabId, documentId: frame.documentId, url: frame.result };
+    return { tabId, documentId: frame.documentId, url: frame.result! };
   }
 
-  async function attachHost(job, original, resume, still) {
-    let host;
+  async function attachHost(job: ScanJob, original: ScanTarget, resume: boolean, still: boolean): Promise<void> {
+    let host: ScanHost | null | undefined;
     if (!resume) {
       try { host = await readHost(job, original.tabId, original.documentId); }
       catch { job.signal.throwIfAborted(); throw hostLost(); }
@@ -70,8 +85,8 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
       const tabs = await awaitWithTimeout(api.tabs.query({ url: ['https://www.bilibili.com/*', 'https://bilibili.com/*', 'https://m.bilibili.com/*'] }),
         { signal: job.signal, timeoutMs: ioMs });
       job.signal.throwIfAborted();
-      for (const tab of tabs.filter(item => Number.isInteger(item.id) && !leases.has(item.id)).slice(0, 4)) {
-        try { host = await readHost(job, tab.id); }
+      for (const tab of tabs.filter(item => Number.isInteger(item.id) && !leases.has(item.id!)).slice(0, 4)) {
+        try { host = await readHost(job, tab.id!); }
         catch { job.signal.throwIfAborted(); }
         if (host && !leases.has(host.tabId)) break;
         host = null;
@@ -82,7 +97,7 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
         job.signal.throwIfAborted();
         const expires = Date.now() + ioMs;
         do {
-          try { host = await readHost(job, tab.id); break; }
+          try { host = await readHost(job, tab.id!); break; }
           catch { job.signal.throwIfAborted(); }
           await new Promise(resolve => setTimeout(resolve, 250));
           job.signal.throwIfAborted();
@@ -95,10 +110,10 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
     leases.add(host.tabId);
   }
 
-  async function start(job, offer, quality, resume, connect, still) {
+  async function start(job: ScanJob, offer: ScanOffer, quality: number | undefined, resume: boolean, connect: (media: VideoMedia) => void, still: boolean): Promise<void> {
     await attachHost(job, offer.target, resume, still);
     const { video } = offer;
-    const view = await fetchMetadata(fetcher, `https://api.bilibili.com/x/web-interface/view?bvid=${video.bvid}`, job.signal);
+    const view = await fetchMetadata(fetcher, `https://api.bilibili.com/x/web-interface/view?bvid=${video.bvid}`, job.signal) as BiliProtection;
     job.signal.throwIfAborted();
     const actual = biliVideoMetadata(view, offer.target.url);
     if (actual.aid !== video.aid || actual.cid !== video.cid || actual.duration !== video.duration) {
@@ -111,22 +126,22 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
     const media = selectBilibiliDash(await fetchMetadata(fetcher, play, job.signal), video, quality);
     job.signal.throwIfAborted();
     try {
-      const host = await readHost(job, job.host.tabId, job.host.documentId);
-      if (bilibiliHostOrigin(host.url) !== bilibiliHostOrigin(job.host.url)) throw hostLost();
-      const anchor = { tabId: job.host.tabId, documentIds: [job.host.documentId] };
+      const host = await readHost(job, job.host!.tabId, job.host!.documentId);
+      if (bilibiliHostOrigin(host.url) !== bilibiliHostOrigin(job.host!.url)) throw hostLost();
+      const anchor = { tabId: job.host!.tabId, documentIds: [job.host!.documentId] };
       const injection = await awaitWithTimeout(api.scripting.executeScript({ target: anchor, world: 'ISOLATED',
-        files: [decoderFile], injectImmediately: true }), { signal: job.signal, timeoutMs: ioMs });
+        files: [decoderFile!], injectImmediately: true }), { signal: job.signal, timeoutMs: ioMs });
       job.signal.throwIfAborted();
-      if (!injection?.some(frame => frame.frameId === 0 && frame.documentId === job.host.documentId)) throw hostLost();
+      if (!injection?.some(frame => frame.frameId === 0 && frame.documentId === job.host!.documentId)) throw hostLost();
     } catch { job.signal.throwIfAborted(); throw hostLost(); }
     connect(media);
   }
 
-  const accept = port => {
+  const accept = (port: chrome.runtime.Port) => {
     if (port.name !== VIDEO_SCAN_PORT) return;
     if (disposed || !isSidepanel(api, port.sender)) { port.disconnect(); return; }
-    let job, decoder, requestId, timer, blockTimer, scannedMs = 0, pending, quality, resolution, finished = false, still = false;
-    const post = value => port.postMessage({ requestId, ...value });
+    let job: ScanJob | undefined, decoder: chrome.runtime.Port | undefined, requestId: string | undefined, timer: ReturnType<typeof setTimeout> | undefined, blockTimer: ReturnType<typeof setTimeout> | undefined, scannedMs = 0, pending: number | undefined, quality: number | undefined, resolution: string | undefined, finished = false, still = false;
+    const post = (value: Record<string, unknown>) => port.postMessage({ requestId, ...value });
     const close = () => {
       if (finished) return;
       finished = true;
@@ -135,28 +150,28 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
       port.onMessage.removeListener(message); port.onDisconnect.removeListener(close);
       if (job) {
         job.controller.abort(); jobs.delete(job);
-        if (job.host) leases.delete(job.host.tabId);
+        if (job.host) leases.delete(job.host!.tabId);
       }
       try { decoder?.disconnect(); } catch {}
       try { port.disconnect(); } catch {}
     };
-    const finish = result => { if (!finished) { try { post(result); } catch {} finally { close(); } } };
-    const done = status => finish({ type: 'done', status, scannedMs: pending ?? scannedMs, quality, resolution });
-    const error = failure => {
+    const finish = (result: Record<string, unknown>) => { if (!finished) { try { post(result); } catch {} finally { close(); } } };
+    const done = (status: string) => finish({ type: 'done', status, scannedMs: pending ?? scannedMs, quality, resolution });
+    const error = (failure: ScanError) => {
       if (!still && failure.code === 'VIDEO_SCAN_HOST_LOST' && job) done('interrupted');
       else finish({ type: 'error', code: failure.code || 'VIDEO_SCAN_FAILED', message: failure.code
         ? failure.message : '未能准备画面扫描，请检查原视频页面或稍后重试。' });
     };
     const armBlock = () => { clearTimeout(blockTimer); blockTimer = setTimeout(() => done('timeout'), blockMs); };
-    const connect = (media, durationMs) => {
+    const connect = (media: VideoMedia, durationMs: number) => {
       quality = media.quality;
       resolution = `${media.width}×${media.height}`;
-      decoder = api.tabs.connect(job.host.tabId, { name: VIDEO_DECODER_PORT, documentId: job.host.documentId });
+      decoder = api.tabs.connect(job!.host!.tabId, { name: VIDEO_DECODER_PORT, documentId: job!.host!.documentId });
       decoder.onDisconnect.addListener(() => { if (!finished) error(hostLost()); });
-      decoder.onMessage.addListener(value => {
+      decoder.onMessage.addListener((value: DecoderMessage) => {
         if (finished || value?.requestId !== requestId) return;
-        if (!still && value.type === 'done' && pending === undefined && value.scannedMs === scannedMs && ['complete', 'limited'].includes(value.status)) {
-          done(value.status); return;
+        if (!still && value.type === 'done' && pending === undefined && value.scannedMs === scannedMs && ['complete', 'limited'].includes(value.status!)) {
+          done(value.status!); return;
         }
         if (value.type === 'error') {
           const mediaDenied = value.code === 'VIDEO_MEDIA_INACCESSIBLE';
@@ -180,26 +195,26 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
       if (!still) armBlock();
       decoder.postMessage({ type: still ? 'still' : 'scan', requestId, media, durationMs, startMs: scannedMs });
     };
-    const message = input => {
+    const message = (input: ScanRequest | null | undefined) => {
       if (job) {
         if (still || input?.type !== 'ack' || input.requestId !== requestId || pending === undefined || input.scannedMs !== pending) return;
         scannedMs = pending; pending = undefined; armBlock();
-        try { decoder.postMessage(input); } catch { done('interrupted'); }
+        try { decoder!.postMessage(input); } catch { done('interrupted'); }
         return;
       }
       try {
         requestId = input?.requestId;
-        if (!['scan', 'still'].includes(input?.type) || ![requestId, input.runId, input.conversationId, input.turnId].every(isScanToken)
-          || !Number.isFinite(input.deadlineAt) || disposed || !decoderFile) throw invalid();
+        if (!['scan', 'still'].includes(input?.type!) || ![requestId, input!.runId, input!.conversationId, input!.turnId].every(isScanToken)
+          || !Number.isFinite(input!.deadlineAt) || disposed || !decoderFile) throw invalid();
         if (jobs.size >= 2) throw videoError('VIDEO_SCAN_BUSY', '已有两项画面扫描在运行，请稍后重试。');
-        still = input.type === 'still';
-        const offer = still ? captureVideoStillRequest(input) : validateVideoResult(input.offer);
+        still = input!.type === 'still';
+        const offer = (still ? captureVideoStillRequest(input) : validateVideoResult(input!.offer)) as ScanOffer;
         const durationMs = Math.round(offer.video.duration * 1000);
-        if (!still && (typeof input.resume !== 'boolean' || offer.kind !== 'unavailable' || !canScanFrames(offer.reason) || !isScanCursor(input.startMs, durationMs)
-          || (!input.resume && (input.startMs !== 0 || input.quality !== undefined))
-          || (input.quality !== undefined && (!Number.isInteger(input.quality) || input.quality < 1 || input.quality > 256)))) throw invalid();
+        if (!still && (typeof input!.resume !== 'boolean' || offer.kind !== 'unavailable' || !canScanFrames(offer.reason) || !isScanCursor(input!.startMs, durationMs)
+          || (!input!.resume && (input!.startMs !== 0 || input!.quality !== undefined))
+          || (input!.quality !== undefined && (!Number.isInteger(input!.quality) || input!.quality < 1 || input!.quality > 256)))) throw invalid();
         if (!still && durationMs > FRAME_SCAN.maxDurationMs) throw videoError('VIDEO_SCAN_DURATION', '画面扫描只支持不超过 2 小时的单个视频分集。');
-        scannedMs = input.startMs;
+        scannedMs = input!.startMs!;
         const controller = new AbortController();
         job = { controller, signal: controller.signal, host: null };
         jobs.add(job);
@@ -207,10 +222,10 @@ export function createVideoScanService({ chrome: api = globalThis.chrome, fetch:
           if (still) error(videoError('VIDEO_STILL_TIMEOUT', '等待视频分片解码超时。'));
           else done('timeout');
         };
-        const remaining = Math.min(still ? VIDEO_STILL_TIMEOUT_MS : scanMs, input.deadlineAt - Date.now());
+        const remaining = Math.min(still ? VIDEO_STILL_TIMEOUT_MS : scanMs, input!.deadlineAt! - Date.now());
         if (remaining <= 0) { timeout(); return; }
         timer = setTimeout(timeout, remaining);
-        void start(job, offer, still ? undefined : input.quality, !still && input.resume,
+        void start(job, offer, still ? undefined : input!.quality, !still && input!.resume!,
           media => connect(media, durationMs), still).catch(error);
       } catch (failure) { error(failure); }
     };

@@ -32,20 +32,129 @@ import {
   summarizeDomSnapshot,
 } from '../utils/deep-reading.js';
 
+
+import type { PageTarget, SelectionSource } from '../types/domain.ts';
+import type { PageDebuggerSendCommand } from './network-reading-service.js';
+
+type Tab = chrome.tabs.Tab;
+type BoundTab = Tab & { id: number; url: string };
+type Sender = chrome.runtime.MessageSender;
+type BoundPage = { tabId: number; url: string; documentId?: string };
+type ExactPage = BoundPage & { documentId: string };
+type RegionInput = NonNullable<Parameters<typeof normalizePageRegion>[0]>;
+type CaptureOptions = ReturnType<typeof normalizePageCaptureOptions>;
+type CaptureRequest = PageTarget & RegionInput & { options?: Partial<CaptureOptions>; region?: RegionInput; scope?: string };
+type Metrics = Omit<ReturnType<typeof normalizePageMetrics>, 'scrollContainer'> & { scrollContainer: string | null; captureType?: string };
+type CaptureEntry = {
+  token: string;
+  tabId: number;
+  windowId: number;
+  identity: ExactPage;
+  original: Metrics;
+  options: CaptureOptions;
+  cancelled: boolean;
+  restoreAttempted: boolean;
+  deadline: number;
+  cancelPromise: Promise<never>;
+  rejectCancelled: (reason: unknown) => void;
+};
+type CaptureProgress = { mode: 'full-page' | 'region'; completed: number; total: number };
+type Timer = ReturnType<typeof setTimeout>;
+type ExtractOptions = { maxBudget?: number; includeStructure?: boolean; includeLinks?: boolean; materializeLazy?: boolean;
+  lazyOptions?: LazyOptions; skipTop?: boolean; deadlineAt?: number };
+type LazyOptions = { maxSteps?: number; stepDelayMs?: number; timeoutMs?: number };
+type ExtractRequest = PageTarget & ExtractOptions & { lazyLoad?: boolean; options?: ExtractOptions };
+type FramePage = NonNullable<NonNullable<Parameters<typeof mergeFramePages>[0]>[number]['result']>;
+type DeepPage = NonNullable<Parameters<typeof mergeDeepReading>[0]>;
+type ExtractedPage = FramePage & DeepPage & {
+  hasFrames?: boolean;
+  content?: string;
+  links?: unknown[];
+  anchors?: unknown[];
+  frameCount?: number;
+  videoPlayer?: unknown;
+  viewportSlice?: unknown;
+  pageComments?: unknown;
+  visualSignal?: unknown;
+  deepReading?: unknown;
+};
+type PdfPage = { pdf: { url: string; title: string } };
+type ReadablePage = Partial<ExtractedPage & BoundPage & PdfPage>;
+type BoundExtraction = ExtractedPage & BoundPage;
+type SelectionData = SelectionSource & { visualCount?: number; visualsTruncated?: boolean; imageOnly?: boolean };
+type SelectionRequest = PageTarget & { selection?: SelectionData | null; captureToken?: string;
+  accentRgb?: unknown; anchorId?: unknown; snippet?: unknown; tag?: unknown };
+type InjectedSelectionImage = { figureId: string; dataUrl?: string; caption?: string; width?: number; height?: number;
+  rect?: { x: number; y: number; width: number; height: number }; pixelRatio?: number };
+type SelectionCapture = { selection: SelectionData; images: InjectedSelectionImage[] };
+type SelectionResponse = { selection?: SelectionData | null } & Record<string, unknown>;
+type CaptureScreenshotOptions = { format: string; fromSurface: boolean; quality: number; captureBeyondViewport?: boolean;
+  clip?: { x: number; y: number; width: number; height: number; scale: number } };
+
+// These globals are read only by callbacks Chrome serializes into a document.
+interface InjectedElement {
+  id: string;
+  tagName?: string;
+  nodeType: number;
+  parentElement: InjectedElement | null;
+  innerText?: string;
+  textContent?: string | null;
+  clientHeight: number;
+  clientWidth: number;
+  scrollHeight: number;
+  scrollWidth: number;
+  scrollTop: number;
+  scrollLeft: number;
+  classList?: Iterable<string>;
+  getBoundingClientRect(): { x: number; y: number; width: number; height: number; top: number; left: number };
+  scrollTo(options: { left: number; top: number; behavior: 'instant' }): void;
+}
+interface InjectedWindow {
+  top: InjectedWindow | null;
+  scrollX: number;
+  scrollY: number;
+  devicePixelRatio: number;
+  getSelection(): { rangeCount: number; getRangeAt(index: number): { startContainer: InjectedElement }; toString(): string } | null;
+  scrollTo(options: { left: number; top: number; behavior: 'instant' }): void;
+}
+interface InjectedSurface {
+  __unkAiExtractor?: {
+    extractPageContent(options: ExtractOptions): ExtractedPage;
+    materializeLazyContent(options: LazyOptions): Promise<{ steps: number; positions: number[]; restored: boolean }>;
+  };
+  __unkAiSelectionVisuals?: {
+    capture(selection: SelectionData, pixels: boolean): Promise<SelectionCapture> | SelectionCapture;
+    suppressSelection(): string | null;
+    restoreSelection(token: string): unknown;
+  };
+}
+declare const window: InjectedWindow;
+declare const document: {
+  title: string;
+  scrollingElement: InjectedElement | null;
+  documentElement: InjectedElement;
+  body: InjectedElement | null;
+  querySelectorAll(selector: string): ArrayLike<InjectedElement>;
+  querySelector(selector: string): InjectedElement | null;
+};
+declare const innerWidth: number;
+declare const innerHeight: number;
+declare function getComputedStyle(element: InjectedElement): { position: string; overflowY: string; overflow: string };
+
 const PICKER_FILE = 'content/figure-picker.js';
 const CONTENT_FILES = ['content/aria-snapshot-bundle.js', 'content/extractor.js', 'content/content.js', 'content/page-selection.js', PICKER_FILE];
 const RESTRICTED_SCHEMES = /^(chrome|chrome-extension|chrome-untrusted|devtools|edge|about|view-source):/i;
 const RESTRICTED_HOSTS = new Set(['chromewebstore.google.com', 'chrome.google.com']);
-const activeCaptures = new Map();
-const selectionVisualCaptures = new Map();
-const cancelledSelectionVisuals = new Map();
+const activeCaptures = new Map<string, CaptureEntry>();
+const selectionVisualCaptures = new Map<string, AbortController>();
+const cancelledSelectionVisuals = new Map<string, number>();
 let captureSequence = 0;
-const agentTakeoverTabs = new Map();
+const agentTakeoverTabs = new Map<number, { count: number; taskId?: string }>();
 const networkReadingService = chrome.runtime.onConnect ? createNetworkReadingService({ chrome }) : null;
 const videoReadingService = chrome.runtime.onConnect ? createVideoReadingService({ chrome }) : null;
 const videoNavigationService = chrome.runtime.onConnect ? createVideoNavigationService({ chrome }) : null;
 const backgroundReplyService = chrome.runtime.onConnect ? createBackgroundReplyService({ chrome }) : null;
-if (chrome.runtime.onConnect && chrome.tabs.connect) {
+if (chrome.runtime.onConnect && (chrome.tabs as Partial<typeof chrome.tabs>).connect) {
   createVideoScanService({ chrome, decoderFile: videoFrameDecoderBundle.replace(/^\//, '') });
 }
 
@@ -77,30 +186,30 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   return false;
 });
 
-function checkedTab(tab) {
+function checkedTab(tab: Tab | null | undefined): BoundTab {
   if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
     throw new Error('当前页面不支持截图。');
   }
   const restrictedReason = pageAccessError(tab.url);
   if (restrictedReason) throw new Error(restrictedReason);
-  return tab;
+  return tab as BoundTab;
 }
 
-async function activeTab(message = {}) {
+async function activeTab(message: PageTarget = {}): Promise<BoundTab> {
   const requestedTabId = Number.isInteger(message.tabId) ? message.tabId : null;
   const [tab] = requestedTabId
-    ? [await chrome.tabs.get(requestedTabId).catch(() => null)]
+    ? [await chrome.tabs.get(requestedTabId).catch((): null => null)]
     : await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   checkedTab(tab);
-  assertPageTarget(message, { ...tab, tabId: tab.id, documentId: message.documentId });
-  return tab;
+  assertPageTarget(message, { ...tab, tabId: tab!.id, documentId: message.documentId });
+  return tab as BoundTab;
 }
 
-async function documentIdentity(tab, expected = {}) {
+async function documentIdentity(tab: Tab, expected: PageTarget = {}): Promise<ExactPage> {
   let entry;
   try {
     [entry] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, ...(expected.documentId ? { documentIds: [expected.documentId] } : { frameIds: [0] }) },
+      target: { tabId: tab.id!, ...(expected.documentId ? { documentIds: [expected.documentId] } : { frameIds: [0] }) },
       func: () => ({ url: location.href }),
     });
   } catch (error) {
@@ -108,19 +217,19 @@ async function documentIdentity(tab, expected = {}) {
     throw error;
   }
   if (!entry?.result?.url || !entry.documentId) throw new Error('无法确认当前网页文档，请重新读取。');
-  const identity = { tabId: tab.id, documentId: entry.documentId, url: entry.result.url };
+  const identity = { tabId: tab.id!, documentId: entry.documentId, url: entry.result.url };
   assertPageTarget({ expectedUrl: tab.url, ...pageTargetFields(expected) }, identity);
   return identity;
 }
 
-async function assertCurrentDocument(identity, { visible = false } = {}) {
+async function assertCurrentDocument(identity: BoundPage, { visible = false } = {}): Promise<Tab> {
   const tab = await chrome.tabs.get(identity.tabId);
   assertPageTarget(identity, { ...tab, tabId: tab.id, documentId: identity.documentId });
   await documentIdentity(tab, identity);
   if (visible) {
     const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
     if (active?.id !== tab.id) {
-      const error = new Error('截图目标已不是当前可见标签页，请返回原页面后重试。');
+      const error = new Error('截图目标已不是当前可见标签页，请返回原页面后重试。') as Error & { code: string };
       error.code = 'PAGE_CHANGED';
       throw error;
     }
@@ -128,18 +237,18 @@ async function assertCurrentDocument(identity, { visible = false } = {}) {
   return tab;
 }
 
-async function captureBoundVisible(identity, quality) {
+async function captureBoundVisible(identity: ExactPage, quality: number): Promise<string> {
   const tab = await assertCurrentDocument(identity, { visible: true });
   const dataUrl = await captureVisible(tab.windowId, quality);
   await assertCurrentDocument(identity, { visible: true });
   return dataUrl;
 }
 
-function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+function delay(milliseconds: number): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function captureVisible(windowId, quality) {
+function captureVisible(windowId: number, quality: number): Promise<string> {
   return chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality })
     .catch((error) => {
       throw captureFailure(
@@ -150,7 +259,7 @@ function captureVisible(windowId, quality) {
 }
 
 function readPageCaptureMetrics() {
-  function geometry(element) {
+  function geometry(element: InjectedElement | null) {
     if (!element) return null;
     const value = element.getBoundingClientRect();
     const position = getComputedStyle(element).position;
@@ -167,12 +276,12 @@ function readPageCaptureMetrics() {
   )).slice(0, 24);
   const fixedHeaders = headerCandidates
     .map(geometry)
-    .filter((value) => value
+    .filter((value): value is NonNullable<ReturnType<typeof geometry>> => (value
       && (value.position === 'fixed' || value.position === 'sticky')
       && value.width >= innerWidth * 0.72
       && value.height >= 20
       && value.height <= innerHeight * 0.35
-      && value.y <= 8);
+      && value.y <= 8)!);
   let scrollContainer = '';
   let container = document.scrollingElement || document.documentElement;
   const scrollingElement = document.scrollingElement;
@@ -208,7 +317,7 @@ function readPageCaptureMetrics() {
     if (container.id && /^[a-zA-Z_][\w-]*$/.test(container.id)) {
       scrollContainer = `#${container.id}`;
     } else if (tokens.length) {
-      scrollContainer = `${container.tagName.toLowerCase()}.${tokens.join('.')}`;
+      scrollContainer = `${container.tagName!.toLowerCase()}.${tokens.join('.')}`;
     }
   }
   return {
@@ -235,23 +344,23 @@ function readPageCaptureMetrics() {
   };
 }
 
-async function readMetrics(tabId, documentId) {
+async function readMetrics(tabId: number, documentId?: string): Promise<Metrics> {
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId ? { documentIds: [documentId] } : {}) },
     func: readPageCaptureMetrics,
-  });
+  }) as [chrome.scripting.InjectionResult<ReturnType<typeof readPageCaptureMetrics> & { error?: string }>];
   if (!result || result.error) throw new Error(result?.error || '无法读取页面尺寸。');
-  const metrics = normalizePageMetrics(result);
+  const metrics = normalizePageMetrics(result) as Metrics;
   metrics.scrollContainer = result.scrollContainer || null;
   metrics.captureType = result.captureType || 'document';
   return metrics;
 }
 
-async function scrollPage(tabId, x, y, selector, documentId) {
+async function scrollPage(tabId: number, x: number, y: number, selector: string | null, documentId?: string) {
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId ? { documentIds: [documentId] } : {}) },
-    func: (scrollX, scrollY, containerSelector) => {
-      let container = null;
+    func: (scrollX: number, scrollY: number, containerSelector: string | null) => {
+      let container: InjectedElement | null = null;
       try {
         container = containerSelector ? document.querySelector(containerSelector) : null;
       } catch {
@@ -269,14 +378,14 @@ async function scrollPage(tabId, x, y, selector, documentId) {
       };
     },
     args: [x, y, selector || null],
-  });
+  }) as [chrome.scripting.InjectionResult<{ x: number; y: number; container: boolean }>];
   if (selector && !result?.container) {
     throw captureFailure('SCROLL_CONTAINER_LOST', '页面滚动区域在截图过程中发生了变化。');
   }
   return result;
 }
 
-function guarded(entry, operation) {
+function guarded<T>(entry: CaptureEntry, operation: T): Promise<Awaited<T>> {
   if (entry.cancelled) {
     return Promise.reject(captureFailure('CAPTURE_CANCELLED', '截图已取消。'));
   }
@@ -284,8 +393,8 @@ function guarded(entry, operation) {
   if (!remaining) {
     return Promise.reject(captureFailure('CAPTURE_TIMEOUT', '页面截图超时。'));
   }
-  let timer;
-  const timeout = new Promise((_, reject) => {
+  let timer: Timer | undefined;
+  const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(captureFailure('CAPTURE_TIMEOUT', '页面截图超时。'));
     }, remaining);
@@ -294,11 +403,11 @@ function guarded(entry, operation) {
     .finally(() => clearTimeout(timer));
 }
 
-function pause(entry, milliseconds) {
+function pause(entry: CaptureEntry, milliseconds: number): Promise<void> {
   return guarded(entry, delay(milliseconds));
 }
 
-function emitProgress(entry, patch) {
+function emitProgress(entry: CaptureEntry, patch: CaptureProgress): void {
   chrome.runtime.sendMessage({
     type: 'CAPTURE_PAGE_PROGRESS',
     token: entry.token,
@@ -306,14 +415,14 @@ function emitProgress(entry, patch) {
   }).catch(() => {});
 }
 
-async function beginCapture(tab, options, identity) {
+async function beginCapture(tab: BoundTab, options: CaptureOptions, identity: ExactPage): Promise<CaptureEntry> {
   cancelCapturesForTab(tab.id);
   const token = `page-capture-${Date.now()}-${captureSequence += 1}`;
   const original = await readMetrics(tab.id, identity.documentId).catch(() => {
     throw captureFailure('PAGE_NOT_READABLE', '无法读取页面尺寸，请刷新页面后重试。');
   });
-  let rejectCancelled;
-  const cancelPromise = new Promise((_, reject) => {
+  let rejectCancelled: (reason: unknown) => void;
+  const cancelPromise = new Promise<never>((_, reject) => {
     rejectCancelled = reject;
   });
   cancelPromise.catch(() => {});
@@ -328,13 +437,13 @@ async function beginCapture(tab, options, identity) {
     restoreAttempted: false,
     deadline: Date.now() + options.timeoutMs,
     cancelPromise,
-    rejectCancelled,
+    rejectCancelled: rejectCancelled!,
   };
   activeCaptures.set(token, entry);
   return entry;
 }
 
-function cancelCapture(token) {
+function cancelCapture(token: string): boolean {
   const entry = activeCaptures.get(token);
   if (!entry || entry.cancelled) return false;
   entry.cancelled = true;
@@ -342,13 +451,13 @@ function cancelCapture(token) {
   return true;
 }
 
-function cancelCapturesForTab(tabId, excludedToken = '') {
+function cancelCapturesForTab(tabId: number, excludedToken = '') {
   for (const [token, entry] of activeCaptures) {
     if (entry.tabId === tabId && token !== excludedToken) cancelCapture(token);
   }
 }
 
-async function endCapture(entry, restore = true) {
+async function endCapture(entry: CaptureEntry | null | undefined, restore = true): Promise<boolean> {
   if (!entry) return false;
   activeCaptures.delete(entry.token);
   let restored = false;
@@ -370,7 +479,7 @@ async function endCapture(entry, restore = true) {
   return restored;
 }
 
-async function captureFullPage(message, knownTab) {
+async function captureFullPage(message: CaptureRequest, knownTab?: BoundTab) {
   const tab = knownTab || await activeTab(message);
   const identity = await documentIdentity(tab, message);
   const options = normalizePageCaptureOptions(message?.options);
@@ -458,7 +567,7 @@ async function captureFullPage(message, knownTab) {
   }
 }
 
-async function captureRegion(message) {
+async function captureRegion(message: CaptureRequest) {
   const tab = await activeTab(message);
   const identity = await documentIdentity(tab, message);
   const options = normalizePageCaptureOptions(message?.options);
@@ -479,14 +588,14 @@ async function captureRegion(message) {
       if (chunk.scrollY !== currentScrollY || chunk.scrollX !== currentScrollX || chunk.index === 0) {
         await guarded(entry, scrollPage(
           tab.id,
-          chunk.scrollX,
+          chunk.scrollX!,
           chunk.scrollY,
           metrics.scrollContainer,
           identity.documentId,
         ));
         await pause(entry, options.settleMs);
         currentScrollY = chunk.scrollY;
-        currentScrollX = chunk.scrollX;
+        currentScrollX = chunk.scrollX!;
       }
       const dataUrl = await guarded(entry, captureBoundVisible(
         identity,
@@ -540,7 +649,7 @@ async function captureRegion(message) {
         height: availableHeight,
         scale: plan.scale,
         viewport: plan.viewport,
-        captureViewport: plan.captureViewport,
+        captureViewport: (plan as typeof plan & { captureViewport?: typeof plan.viewport }).captureViewport,
         pageRect: plan.pageRect,
         fixedHeaderHeight: plan.fixedHeaderHeight,
         chunks: plan.chunks.slice(0, captures.length),
@@ -575,7 +684,7 @@ const CONTEXT_MENU_ACTIONS = Object.freeze({
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const actionKind = CONTEXT_MENU_ACTIONS[info.menuItemId];
+  const actionKind = CONTEXT_MENU_ACTIONS[info.menuItemId as keyof typeof CONTEXT_MENU_ACTIONS];
   if (!actionKind || !tab?.id) return;
   void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
   let identity;
@@ -592,7 +701,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       func: () => {
         const selection = window.getSelection();
         if (!selection || !selection.rangeCount) return { text: '', context: '' };
-        let node = selection.getRangeAt(0).startContainer;
+        let node: InjectedElement | null = selection.getRangeAt(0).startContainer;
         if (node?.nodeType === 3) node = node.parentElement;
         let container = node;
         for (let depth = 0; container && depth < 5; depth += 1) {
@@ -703,11 +812,11 @@ function pageAccessError(url = '') {
   return '';
 }
 
-function pdfDescriptor(tab) {
+function pdfDescriptor(tab: Pick<Tab, 'url' | 'title'>): PdfPage {
   return { pdf: { url: String(tab.url || ''), title: String(tab.title || '') } };
 }
 
-async function probePdfUrl(url) {
+async function probePdfUrl(url: string): Promise<boolean> {
   if (!/^https?:/i.test(url || '')) return false;
   try {
     const head = await fetch(url, { method: 'HEAD', credentials: 'include', redirect: 'follow' });
@@ -733,14 +842,14 @@ async function probePdfUrl(url) {
   }
 }
 
-async function pdfFallbackOrThrow(tab, message) {
-  if (await probePdfUrl(tab.url)) return pdfDescriptor(tab);
+async function pdfFallbackOrThrow(tab: Tab, message: string): Promise<PdfPage> {
+  if (await probePdfUrl(tab.url!)) return pdfDescriptor(tab);
   throw new Error(message);
 }
 
-async function extractActivePage(options = {}) {
+async function extractActivePage(options: ExtractRequest = {}): Promise<ReadablePage> {
   const [tab] = Number.isInteger(options.tabId)
-    ? [await chrome.tabs.get(options.tabId)]
+    ? [await chrome.tabs.get(options.tabId!)]
     : await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab?.id || !tab.url) throw new Error('没有找到可读取的当前标签页。');
   assertPageTarget(options, { ...tab, tabId: tab.id, documentId: options.documentId });
@@ -759,7 +868,7 @@ async function extractActivePage(options = {}) {
     if (error.code === 'PAGE_CHANGED') throw error;
     return pdfFallbackOrThrow(tab, error.message);
   }
-  const finish = async (page) => {
+  const finish = async (page: ExtractedPage): Promise<BoundExtraction> => {
     await assertCurrentDocument(identity);
     assertPageTarget({ expectedUrl: identity.url }, page);
     return { ...page, ...identity };
@@ -774,12 +883,12 @@ async function extractActivePage(options = {}) {
       files: ['content/extractor.js'],
       injectImmediately: true,
     }), 5000, '主页面正文提取器加载超时。');
-    const extractFrame = async (extractOptions) => {
+    const extractFrame = async (extractOptions: ExtractOptions): Promise<(ExtractedPage | { error: string }) | null> => {
       if (extractOptions.skipTop && window === window.top) return null;
       if (extractOptions.deadlineAt && Date.now() >= extractOptions.deadlineAt) return null;
-      const extractor = globalThis.__unkAiExtractor;
+      const extractor = (globalThis as typeof globalThis & InjectedSurface).__unkAiExtractor;
       if (!extractor?.extractPageContent) return null;
-      let lazyMaterialization = null;
+      let lazyMaterialization: Awaited<ReturnType<NonNullable<InjectedSurface['__unkAiExtractor']>['materializeLazyContent']>> | { error: string } | null = null;
       if (extractOptions.materializeLazy) {
         try {
           lazyMaterialization = await extractor.materializeLazyContent({
@@ -794,7 +903,7 @@ async function extractActivePage(options = {}) {
       }
       try {
         const page = extractor.extractPageContent(extractOptions);
-        return { ...page, lazyMaterialization, hasFrames: Boolean(document.querySelector('iframe,frame')) };
+        return { ...page, lazyMaterialization: lazyMaterialization as ExtractedPage['lazyMaterialization'], hasFrames: Boolean(document.querySelector('iframe,frame')) };
       } catch (error) {
         return { error: error?.message || String(error) };
       }
@@ -816,8 +925,8 @@ async function extractActivePage(options = {}) {
     const topFrame = mainResults.find((entry) => entry.frameId === 0);
     if (!topFrame) throw new Error('未读取到主页面文档。');
     if (topFrame.result?.error) throw new Error(topFrame.result.error);
-    assertPageTarget(identity, { tabId: tab.id, documentId: topFrame.documentId, url: topFrame.result?.url });
-    const { hasFrames, ...mainPage } = topFrame.result;
+    assertPageTarget(identity, { tabId: tab.id, documentId: topFrame.documentId, url: (topFrame.result as ExtractedPage | null | undefined)?.url });
+    const { hasFrames, ...mainPage } = topFrame.result as ExtractedPage;
     const frameResults = [{ ...topFrame, result: mainPage }];
     if (hasFrames !== false) {
       const frameDeadlineAt = Date.now() + 1500;
@@ -825,7 +934,7 @@ async function extractActivePage(options = {}) {
         const extraFrames = await withTimeout((async () => {
           await assertCurrentDocument(identity);
           await chrome.scripting.executeScript({
-            target: { tabId: tab.id, allFrames: true }, files: ['content/extractor.js'], injectImmediately: true,
+            target: { tabId: tab.id!, allFrames: true }, files: ['content/extractor.js'], injectImmediately: true,
           });
           // An injection may finish after the optional wait has ended. Do not
           // schedule more work then, and never scroll optional embedded frames.
@@ -833,12 +942,12 @@ async function extractActivePage(options = {}) {
           await assertCurrentDocument(identity);
           if (Date.now() >= frameDeadlineAt) return [];
           return chrome.scripting.executeScript({
-            target: { tabId: tab.id, allFrames: true }, func: extractFrame,
+            target: { tabId: tab.id!, allFrames: true }, func: extractFrame,
             args: [{ ...extractOptions, skipTop: true, materializeLazy: false, deadlineAt: frameDeadlineAt }],
             injectImmediately: true,
           });
         })(), 1500, '附加框架读取超时。');
-        frameResults.push(...extraFrames.filter(entry => entry.frameId !== 0));
+        frameResults.push(...extraFrames.filter(entry => entry.frameId !== 0) as typeof frameResults);
       } catch {
         // The validated main body remains usable when an optional frame fails.
       }
@@ -872,9 +981,9 @@ async function extractActivePage(options = {}) {
   }
 }
 
-function withTimeout(promise, milliseconds, message) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
+function withTimeout<T>(promise: T, milliseconds: number, message: string): Promise<Awaited<T>> {
+  let timer: Timer | undefined;
+  const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(message)), milliseconds);
   });
   return Promise.race([Promise.resolve(promise), timeout])
@@ -886,8 +995,8 @@ function withTimeout(promise, milliseconds, message) {
  * caller must explicitly opt in; this function never clicks, types, focuses or
  * mutates page content. Detach runs even when a CDP command fails.
  */
-async function captureDeepReading(tab, page) {
-  const target = { tabId: tab.id };
+async function captureDeepReading(tab: Tab, page: BoundExtraction): Promise<ReadablePage> {
+  const target = { tabId: tab.id! };
   try {
     await assertCurrentDocument(page);
     return await withPageDebugger(target, async (_target, sendCommand) => {
@@ -916,27 +1025,27 @@ async function captureDeepReading(tab, page) {
       dom: domSummary,
       frameCount: Number(page?.frameCount) || 0,
       truncated: axSummary.truncated || domSummary.truncated,
-    });
+    }) as ReadablePage;
     }, { chrome, timeoutMs: 20000 });
   } catch (error) {
     if (error.code === 'PAGE_CHANGED') throw error;
     return mergeDeepReading(page, {
       available: false,
       error: error?.message || '深度读取不可用，已回退到普通读取。',
-    });
+    }) as ReadablePage;
   }
 }
 
-async function captureDeepReadingScreenshot(tab, scope = 'page') {
-  const target = { tabId: tab.id };
+async function captureDeepReadingScreenshot(tab: Tab, scope = 'page'): Promise<string> {
+  const target = { tabId: tab.id! };
   return withPageDebugger(target, async (_target, sendCommand) => {
-    const options = { format: 'jpeg', fromSurface: true, quality: 78 };
+    const options: CaptureScreenshotOptions = { format: 'jpeg', fromSurface: true, quality: 78 };
     if (scope === 'page') {
       const metrics = await withTimeout(
         sendCommand('Page.getLayoutMetrics'),
         8000,
         '读取页面尺寸超时。',
-      );
+      ) as { cssContentSize?: { width?: number; height?: number }; contentSize?: { width?: number; height?: number } } | undefined;
       const content = metrics?.cssContentSize || metrics?.contentSize || {};
       const width = Math.max(320, Math.ceil(Number(content.width) || 1280));
       const height = Math.max(480, Math.ceil(Number(content.height) || 800));
@@ -957,7 +1066,7 @@ async function captureDeepReadingScreenshot(tab, scope = 'page') {
   }, { chrome, timeoutMs: 30000 });
 }
 
-function screenshotScale(width, height, maxEdge, maxHeight) {
+function screenshotScale(width: number, height: number, maxEdge: number, maxHeight: number): number {
   return Math.min(
     1,
     Math.max(320, Number(maxEdge) || 1600) / Math.max(1, width),
@@ -965,7 +1074,7 @@ function screenshotScale(width, height, maxEdge, maxHeight) {
   );
 }
 
-function alignCaptureSize(width, height, maxEdge, maxHeight) {
+function alignCaptureSize(width: number, height: number, maxEdge: number, maxHeight: number) {
   const maximumWidth = Math.max(320, Number(maxEdge) || 1600);
   const maximumHeight = Math.max(480, Number(maxHeight) || 12000);
   const scale = Math.min(1, maximumWidth / width, maximumHeight / height);
@@ -987,7 +1096,7 @@ function screenshotCaptureOptions({ quality = 78 } = {}) {
  * captureVisibleTab focus/rate-limit failures and is the same short-lived
  * debugger session used for deep structure reading.
  */
-async function captureVisualContext(message = {}) {
+async function captureVisualContext(message: CaptureRequest = {}) {
   const tab = await activeTab(message);
   let identity;
   try {
@@ -998,9 +1107,9 @@ async function captureVisualContext(message = {}) {
     if (message.documentId || error.code === 'PAGE_CHANGED') throw error;
     identity = { tabId: tab.id, url: tab.url };
   }
-  const target = { tabId: tab.id };
-  let cdpDocument = null;
-  const checkIdentity = async sendCommand => {
+  const target = { tabId: tab.id! };
+  let cdpDocument: string | null = null;
+  const checkIdentity = async (sendCommand: PageDebuggerSendCommand): Promise<Tab | void> => {
     if (identity.documentId) return assertCurrentDocument(identity);
     await activeTab({ tabId: identity.tabId, expectedUrl: identity.url });
     const tree = await withTimeout(sendCommand('Page.getFrameTree'), 8000, '无法确认截图文档。');
@@ -1009,7 +1118,7 @@ async function captureVisualContext(message = {}) {
     assertPageTarget({ expectedUrl: identity.url }, { url: frame.url });
     const key = `${frame.id}:${frame.loaderId}`;
     if (cdpDocument && key !== cdpDocument) {
-      const error = new Error('页面在截图过程中发生了变化，请重试。');
+      const error = new Error('页面在截图过程中发生了变化，请重试。') as Error & { code: string };
       error.code = 'PAGE_CHANGED';
       throw error;
     }
@@ -1043,13 +1152,13 @@ async function captureVisualContext(message = {}) {
       title: String(tab.title || ''),
       url: String(tab.url || ''),
       scope,
-      ...identity,
+      ...identity as Omit<BoundPage, 'url'>,
       truncated,
     };
   }, { chrome, timeoutMs: 35000 });
 }
 
-function selectionVisualOwner(sender) {
+function selectionVisualOwner(sender: Sender): string {
   const extensionRoot = chrome.runtime.getURL('');
   if (sender?.id !== chrome.runtime.id
     || (sender?.tab && !String(sender.tab.url || '').startsWith(extensionRoot))
@@ -1059,7 +1168,7 @@ function selectionVisualOwner(sender) {
   return `${sender.id}:${sender.documentId || sender.url}`;
 }
 
-function selectionVisualToken(message, sender) {
+function selectionVisualToken(message: SelectionRequest, sender: Sender): string {
   const owner = selectionVisualOwner(sender);
   if (typeof message.captureToken !== 'string' || !/^[\w:-]{8,160}$/.test(message.captureToken)) {
     throw new Error('选区图片读取缺少有效任务身份。');
@@ -1067,25 +1176,25 @@ function selectionVisualToken(message, sender) {
   return `${owner}:${message.captureToken}`;
 }
 
-function selectionVisualKey(value) {
+function selectionVisualKey(value: SelectionData | null | undefined): string {
   const visuals = (value?.visuals || []).map(visual => ({ id: visual.id, type: visual.type,
     src: visual.src, alt: visual.alt, title: visual.title }));
   return JSON.stringify({ text: value?.text || '', url: value?.url || '', visuals,
     visualCount: value?.visualCount || 0, visualsTruncated: value?.visualsTruncated === true, imageOnly: value?.imageOnly === true });
 }
 
-function cancelSelectionVisualContext(message, sender) {
+function cancelSelectionVisualContext(message: SelectionRequest, sender: Sender) {
   const key = selectionVisualToken(message, sender);
   const now = Date.now();
   for (const [token, expiry] of cancelledSelectionVisuals) if (expiry <= now) cancelledSelectionVisuals.delete(token);
-  if (cancelledSelectionVisuals.size >= 128) cancelledSelectionVisuals.delete(cancelledSelectionVisuals.keys().next().value);
+  if (cancelledSelectionVisuals.size >= 128) cancelledSelectionVisuals.delete(cancelledSelectionVisuals.keys().next().value!);
   cancelledSelectionVisuals.set(key, now + 30000);
   selectionVisualCaptures.get(key)?.abort(new DOMException('选区图片读取已取消。', 'AbortError'));
   return { ok: true };
 }
 
 /** Explicit selection pixels share a fixed document and a cancellable read-only task. */
-async function captureSelectionVisualContext(message, sender) {
+async function captureSelectionVisualContext(message: SelectionRequest, sender: Sender) {
   const key = selectionVisualToken(message, sender);
   if ((cancelledSelectionVisuals.get(key) || 0) > Date.now()) throw new DOMException('选区图片读取已取消。', 'AbortError');
   if (selectionVisualCaptures.has(key)) throw new Error('这项选区图片读取已经在执行。');
@@ -1096,35 +1205,35 @@ async function captureSelectionVisualContext(message, sender) {
   const controller = new AbortController();
   selectionVisualCaptures.set(key, controller);
   const timer = setTimeout(() => controller.abort(new DOMException('读取选区图片超时，请重试。', 'TimeoutError')), 20000);
-  const wait = async operation => {
+  const wait = async <T>(operation: () => T): Promise<Awaited<T>> => {
     controller.signal.throwIfAborted();
     const value = await awaitWithAbort(operation(), controller.signal);
     controller.signal.throwIfAborted();
     return value;
   };
-  let identity;
+  let identity: ExactPage;
   const verifyDocument = async () => {
     const tab = await wait(() => chrome.tabs.get(identity.tabId));
     assertPageTarget(identity, { ...tab, tabId: tab.id, documentId: identity.documentId });
     await wait(() => documentIdentity(tab, identity));
   };
-  const probe = async pixels => {
+  const probe = async (pixels: boolean): Promise<SelectionCapture> => {
     await verifyDocument();
     const results = await wait(() => chrome.scripting.executeScript({
       target: { tabId: identity.tabId, documentIds: [identity.documentId] }, injectImmediately: true,
-      func: (expected, readPixels) => globalThis.__unkAiSelectionVisuals?.capture(expected, readPixels),
-      args: [message.selection, pixels],
+      func: (expected: SelectionData, readPixels: boolean) => (globalThis as typeof globalThis & InjectedSurface).__unkAiSelectionVisuals?.capture(expected, readPixels),
+      args: [message.selection!, pixels],
     }));
     const entry = results?.find(result => result.frameId === 0);
     assertPageTarget(identity, { tabId: identity.tabId, documentId: entry?.documentId, url: entry?.result?.selection?.url });
     const result = entry?.result;
     if (!result || selectionVisualKey(result.selection) !== selectionVisualKey(message.selection)
-      || result.images?.length !== message.selection.visuals.length) throw new Error('网页选区或选中图片已变化，请重新选择后发送。');
+      || result.images?.length !== message.selection!.visuals!.length) throw new Error('网页选区或选中图片已变化，请重新选择后发送。');
     await verifyDocument();
     return result;
   };
-  const geometryKey = value => JSON.stringify(value.images.map(image => ({ id: image.figureId, rect: image.rect, pixelRatio: image.pixelRatio || 1 })));
-  const bytes = dataUrl => {
+  const geometryKey = (value: SelectionCapture): string => JSON.stringify(value.images.map(image => ({ id: image.figureId, rect: image.rect, pixelRatio: image.pixelRatio || 1 })));
+  const bytes = (dataUrl: string): number => {
     if (!/^data:image\/(?:jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(dataUrl || '')) throw new Error('没有获取到所选图片的有效像素。');
     return Math.ceil((dataUrl.length - dataUrl.indexOf(',') - 1) * 0.75);
   };
@@ -1142,12 +1251,12 @@ async function captureSelectionVisualContext(message, sender) {
     const images = [];
     for (let index = 0; index < initial.images.length; index += 1) {
       await check();
-      const image = initial.images[index];
-      if (image.figureId !== message.selection.visuals[index].id) throw new Error('选中图片身份不匹配。');
+      const image = initial.images[index]!;
+      if (image.figureId !== message.selection.visuals[index]!.id) throw new Error('选中图片身份不匹配。');
       let dataUrl = image.dataUrl;
       let width = image.width, height = image.height;
       if (!dataUrl) {
-        const rect = image.rect;
+        const rect = image.rect!;
         if (![rect?.x, rect?.y, rect?.width, rect?.height].every(Number.isFinite) || rect.x < 0 || rect.y < 0
           || rect.width < 1 || rect.height < 1 || rect.width > 100000 || rect.height > 100000) throw new Error('所选图片的截图区域无效。');
         const pixelRatio = Number(image.pixelRatio) || 1;
@@ -1159,7 +1268,7 @@ async function captureSelectionVisualContext(message, sender) {
           try {
             const styles = await wait(() => chrome.scripting.executeScript({
               target: { tabId: identity.tabId, documentIds: [identity.documentId] },
-              func: () => globalThis.__unkAiSelectionVisuals?.suppressSelection(),
+              func: () => (globalThis as typeof globalThis & InjectedSurface).__unkAiSelectionVisuals?.suppressSelection(),
             }));
             styleToken = styles?.[0]?.result;
             await check();
@@ -1172,7 +1281,7 @@ async function captureSelectionVisualContext(message, sender) {
           } finally {
             if (styleToken) await withTimeout(chrome.scripting.executeScript({
               target: { tabId: identity.tabId, documentIds: [identity.documentId] },
-              func: token => globalThis.__unkAiSelectionVisuals?.restoreSelection(token), args: [styleToken],
+              func: (token: string) => (globalThis as typeof globalThis & InjectedSurface).__unkAiSelectionVisuals?.restoreSelection(token), args: [styleToken],
             }), 1500, '恢复网页选区样式超时。').catch(() => {});
           }
         }, { chrome, signal: controller.signal, timeoutMs: 20000 }));
@@ -1193,9 +1302,9 @@ async function captureSelectionVisualContext(message, sender) {
   }
 }
 
-async function getBoundPageSelection(message) {
+async function getBoundPageSelection(message: PageTarget) {
   const deadline = Date.now() + 6500;
-  const wait = async operation => {
+  const wait = async <T>(operation: () => T): Promise<Awaited<T>> => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('读取网页选区超时，请重试。');
     const value = await withTimeout(operation(), remaining, '读取网页选区超时，请重试。');
@@ -1224,7 +1333,7 @@ async function getBoundPageSelection(message) {
   return { ...selection, ...identity };
 }
 
-async function sendToBoundVisibleTab(message, sender, buildPayload, { timeoutMessage = '操作网页超时，请重试。', unavailableMessage = '无法操作当前网页，请重试。' } = {}) {
+async function sendToBoundVisibleTab(message: PageTarget, sender: Sender, buildPayload: (identity: ExactPage) => Record<string, unknown>, { timeoutMessage = '操作网页超时，请重试。', unavailableMessage = '无法操作当前网页，请重试。' } = {}) {
   const extensionRoot = chrome.runtime.getURL('');
   if (sender?.id !== chrome.runtime.id
     || (sender?.tab && !String(sender.tab.url || '').startsWith(extensionRoot))
@@ -1232,7 +1341,7 @@ async function sendToBoundVisibleTab(message, sender, buildPayload, { timeoutMes
     return { ok: false, reason: 'FORBIDDEN', message: '网页定位只能由扩展界面触发。' };
   }
   const deadline = Date.now() + 5500;
-  const wait = async operation => {
+  const wait = async <T>(operation: () => T): Promise<Awaited<T>> => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error(timeoutMessage);
     const value = await withTimeout(operation(), remaining, timeoutMessage);
@@ -1249,7 +1358,7 @@ async function sendToBoundVisibleTab(message, sender, buildPayload, { timeoutMes
       payload,
       { documentId: identity.documentId },
     ));
-    let response;
+    let response: SelectionResponse;
     try { response = await send(); }
     catch {
       await wait(() => assertCurrentDocument(identity, { visible: true }));
@@ -1274,7 +1383,7 @@ async function sendToBoundVisibleTab(message, sender, buildPayload, { timeoutMes
   }
 }
 
-async function locateBoundPageSelection(message, sender) {
+async function locateBoundPageSelection(message: SelectionRequest, sender: Sender) {
   const accentRgb = typeof message.accentRgb === 'string' ? message.accentRgb : '';
   const outcome = await sendToBoundVisibleTab(
     message,
@@ -1292,7 +1401,7 @@ async function locateBoundPageSelection(message, sender) {
   return { ...response, ...(selection ? { selection } : { selection: null }) };
 }
 
-async function locateBoundPageAnchor(message, sender) {
+async function locateBoundPageAnchor(message: SelectionRequest, sender: Sender) {
   const accentRgb = typeof message.accentRgb === 'string' ? message.accentRgb : '';
   const outcome = await sendToBoundVisibleTab(
     message,
@@ -1310,7 +1419,7 @@ async function locateBoundPageAnchor(message, sender) {
   return outcome.response;
 }
 
-async function captureSiteResearch(message) {
+async function captureSiteResearch(message: PageTarget) {
   const tab = await activeTab(message);
   const identity = await documentIdentity(tab, message);
   const [entry] = await chrome.scripting.executeScript({
@@ -1320,12 +1429,12 @@ async function captureSiteResearch(message) {
   });
   assertPageTarget(identity, { tabId: tab.id, documentId: entry?.documentId, url: entry?.result?.url });
   await assertCurrentDocument(identity);
-  return { ...entry.result, ...identity };
+  return { ...entry!.result, ...identity };
 }
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
   if (!Number.isInteger(tabId)) return;
-  Promise.resolve(chrome.storage.session?.get?.('pageSelection')).then((stored) => {
+  Promise.resolve(chrome.storage.session?.get?.('pageSelection')).then((stored: { pageSelection?: SelectionData } | undefined) => {
     if (stored?.pageSelection?.tabId === tabId) {
       return chrome.storage.session.remove('pageSelection');
     }
@@ -1369,7 +1478,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ error: '多页读取只能由扩展界面发起。' });
       return false;
     }
-    const targets = Array.isArray(message.tabs) ? message.tabs.slice(0, 4) : [];
+    const targets: Array<PageTarget & { title?: string }> = Array.isArray(message.tabs) ? message.tabs.slice(0, 4) : [];
     if (targets.length < 1) {
       sendResponse({ error: '请至少选择 1 个标签页。' });
       return false;
@@ -1591,21 +1700,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender?.id === chrome.runtime.id
       && Number.isInteger(sender?.tab?.id)
       && !(Number.isInteger(sender?.frameId) && sender.frameId !== 0)
-      && sender.tab.active !== false) {
+      && sender.tab!.active !== false) {
       if (message.payload) {
         chrome.storage.session.set({
           pageSelection: {
             ...message.payload,
-            tabId: sender.tab.id,
+            tabId: sender.tab!.id,
             ...(sender.documentId ? { documentId: sender.documentId } : {}),
             ...(sender.url ? { url: sender.url } : {}),
           },
         }).catch(() => {});
       } else {
-        Promise.resolve(chrome.storage.session.get?.('pageSelection')).then((stored) => {
+        Promise.resolve(chrome.storage.session.get?.('pageSelection')).then((stored: { pageSelection?: SelectionData } | undefined) => {
           const current = stored?.pageSelection;
           if (!current) return;
-          if (current.tabId !== sender.tab.id) return;
+          if (current.tabId !== sender.tab!.id) return;
           if (current.documentId && sender.documentId && current.documentId !== sender.documentId) return;
           return chrome.storage.session.remove('pageSelection');
         }).catch(() => {});
@@ -1616,7 +1725,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'PAGE_FIGURE_PICKED') {
     chrome.storage.session.set({ pageFigurePick: message.payload ? {
       ...message.payload,
-      ...(Number.isInteger(sender?.tab?.id) ? { tabId: sender.tab.id } : {}),
+      ...(Number.isInteger(sender?.tab?.id) ? { tabId: sender.tab!.id } : {}),
       ...(sender?.documentId ? { documentId: sender.documentId } : {}),
     } : null }).catch(() => {});
     return false;
@@ -1638,9 +1747,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     lazyOptions: message.lazyOptions,
   }).then(async (page) => {
     if (!deep || !page || page.error || page.pdf) return page;
-    const tab = await chrome.tabs.get(page.tabId);
+    const tab = await chrome.tabs.get(page.tabId!);
     checkedTab(tab);
-    return captureDeepReading(tab, page);
+    return captureDeepReading(tab, page as BoundExtraction);
   });
 
   extraction

@@ -1,11 +1,11 @@
-(function (root, factory) {
+(function (root: typeof globalThis | undefined, factory: () => UnkAriaTextFactory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
   if (root && !root.__unkAiAriaText) root.__unkAiAriaText = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  function createAriaText(extractor) {
+  function createAriaText(extractor: UnkAriaTextExtractorHooks) {
     const { isNoise, isHidden, tagOf, getAttribute, normalizeInlineText, normalizeCodeText } = extractor;
 
     const ROLE_MAP = {
@@ -43,25 +43,25 @@
     const MAX_CHARS = 120000;
     const CODE_LIMIT = 4000;
 
-    function roleOf(node, explicit) {
+    function roleOf(node: Node, explicit: string): string {
       if (explicit) return explicit;
-      return ROLE_MAP[tagOf(node)] || "";
+      return ROLE_MAP[tagOf(node) as keyof typeof ROLE_MAP] || "";
     }
 
-    function nodeText(node) {
+    function nodeText(node: Node): string {
       return normalizeInlineText(node?.textContent || "");
     }
 
-    function isSemantic(node, doc) {
+    function isSemantic(node: Node, doc: Document | null | undefined): boolean | '' {
       const role = roleOf(node, String(getAttribute(node, "role") || "").toLowerCase());
       return role && !CONTAINER_ROLES.has(role);
     }
 
-    function indentOf(depth) {
+    function indentOf(depth: number): string {
       return "  ".repeat(Math.max(0, depth));
     }
 
-    function walk(node, doc, lines, depth) {
+    function walk(node: Node | null | undefined, doc: Document | null | undefined, lines: string[], depth: number): void {
       if (lines.length >= MAX_LINES || totalChars >= MAX_CHARS) return;
       if (!node) return;
       if (node.nodeType === 3) {
@@ -134,10 +134,10 @@
 
     let totalChars = 0;
 
-    function extract(root, doc) {
+    function extract(root: Node | null, doc: Document | null | undefined): string {
       if (!root) return "";
       totalChars = 0;
-      const lines = [];
+      const lines: string[] = [];
       walk(root, doc, lines, 0);
       return lines.join("\n").trim();
     }

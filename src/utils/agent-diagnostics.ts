@@ -18,7 +18,7 @@ interface DiagnosticEntry {
   event: string;
   source: string;
   level: 'error' | 'warn' | 'info';
-  context: DiagnosticData;
+  context: Record<string, string | number>;
   data: SanitizedData;
   error?: DiagnosticError;
 }
@@ -57,9 +57,9 @@ export function agentDiagnosticData(value: DiagnosticData = {}): SanitizedData {
   return result;
 }
 
-function diagnosticContext(value: DiagnosticData = {}): DiagnosticData {
+function diagnosticContext(value: DiagnosticData = {}): Record<string, string | number> {
   return Object.fromEntries(Object.entries(value).filter(([key, item]) => IDS.has(key)
-    && (key === 'tabId' ? Number.isInteger(item) : typeof item === 'string' && item.length > 0 && item.length <= 200)));
+    && (key === 'tabId' ? Number.isInteger(item) : typeof item === 'string' && item.length > 0 && item.length <= 200))) as Record<string, string | number>;
 }
 
 export function agentDiagnosticError(error: DiagnosticErrorLike | string | null | undefined, reason?: string): DiagnosticError {

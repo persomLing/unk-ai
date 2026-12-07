@@ -1,3 +1,19 @@
+import type { Sample, SampleEntry } from 'mp4box';
+
+type AvcEntry = SampleEntry & { avcC?: { write(output: DataStream): void }; sinf?: unknown };
+type ByteRange = { start: number; end: number };
+export type VideoStreamTrack = { urls: string[]; codec: string; init: ByteRange; index: ByteRange };
+type Segment = ByteRange & { fromMs: number; toMs: number };
+type FrameSample = { atMs: number; frameMs?: number; dataUrl?: string; blackFrame?: boolean; repeat?: boolean; changed?: boolean; width?: number; height?: number };
+export type FrameScanBlock = { scannedMs: number; samples: FrameSample[] };
+type SampleFrame = (frame: VideoFrame, atMs: number) => FrameSample;
+export type VideoDecoderRequest = { media: VideoStreamTrack; durationMs: number; startMs: number; signal: AbortSignal; fetcher?: typeof fetch };
+type StillResult =
+  | { outcome: 'no-frame'; startMs: number }
+  | { outcome: 'black-frame'; startMs: number; frameMs?: number }
+  | { outcome: 'captured'; startMs: number; frameMs?: number; width?: number; height?: number; dataUrl: string };
+type ScanResult = { scannedMs: number; status: 'complete' | 'limited' };
+
 import { createFile, DataStream } from 'mp4box';
 import { FRAME_SCAN, FRAME_TIME_TOLERANCE_MS, frameBucket } from '../sidepanel/features/video-notes/video-scan-protocol.js';
 import { frameSignature, sameFrame } from '../sidepanel/features/video-notes/frame-dedup.js';
@@ -7,7 +23,7 @@ import { awaitWithAbort } from '../utils/abortable.js';
 const unsupported = () => videoError('VIDEO_DECODE_UNSUPPORTED', '无法解码这个 B 站视频流；加密流、不兼容的编码和分片格式不受支持。');
 const inaccessible = () => videoError('VIDEO_MEDIA_INACCESSIBLE', 'B 站视频分片未能读取（可能受跨域、地区或访问限制），未生成完整笔记。');
 
-async function fetchBytes(url, { start, end }, signal, fetcher) {
+async function fetchBytes(url: string, { start, end }: ByteRange, signal: AbortSignal, fetcher: typeof fetch): Promise<{ buffer: ArrayBuffer; total: number }> {
   const response = await fetcher(url, { headers: { Range: `bytes=${start}-${end}` }, signal,
     credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'strict-origin-when-cross-origin' });
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
@@ -26,13 +42,13 @@ async function fetchBytes(url, { start, end }, signal, fetcher) {
       bytes.set(value, offset); offset += value.byteLength;
     }
     if (offset !== bytes.length) throw inaccessible();
-    return { buffer: bytes.buffer, total: Number(range[3]) };
+    return { buffer: bytes.buffer, total: Number(range![3]) };
   } finally { void reader.cancel().catch(() => {}); }
 }
 
-const parseBuffer = (file, buffer, offset = 0) => file.appendBuffer(Object.assign(buffer, { fileStart: offset }), true);
+const parseBuffer = (file: ReturnType<typeof createFile>, buffer: ArrayBuffer, offset = 0) => file.appendBuffer(Object.assign(buffer, { fileStart: offset }), true);
 
-export function readSegmentIndex(buffer, track, total, durationMs) {
+export function readSegmentIndex(buffer: ArrayBuffer, track: Pick<VideoStreamTrack, 'index'>, total: number, durationMs: number): Segment[] {
   const file = createFile();
   parseBuffer(file, buffer);
   const index = file.getBox('sidx');
@@ -55,41 +71,41 @@ export function readSegmentIndex(buffer, track, total, durationMs) {
   return segments;
 }
 
-export function readAvcSegment(init, media, codec) {
+export function readAvcSegment(init: ArrayBuffer, media: ArrayBuffer, codec: string): { config: VideoDecoderConfig; samples: Sample[]; timestamp(sample: Sample): number; readSample(index: number): Sample } {
   const file = createFile(true);
   parseBuffer(file, init.slice(0));
   if (!file.moov || file.getBox('pssh')) throw unsupported();
   const tracks = file.getInfo().videoTracks;
-  if (tracks?.length !== 1 || tracks[0].codec.toLowerCase() !== codec.toLowerCase()) throw unsupported();
-  const info = tracks[0], track = file.getTrackById(info.id), entries = track.mdia.minf.stbl.stsd.entries;
-  if (entries.length !== 1 || entries[0].type !== 'avc1' || !entries[0].avcC || entries[0].sinf
-    || Math.min(info.video.width, info.video.height) < 16 || Math.max(info.video.width, info.video.height) > 4096) throw unsupported();
+  if (tracks?.length !== 1 || tracks[0]!.codec.toLowerCase() !== codec.toLowerCase()) throw unsupported();
+  const info = tracks[0]!, track = file.getTrackById(info.id), entries = track.mdia.minf.stbl.stsd.entries;
+  if (entries.length !== 1 || entries[0]!.type !== 'avc1' || !(entries[0] as AvcEntry).avcC || (entries[0] as AvcEntry).sinf
+    || Math.min(info.video!.width, info.video!.height) < 16 || Math.max(info.video!.width, info.video!.height) > 4096) throw unsupported();
   const edits = track.edts?.elst?.entries || [];
-  if (edits.length > 1 || (edits.length && (edits[0].media_time < 0 || edits[0].media_rate_integer !== 1
-    || edits[0].media_rate_fraction !== 0))) throw unsupported();
-  const timestamp = sample => Math.round((sample.cts - (edits[0]?.media_time || 0)) * 1e6 / sample.timescale);
+  if (edits.length > 1 || (edits.length && (edits[0]!.media_time < 0 || edits[0]!.media_rate_integer !== 1
+    || edits[0]!.media_rate_fraction !== 0))) throw unsupported();
+  const timestamp = (sample: Sample): number => Math.round((sample.cts - (edits[0]?.media_time || 0)) * 1e6 / sample.timescale);
   const avcConfig = new DataStream();
-  entries[0].avcC.write(avcConfig);
+  (entries[0] as AvcEntry).avcC!.write(avcConfig);
   const description = new Uint8Array(avcConfig.buffer, 8);
   parseBuffer(file, media, init.byteLength);
   if (file.getBox('pssh') || file.getBox('senc') || file.getBox('saiz') || file.getBox('saio')
-    || file.moofs?.some(fragment => fragment.trafs.some(part => part.tfhd?.flags & 1))) throw unsupported();
+    || file.moofs?.some(fragment => fragment.trafs.some(part => part.tfhd?.flags! & 1))) throw unsupported();
   const samples = file.getTrackSamplesInfo(info.id);
-  if (!samples?.length || !samples[0].is_sync || samples.length > 4000) throw unsupported();
-  return { config: { codec, codedWidth: info.video.width, codedHeight: info.video.height, description,
+  if (!samples?.length || !samples[0]!.is_sync || samples.length > 4000) throw unsupported();
+  return { config: { codec, codedWidth: info.video!.width, codedHeight: info.video!.height, description,
     hardwareAcceleration: 'no-preference' }, samples, timestamp, readSample: index => file.getTrackSample(info.id, index) };
 }
 
-async function decodeSegment(init, buffer, media, segment, { signal, cursor, sampleFrame, still = false }) {
+async function decodeSegment(init: ArrayBuffer, buffer: ArrayBuffer, media: VideoStreamTrack, segment: Segment, { signal, cursor, sampleFrame, still = false }: { signal: AbortSignal; cursor: number; sampleFrame: SampleFrame; still?: boolean }): Promise<FrameSample[]> {
   const { config, samples, timestamp, readSample } = readAvcSegment(init, buffer, media.codec);
   if (typeof VideoDecoder !== 'function' || typeof EncodedVideoChunk !== 'function') throw unsupported();
   const support = await awaitWithAbort(VideoDecoder.isConfigSupported(config), signal);
   signal.throwIfAborted();
   if (!support.supported) throw unsupported();
   let next = still ? cursor : Math.ceil(Math.max(cursor, segment.fromMs) / FRAME_SCAN.stepMs) * FRAME_SCAN.stepMs;
-  const output = [];
-  let failure, previous = null, notifyQueue;
-  const collect = (frame, until) => {
+  const output: FrameSample[] = [];
+  let failure: ReturnType<typeof unsupported> | undefined, previous: VideoFrame | null = null, notifyQueue: (() => void) | null | undefined;
+  const collect = (frame: VideoFrame, until: number) => {
     const frameMs = frame.timestamp / 1000;
     while (next < segment.toMs && next < until) {
       output.push(Math.abs(frameMs - next) <= FRAME_TIME_TOLERANCE_MS ? sampleFrame(frame, next) : { atMs: next });
@@ -112,34 +128,34 @@ async function decodeSegment(init, buffer, media, segment, { signal, cursor, sam
       signal.throwIfAborted();
       if (failure) throw failure;
       while (decoder.decodeQueueSize >= 16) {
-        const dequeued = new Promise(resolve => { notifyQueue = resolve; });
-        decoder.addEventListener('dequeue', notifyQueue, { once: true });
+        const dequeued = new Promise<void>(resolve => { notifyQueue = resolve; });
+        decoder.addEventListener('dequeue', notifyQueue!, { once: true });
         try { await awaitWithAbort(dequeued, signal); }
-        finally { decoder.removeEventListener('dequeue', notifyQueue); notifyQueue = null; }
+        finally { decoder.removeEventListener('dequeue', notifyQueue!); notifyQueue = null; }
         if (failure) throw failure;
       }
       const decoded = readSample(index);
       if (!decoded?.data || !Number.isSafeInteger(timestamp(sample)) || !sample.timescale) throw unsupported();
       decoder.decode(new EncodedVideoChunk({ type: sample.is_sync ? 'key' : 'delta', timestamp: timestamp(sample),
-        duration: Math.round(sample.duration * 1e6 / sample.timescale), data: decoded.data }));
+        duration: Math.round(sample.duration * 1e6 / sample.timescale), data: decoded.data as Uint8Array<ArrayBuffer> }));
     }
     await awaitWithAbort(decoder.flush(), signal);
     signal.throwIfAborted();
     if (failure || !previous) throw unsupported();
-    collect(previous, (previous.timestamp + (previous.duration ?? 0)) / 1000 + 2);
+    collect(previous as VideoFrame, ((previous as VideoFrame).timestamp + ((previous as VideoFrame).duration ?? 0)) / 1000 + 2);
     while (!still && next < segment.toMs) { output.push({ atMs: next }); next += FRAME_SCAN.stepMs; }
     return output;
-  } finally { previous?.close(); if (decoder.state !== 'closed') decoder.close(); }
+  } finally { (previous as VideoFrame | null)?.close(); if (decoder.state !== 'closed') decoder.close(); }
 }
 
-function createFrameSampler(durationMs, { still = false } = {}) {
+function createFrameSampler(durationMs: number, { still = false } = {}): SampleFrame {
   const canvas = document.createElement('canvas'), hashCanvas = document.createElement('canvas');
   hashCanvas.width = 132; hashCanvas.height = 96;
   const pixels = hashCanvas.getContext('2d', { willReadFrequently: true });
   const picture = canvas.getContext('2d', { alpha: false });
   if (!pixels || !picture) throw unsupported();
-  let signature = null, keptBucket = -1;
-  return (frame, atMs) => {
+  let signature: ReturnType<typeof frameSignature> = null, keptBucket = -1;
+  return (frame: VideoFrame, atMs: number) => {
     pixels.drawImage(frame, 0, 0, hashCanvas.width, hashCanvas.height);
     const current = frameSignature(pixels.getImageData(0, 0, hashCanvas.width, hashCanvas.height).data, hashCanvas.width, hashCanvas.height);
     if (!current) {
@@ -167,8 +183,8 @@ function createFrameSampler(durationMs, { still = false } = {}) {
   };
 }
 
-async function openVideoStream(media, durationMs, signal, fetcher) {
-  let source, init, index;
+async function openVideoStream(media: VideoStreamTrack, durationMs: number, signal: AbortSignal, fetcher: typeof fetch) {
+  let source: string | undefined, init: ArrayBuffer, index: Awaited<ReturnType<typeof fetchBytes>>;
   for (const url of media.urls) {
     signal.throwIfAborted();
     try {
@@ -181,13 +197,13 @@ async function openVideoStream(media, durationMs, signal, fetcher) {
     catch { signal.throwIfAborted(); }
   }
   if (!source) throw inaccessible();
-  const header = new Uint8Array(init.byteLength + index.buffer.byteLength);
-  header.set(new Uint8Array(init)); header.set(new Uint8Array(index.buffer), init.byteLength);
-  return { source, init, total: index.total, headerBytes: header.byteLength,
-    segments: readSegmentIndex(header.buffer, media, index.total, durationMs) };
+  const header = new Uint8Array(init!.byteLength + index!.buffer.byteLength);
+  header.set(new Uint8Array(init!)); header.set(new Uint8Array(index!.buffer), init!.byteLength);
+  return { source, init: init!, total: index!.total, headerBytes: header.byteLength,
+    segments: readSegmentIndex(header.buffer, media, index!.total, durationMs) };
 }
 
-async function readVideoSegment(source, segment, total, signal, fetcher) {
+async function readVideoSegment(source: string, segment: ByteRange, total: number, signal: AbortSignal, fetcher: typeof fetch): Promise<ArrayBuffer> {
   try {
     const response = await fetchBytes(source, segment, signal, fetcher);
     if (response.total !== total) throw inaccessible();
@@ -195,7 +211,7 @@ async function readVideoSegment(source, segment, total, signal, fetcher) {
   } catch { signal.throwIfAborted(); throw inaccessible(); }
 }
 
-export async function captureVideoStreamFrame({ media, durationMs, startMs, signal, fetcher = fetch }) {
+export async function captureVideoStreamFrame({ media, durationMs, startMs, signal, fetcher = fetch }: VideoDecoderRequest): Promise<StillResult> {
   const { source, init, total, segments } = await openVideoStream(media, durationMs, signal, fetcher);
   signal.throwIfAborted();
   const segment = segments.find(item => startMs >= item.fromMs && startMs < item.toMs);
@@ -209,7 +225,7 @@ export async function captureVideoStreamFrame({ media, durationMs, startMs, sign
   return { outcome: 'captured', startMs, frameMs, width, height, dataUrl };
 }
 
-export async function scanVideoFrames({ media, durationMs, startMs, signal, onBlock, fetcher = fetch }) {
+export async function scanVideoFrames({ media, durationMs, startMs, signal, onBlock, fetcher = fetch }: VideoDecoderRequest & { onBlock(block: FrameScanBlock): void | PromiseLike<void> }): Promise<ScanResult> {
   const { source, init, total, segments, headerBytes } = await openVideoStream(media, durationMs, signal, fetcher);
   const sampleFrame = createFrameSampler(durationMs);
   let downloaded = headerBytes, scannedMs = startMs;

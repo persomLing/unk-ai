@@ -49,6 +49,7 @@ interface ExtractedTableCell {
 
 interface ExtractedFormField {
   tag: string;
+  role?: string;
   type: string;
   name: string;
   label: string;
@@ -136,6 +137,43 @@ interface ContentExtractor extends ContentPageStructure {
     includeLinks: boolean;
     limits: Record<StructureLimit, number>;
   };
+}
+
+type AriaTextExtractorHooks = {
+  isNoise(node: Node): boolean;
+  isHidden(node: Node, doc: Document | null | undefined): boolean;
+  tagOf(node: Node | null | undefined): string;
+  getAttribute(node: Node, name: string): string | null;
+  normalizeInlineText(text: unknown): string;
+  normalizeCodeText(text: unknown): string;
+};
+
+interface AriaTextFactory {
+  createAriaText(hooks: AriaTextExtractorHooks): { extract(root: Node | null, doc: Document | null | undefined): string };
+}
+
+type SelectionVisual = { id: string; type: string; src: string; alt: string; title: string };
+interface ContentSelection {
+  text: string;
+  url: string;
+  title: string;
+  context: string;
+  selectedAt: string;
+  visuals?: SelectionVisual[];
+  visualCount?: number;
+  visualsTruncated?: boolean;
+  imageOnly?: boolean;
+}
+type SelectionCapture = SelectionVisual & {
+  figureId: string; caption: string; pixelRatio: number;
+  rect: { x: number; y: number; width: number; height: number };
+  dataUrl?: string; width?: number; height?: number;
+};
+interface SelectionVisualsApi {
+  read(): ContentSelection | null;
+  capture(expected: Partial<ContentSelection> | null | undefined, pixels?: boolean): { selection: ContentSelection; images: SelectionCapture[] };
+  suppressSelection(): string;
+  restoreSelection(token: string): void;
 }
 
 interface ScannerError {
@@ -247,12 +285,29 @@ interface ContentAgentScanner {
 }
 
 declare global {
+  type UnkExtractPageOptions = ExtractPageOptions;
+  type UnkExtractedPage = ExtractedPage;
+  type UnkExtractedStructure = ExtractedStructure;
+  type UnkStructureLimit = StructureLimit;
+  type UnkExtractedFormField = ExtractedFormField;
+  type UnkExtractedTableCell = ExtractedTableCell;
+  type UnkContentExtractor = ContentExtractor;
+  type UnkContentPageStructure = ContentPageStructure;
+  type UnkAriaTextFactory = AriaTextFactory;
+  type UnkAriaTextExtractorHooks = AriaTextExtractorHooks;
+  type UnkContentSelection = ContentSelection;
+  type UnkSelectionVisual = SelectionVisual;
+  type UnkSelectionCapture = SelectionCapture;
+
   // A page may receive these scripts independently or before the installer has run.
   var __unkAiExtractor: ContentExtractor | undefined;
+  var __unkAiAriaText: AriaTextFactory | undefined;
+  var __unkAiExtractPageListener: true | undefined;
   var __unkAiAgentScanner: ContentAgentScanner | undefined;
   var __unkAiAriaSnapshot: typeof import('aria-snapshot') | undefined;
   var __unkAiFigurePicker: true | undefined;
   var __unkAiSelectionBridge: true | undefined;
+  var __unkAiSelectionVisuals: SelectionVisualsApi | undefined;
   var __unkAiPageStructure: ContentPageStructure | undefined;
   var unkAiFrameDecoderInstalled: true | undefined;
 }

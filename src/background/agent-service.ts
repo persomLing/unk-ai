@@ -1,3 +1,93 @@
+import type { AgentActionArguments } from '../utils/agent-schema.ts';
+import type { AgentSettings } from '../utils/agent-permissions.ts';
+import type { ReferenceImageInput } from '../utils/agent-reference-images.ts';
+import type {
+  ActionArguments, ActionGuard, AgentActionResult, AgentPageGlobal, ElementMetadata, InjectedDocument,
+  InjectedResult, PageGeometry, PageReadGuard, RegionReadGuard, ScanObservation, ScanOptions, UploadGuard,
+} from './agent-page-types.ts';
+
+// These identifiers are used only by functions serialized into Chrome's page world.
+declare const document: InjectedDocument;
+declare const innerWidth: number;
+declare const innerHeight: number;
+declare const scrollY: number;
+
+type Lease = NonNullable<Parameters<ReturnType<typeof createAgentRuntime>['check']>[0]>;
+type Identity = Pick<AgentMessage, 'tabId' | 'taskId'>;
+type AuthorityGrant = Awaited<ReturnType<typeof getOriginGrant>>;
+type Assessment = ReturnType<typeof assessAgentAction>;
+type FailureInput = { name?: string; message?: string; code?: string };
+type UploadReferences = ReturnType<ReturnType<typeof createAgentUploadRegistry>['list']>;
+type ScanResult = ScanObservation & { error?: string; blockedOrigin?: string; message?: string };
+type ScanEntry = chrome.scripting.InjectionResult<ScanResult>;
+type ScanCandidate = { frame: ScanEntry & { result: ScanResult }; element: NonNullable<ScanResult['elements']>[number] };
+
+export interface AgentMessage {
+  type?: string;
+  tabId: number;
+  taskId: string;
+  expectedUrl?: string;
+  documentId?: string;
+  snapshotId?: string;
+  elementId?: string;
+  query?: string;
+  uploadActionId?: string;
+  referenceId?: string;
+  action?: string;
+  actionId?: string;
+  actionSequence?: number;
+  args?: AgentActionArguments;
+  approval?: { confirmed?: boolean; actionId?: string };
+  referenceImages?: ReferenceImageInput[];
+  diagnosticContext?: Record<string, unknown>;
+  visible?: boolean;
+  goal?: string;
+  label?: string;
+}
+
+interface ReadBoundary {
+  tabId: number;
+  taskId: string;
+  epoch?: number;
+  signal: AbortSignal;
+  expiresAt: number;
+  cancel(cancelled?: boolean): void;
+  pageChanged(): void;
+  check(lease?: Lease): void;
+  wait<T>(operation: () => T, lease?: Lease): Promise<Awaited<T>>;
+  dispose(): void;
+}
+
+interface Diagnostic {
+  stage: string;
+  emit(event: string, data?: Record<string, unknown>, error?: ReturnType<typeof agentDiagnosticError> | null): void;
+  check(stage: string, data?: Record<string, unknown>, extra?: Record<string, unknown>): void;
+}
+
+interface FrameElement {
+  frameId: number;
+  frameOrigin: string;
+  frameUrl?: string;
+  documentId?: string;
+  localId: string;
+  meta: ElementMetadata;
+  stableKey?: string;
+}
+
+interface Snapshot {
+  snapshotId: string;
+  taskId: string;
+  epoch: number;
+  documentId?: string;
+  elements: Map<string, FrameElement>;
+  observation: { url: string; viewport?: PageGeometry['viewport']; scrollY: number };
+  createdAt: number;
+}
+
+interface OverlayInput { visible?: boolean; taskId?: string; goal?: string; label?: string; epoch?: number }
+type ScannerFileInput = NonNullable<ElementMetadata['fileInput']>;
+type MetadataValue = ElementMetadata[keyof ElementMetadata];
+
 import {
   AGENT_ACTIONS,
   normalizeAgentAction,
@@ -37,28 +127,28 @@ const AUTHORITY_TIMEOUT = 3000;
 const INTERRUPT_TIMEOUT = 2000;
 // Keep this permission-bearing projection aligned with the injected scanner.
 const ELEMENT_SEMANTIC_FIELDS = 'tag role name text type autocomplete domId fieldName disabled contentEditable inputMode href targetOrigin targetBlank download formRole formAction formOrigin formIsSearch scrollOnly readable readOnly regionKind fileInput uploadOnly'.split(' ');
-const semanticValue = (key, value) => key === 'fileInput' && value
-  ? { accept: value.accept || '', multiple: value.multiple === true, directory: value.directory === true,
-    viaLabel: value.viaLabel === true, viaOverlay: value.viaOverlay === true } : value;
-const semanticSignature = value => JSON.stringify(Object.fromEntries(ELEMENT_SEMANTIC_FIELDS
-  .filter(key => Object.prototype.hasOwnProperty.call(value || {}, key)).map(key => [key, semanticValue(key, value[key])])));
-const changedSemanticFields = (before, after) => ELEMENT_SEMANTIC_FIELDS.filter(key =>
-  JSON.stringify(semanticValue(key, before?.[key])) !== JSON.stringify(semanticValue(key, after?.[key])));
+const semanticValue = (key: string, value: MetadataValue) => key === 'fileInput' && value
+  ? { accept: (value as ScannerFileInput).accept || '', multiple: (value as ScannerFileInput).multiple === true, directory: (value as ScannerFileInput).directory === true,
+    viaLabel: (value as ScannerFileInput).viaLabel === true, viaOverlay: (value as ScannerFileInput).viaOverlay === true } : value;
+const semanticSignature = (value?: ElementMetadata | null) => JSON.stringify(Object.fromEntries(ELEMENT_SEMANTIC_FIELDS
+  .filter(key => Object.prototype.hasOwnProperty.call(value || {}, key)).map(key => [key, semanticValue(key, value![key as keyof ElementMetadata])])));
+const changedSemanticFields = (before: ElementMetadata, after: ElementMetadata) => ELEMENT_SEMANTIC_FIELDS.filter(key =>
+  JSON.stringify(semanticValue(key, before?.[key as keyof ElementMetadata])) !== JSON.stringify(semanticValue(key, after?.[key as keyof ElementMetadata])));
 
-const snapshots = new Map();
+const snapshots = new Map<number, Snapshot>();
 const runtime = createAgentRuntime(chrome.storage.session);
 const uploadRegistry = createAgentUploadRegistry();
-const activeReadBoundaries = new Set();
-const taskEpochs = new Map();
-const taskScopes = new Map();
-const pendingTaskScopes = new Set();
-const pendingPageCleanups = new Map();
+const activeReadBoundaries = new Set<ReadBoundary>();
+const taskEpochs = new Map<string, number>();
+const taskScopes = new Map<string, { tabId: number; epoch: number; origins: Set<string> }>();
+const pendingTaskScopes = new Set<Identity & { origin: string }>();
+const pendingPageCleanups = new Map<string, { tabId: number; pageEpoch: number; cleanup: Promise<boolean | void> }>();
 
 /** Bound only observation/UI work; uncertain DOM actions keep their runtime queue lock. */
-function createReadBoundary(message, timeoutMs, code, timeoutMessage) {
+function createReadBoundary(message: Identity, timeoutMs: number, code: string, timeoutMessage: string): ReadBoundary {
   const controller = new AbortController();
-  const error = (errorCode, detail) => Object.assign(new Error(detail), { code: errorCode });
-  const boundary = {
+  const error = (errorCode: string, detail: string) => Object.assign(new Error(detail), { code: errorCode });
+  const boundary: ReadBoundary = {
     tabId: message.tabId,
     taskId: message.taskId,
     epoch: taskEpochs.get(message.taskId),
@@ -78,7 +168,7 @@ function createReadBoundary(message, timeoutMs, code, timeoutMessage) {
       }
       if (lease) runtime.check(lease);
     },
-    async wait(operation, lease) {
+    async wait<T>(operation: () => T, lease?: Lease): Promise<Awaited<T>> {
       this.check(lease);
       const cancel = () => this.cancel();
       lease?.signal?.addEventListener('abort', cancel, { once: true });
@@ -89,7 +179,7 @@ function createReadBoundary(message, timeoutMs, code, timeoutMessage) {
           return operation();
         }), controller.signal);
         this.check(lease);
-        return result;
+        return result as Awaited<T>;
       } finally {
         lease?.signal?.removeEventListener('abort', cancel);
       }
@@ -104,10 +194,10 @@ function createReadBoundary(message, timeoutMs, code, timeoutMessage) {
   return boundary;
 }
 
-export async function pauseAgentTask(message, { cancelled = false, expectedEpoch } = {}) {
+export async function pauseAgentTask(message: Identity, { cancelled = false, expectedEpoch }: { cancelled?: boolean; expectedEpoch?: number } = {}) {
   const reads = [...activeReadBoundaries].filter(boundary =>
     boundary.taskId === message.taskId && boundary.tabId === message.tabId);
-  let cleanup = Promise.resolve();
+  let cleanup: Promise<boolean | void> = Promise.resolve();
   const interruption = runtime.interrupt(message, cancelled, { expectedEpoch, onInterrupt({ pageEpoch }) {
     for (const boundary of reads) if (boundary.epoch === undefined || boundary.epoch === pageEpoch) boundary.cancel(cancelled);
     const snapshot = snapshots.get(message.tabId);
@@ -116,16 +206,16 @@ export async function pauseAgentTask(message, { cancelled = false, expectedEpoch
     // Dispatch page invalidation after the runtime's epoch comparison, but
     // before its storage wait. Neither late cleanup nor a hung write may
     // remove a newer guard or postpone revoking the original document.
-    if (!Number.isSafeInteger(pageEpoch) || pageEpoch <= 0) return;
+    if (!Number.isSafeInteger(pageEpoch) || pageEpoch! <= 0) return;
     cleanup = awaitWithTimeout(Promise.resolve().then(() => chrome.scripting.executeScript({
       target: { tabId: message.tabId, allFrames: true }, injectImmediately: true,
-      func: (taskId, expectedEpoch) => {
-        globalThis.__unkAiAgentScanner?.cancelTask?.(taskId, expectedEpoch);
-        globalThis.__unkAiAgentScanner?.removeOverlay?.(taskId, expectedEpoch);
+      func: (taskId: string, expectedEpoch: number) => {
+        (globalThis as AgentPageGlobal).__unkAiAgentScanner?.cancelTask?.(taskId, expectedEpoch);
+        (globalThis as AgentPageGlobal).__unkAiAgentScanner?.removeOverlay?.(taskId, expectedEpoch);
       },
-      args: [message.taskId, pageEpoch],
+      args: [message.taskId, pageEpoch!],
     })), { timeoutMs: INTERRUPT_TIMEOUT }).then(() => true, () => false);
-    const pending = { tabId: message.tabId, pageEpoch, cleanup };
+    const pending = { tabId: message.tabId, pageEpoch: pageEpoch!, cleanup };
     pendingPageCleanups.set(message.taskId, pending);
     void cleanup.then(() => {
       if (pendingPageCleanups.get(message.taskId) === pending) pendingPageCleanups.delete(message.taskId);
@@ -141,11 +231,11 @@ export async function pauseAgentTask(message, { cancelled = false, expectedEpoch
   return { ok: true };
 }
 
-function agentError(code, message, extra = {}) {
+function agentError<T extends object>(code: string, message: string, extra: T = {} as T) {
   return { error: code, message, ...extra };
 }
 
-function delay(milliseconds, signal) {
+function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
     const finish = () => { clearTimeout(timer); signal?.removeEventListener('abort', finish); resolve(); };
@@ -158,11 +248,11 @@ function snapshotId() {
   return `snap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function clearSnapshot(tabId) {
+function clearSnapshot(tabId: number): void {
   snapshots.delete(tabId);
 }
 
-function activeSnapshot(tabId, snapshot) {
+function activeSnapshot(tabId: number, snapshot?: string): Snapshot {
   const current = snapshots.get(tabId);
   if (!current || current.snapshotId !== snapshot) {
     throw new Error('ERR_SNAPSHOT_EXPIRED');
@@ -170,7 +260,7 @@ function activeSnapshot(tabId, snapshot) {
   return current;
 }
 
-async function tabFor(tabId) {
+async function tabFor(tabId: number): Promise<chrome.tabs.Tab> {
   if (!Number.isInteger(tabId)) throw new Error('ERR_TAB_INVALID');
   let tab;
   try {
@@ -181,29 +271,29 @@ async function tabFor(tabId) {
   if (!tab?.id) throw new Error('ERR_TAB_NOT_FOUND');
   const pageError = agentPageError(tab.url);
   if (pageError) {
-    const error = new Error(pageError);
+    const error = new Error(pageError) as Error & { code: string; origin?: string };
     error.code = 'ERR_PAGE_RESTRICTED';
     throw error;
   }
   return tab;
 }
 
-async function controlFor(tab, taskId) {
+async function controlFor(tab: chrome.tabs.Tab, taskId: string) {
   const settings = await getAgentSettings();
   if (!settings.enabled) {
-    const error = new Error('浏览器控制已关闭。请在任务面板中开启。');
+    const error = new Error('浏览器控制已关闭。请在任务面板中开启。') as Error & { code: string; origin?: string };
     error.code = 'ERR_CONTROL_DISABLED';
     throw error;
   }
   const origin = originOf(tab.url);
   if (!origin) {
-    const error = new Error('当前页面不是可控制的 http/https 网页。');
+    const error = new Error('当前页面不是可控制的 http/https 网页。') as Error & { code: string; origin?: string };
     error.code = 'ERR_PAGE_RESTRICTED';
     throw error;
   }
   const grant = await getOriginGrant(origin, taskId);
   if (!grant) {
-    const error = new Error(`尚未授权控制 ${origin}。`);
+    const error = new Error(`尚未授权控制 ${origin}。`) as Error & { code: string; origin?: string };
     error.code = 'ERR_ORIGIN_NOT_ALLOWED';
     error.origin = origin;
     throw error;
@@ -211,19 +301,19 @@ async function controlFor(tab, taskId) {
   return { settings, origin, grant };
 }
 
-function grantsTask(grant, taskId) {
+function grantsTask(grant: AuthorityGrant | undefined, taskId: string): boolean {
   return grant?.scope === 'always' || (grant?.scope === 'task' && grant.taskId === taskId);
 }
 
-function rememberTaskOrigins(lease, origins, { replace = false } = {}) {
+function rememberTaskOrigins(lease: Lease, origins: (string | undefined)[], { replace = false } = {}): void {
   runtime.check(lease);
   const current = taskScopes.get(lease.task.id);
   if (current?.epoch !== lease.epoch) return;
-  current.origins = new Set([...(replace ? [] : current.origins), ...origins.filter(Boolean)]);
+  current.origins = new Set([...(replace ? [] : current.origins), ...origins.filter(Boolean as unknown as (origin: string | undefined) => origin is string)]);
 }
 
 /** Fresh authority at a final read/write boundary; a stalled lookup never authorizes work. */
-async function verifyAuthority(tab, taskId, origins, lease) {
+async function verifyAuthority(tab: chrome.tabs.Tab | null, taskId: string, origins: (string | undefined)[], lease: Lease): Promise<AgentSettings> {
   runtime.check(lease);
   let settings, grants;
   try {
@@ -238,7 +328,7 @@ async function verifyAuthority(tab, taskId, origins, lease) {
   if (!settings.enabled) throw Object.assign(new Error('浏览器控制已关闭。'), { code: 'ERR_CONTROL_DISABLED' });
   const mainOrigin = originOf(tab?.url);
   if (!mainOrigin) throw Object.assign(new Error('当前页面不是可控制的 http/https 网页。'), { code: 'ERR_PAGE_RESTRICTED' });
-  for (const origin of new Set([mainOrigin, ...origins.filter(Boolean)])) {
+  for (const origin of new Set([mainOrigin, ...origins.filter(Boolean as unknown as (origin: string | undefined) => origin is string)])) {
     if (!grantsTask(grants[origin], taskId)) throw Object.assign(new Error(`页面控制授权已失效：${origin}。`), {
       code: 'ERR_ORIGIN_NOT_ALLOWED', origin,
     });
@@ -246,7 +336,7 @@ async function verifyAuthority(tab, taskId, origins, lease) {
   return settings;
 }
 
-function assessmentFailure(assessment, message, lease, settings) {
+function assessmentFailure(assessment: Assessment, message: AgentMessage, lease: Lease, settings: AgentSettings) {
   if (assessment.level === 'blocked') return agentError('ERR_SAFETY_BLOCKED', assessment.reason || '这个动作被安全策略阻断。', {
     risk: 'blocked', reason: assessment.reason || '',
   });
@@ -256,13 +346,13 @@ function assessmentFailure(assessment, message, lease, settings) {
   return null;
 }
 
-function onAgentAuthorityChanged(changes, area) {
+function onAgentAuthorityChanged(changes: Record<string, chrome.storage.StorageChange>, area: string): void {
   if (area !== 'local' || (!changes.agentSettings && !changes.agentOriginGrants)) return;
-  const setting = changes.agentSettings;
+  const setting = changes.agentSettings as { newValue?: Partial<AgentSettings>; oldValue?: Partial<AgentSettings> } | undefined;
   const restricted = setting && (setting.newValue?.enabled !== true
     || (setting.newValue?.strictMode === true && setting.oldValue?.strictMode !== true)
     || (setting.oldValue?.autoApprove === true && setting.newValue?.autoApprove !== true));
-  const grants = changes.agentOriginGrants;
+  const grants = changes.agentOriginGrants as { oldValue?: Record<string, AuthorityGrant>; newValue?: Record<string, AuthorityGrant> } | undefined;
   // Capture running epochs synchronously, including activation still waiting
   // for its first session write. The runtime compares them again after ready().
   for (const owner of runtime.activeTasks()) {
@@ -280,23 +370,23 @@ function onAgentAuthorityChanged(changes, area) {
 
 chrome.storage?.onChanged?.addListener(onAgentAuthorityChanged);
 
-function scanInjected(snapshot, maxElements, options) {
+function scanInjected(snapshot: string, maxElements: number, options: ScanOptions): ScanResult {
   if (Date.now() >= options.expiresAt) return { error: 'ERR_PAGE_OBSERVE_TIMEOUT' };
   const origin = globalThis.location.origin;
   if (!options.origins.includes(origin)) return { blockedOrigin: origin };
-  const scanner = globalThis.__unkAiAgentScanner;
+  const scanner = (globalThis as AgentPageGlobal).__unkAiAgentScanner;
   if (!scanner) {
     return { error: 'ERR_SCANNER_MISSING', message: '页面扫描器未注入。' };
   }
   const result = scanner.scan(snapshot, { maxElements, taskId: options.taskId, epoch: options.epoch });
   if (Date.now() >= options.expiresAt) {
-    globalThis.__unkAiAgentSnapshots?.delete(snapshot);
+    (globalThis as AgentPageGlobal).__unkAiAgentSnapshots?.delete(snapshot);
     return { error: 'ERR_PAGE_OBSERVE_TIMEOUT' };
   }
   return result;
 }
 
-async function injectScanner(tabId, boundary, lease, allFrames = true) {
+async function injectScanner(tabId: number, boundary: ReadBoundary, lease: Lease | undefined, allFrames = true) {
   try {
     await boundary.wait(() => {
       const pending = chrome.scripting.executeScript({
@@ -320,7 +410,7 @@ async function injectScanner(tabId, boundary, lease, allFrames = true) {
   }
 }
 
-async function runScan(tabId, id, options, boundary, lease, allFrames = true) {
+async function runScan(tabId: number, id: string, options: ScanOptions, boundary: ReadBoundary, lease: Lease, allFrames = true) {
   try {
     return await boundary.wait(() => {
       const scanOptions = allFrames
@@ -346,7 +436,7 @@ async function runScan(tabId, id, options, boundary, lease, allFrames = true) {
   }
 }
 
-async function toggleAgentOverlay(tabId, { visible, taskId = '', goal = '', label = '', epoch } = {}, boundary, lease) {
+async function toggleAgentOverlay(tabId: number, { visible, taskId = '', goal = '', label = '', epoch }: OverlayInput = {}, boundary: ReadBoundary, lease?: Lease) {
   if (!Number.isInteger(tabId)) return { ok: false, error: 'ERR_TAB_INVALID' };
   if (!visible && !Number.isFinite(epoch)) return { ok: true };
   try {
@@ -358,7 +448,7 @@ async function toggleAgentOverlay(tabId, { visible, taskId = '', goal = '', labe
       injectImmediately: true,
       func: ({ shouldShow, taskId: id, goal: text, label: caption, epoch, expiresAt }) => {
         if (Date.now() >= expiresAt) return { ok: false, error: 'ERR_OVERLAY_TIMEOUT' };
-        const scanner = globalThis.__unkAiAgentScanner;
+        const scanner = (globalThis as AgentPageGlobal).__unkAiAgentScanner;
         if (!scanner) return { ok: false, error: 'ERR_SCANNER_MISSING' };
         return shouldShow
           ? scanner.showOverlay({ taskId: id, goal: text, label: caption, epoch })
@@ -380,8 +470,8 @@ async function toggleAgentOverlay(tabId, { visible, taskId = '', goal = '', labe
   }
 }
 
-function mergeFlags(results) {
-  return results.reduce((flags, entry) => {
+function mergeFlags(results: ScanEntry[]) {
+  return results.reduce<NonNullable<ScanObservation['flags']>>((flags, entry) => {
     const current = entry?.result?.flags || {};
     flags.passwordField = flags.passwordField || current.passwordField === true;
     flags.captcha = flags.captcha || current.captcha === true;
@@ -391,17 +481,17 @@ function mergeFlags(results) {
   }, { passwordField: false, captcha: false, login: false });
 }
 
-function frameLabel(result, frameId) {
+function frameLabel(result: ScanResult | undefined, frameId: number): string {
   return result?.isTop ? '主页面' : `iframe ${frameId}`;
 }
 
-async function observeAgentPage({ tabId, taskId } = {}, lease, boundary, diagnostic) {
+async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, lease: Lease, boundary: ReadBoundary, diagnostic?: Diagnostic) {
   const started = performance.now();
   diagnostic?.check('tab');
   const tab = await boundary.wait(() => tabFor(tabId), lease);
   diagnostic?.check('control-permission');
   const { settings } = await boundary.wait(() => controlFor(tab, taskId), lease);
-  let uploadReferences = [];
+  let uploadReferences: UploadReferences = [];
   try { uploadReferences = uploadRegistry.list({ taskId, epoch: lease.epoch, tabId, url: tab.url, signal: lease.signal }); }
   catch (error) { if (error?.code !== 'ERR_UPLOAD_SCOPE') throw error; }
   const grants = await boundary.wait(() => getOriginGrants(), lease);
@@ -422,21 +512,21 @@ async function observeAgentPage({ tabId, taskId } = {}, lease, boundary, diagnos
     return agentError('ERR_PAGE_SCAN_FAILED', '无法读取当前页面。请刷新页面后重试。');
   }
   const valid = (Array.isArray(results) ? results : [])
-    .filter((entry) => entry?.result && !entry.result.error && !entry.result.blockedOrigin)
+    .filter((entry): entry is ScanEntry & { result: ScanResult } => entry?.result! && !entry.result.error && !entry.result.blockedOrigin)
     .sort((left, right) => (Number(right.result.isTop) - Number(left.result.isTop)) || (left.frameId - right.frameId));
   const top = valid.find((entry) => entry.frameId === 0 && entry.result.isTop);
   if (!top) return agentError('ERR_PAGE_SCAN_FAILED', '页面没有返回可用的观察结果。');
-  const records = new Map();
+  const records = new Map<string, FrameElement>();
   const elements = [];
   const frameQueues = valid.map(frame => (frame.result.elements || []).map(element => ({ frame, element })));
   const candidateCount = frameQueues.reduce((sum, queue) => sum + queue.length, 0);
-  const chosen = [];
+  const chosen: ScanCandidate[] = [];
   let scrollCount = 0;
   while (chosen.length < MAX_ELEMENTS && frameQueues.some(queue => queue.length)) {
     for (const queue of frameQueues) {
       let candidate;
       while (queue.length) {
-        const next = queue.shift();
+        const next = queue.shift()!;
         if (next.element.scroll && scrollCount >= 8) continue;
         candidate = next;
         break;
@@ -451,7 +541,7 @@ async function observeAgentPage({ tabId, taskId } = {}, lease, boundary, diagnos
   const globalIds = new Map(chosen.map(({ frame, element }, index) => [`${frame.frameId}:${element.id}`, `e${index + 1}`]));
   for (const { frame, element } of chosen) {
     const label = frameLabel(frame.result, frame.frameId);
-      const elementId = globalIds.get(`${frame.frameId}:${element.id}`);
+      const elementId = globalIds.get(`${frame.frameId}:${element.id}`)!;
       // Layout and scroll positions are observations, not permission-bearing
       // metadata. Keep the scanner's semantic signature independently stable.
       const { id: localId, stableKey, layout, state, select, scroll, navigation, rect, ...meta } = element;
@@ -567,17 +657,17 @@ async function observeAgentPage({ tabId, taskId } = {}, lease, boundary, diagnos
   return observation;
 }
 
-async function executeInFrame(tabId, frameId, localId, action, args, snapshot, expected) {
+async function executeInFrame(tabId: number, frameId: number, localId: string, action: string, args: ActionArguments, snapshot: string | undefined, expected: ActionGuard): Promise<AgentActionResult> {
   try {
     const [{ result }] = await chrome.scripting.executeScript({
       target: expected.documentId ? { tabId, documentIds: [expected.documentId] } : { tabId, frameIds: [frameId] },
-      func: (id, elementId, name, actionArgs, expectation) => {
-        const scanner = globalThis.__unkAiAgentScanner;
+      func: (id: string, elementId: string, name: string, actionArgs: ActionArguments, expectation: ActionGuard) => {
+        const scanner = (globalThis as AgentPageGlobal).__unkAiAgentScanner;
         return scanner?.perform(id, elementId, name, actionArgs, expectation)
           || { ok: false, error: 'ERR_SCANNER_MISSING', message: '页面扫描器未注入。' };
       },
-      args: [snapshot, localId, action, args, expected],
-    });
+      args: [snapshot!, localId, action, args, expected],
+    }) as [chrome.scripting.InjectionResult<AgentActionResult>, ...chrome.scripting.InjectionResult<AgentActionResult>[]];
     return result || { ok: false, error: 'ERR_ACTION_FAILED', message: '页面没有返回操作结果。' };
   } catch {
     return {
@@ -588,11 +678,11 @@ async function executeInFrame(tabId, frameId, localId, action, args, snapshot, e
   }
 }
 
-function needsApproval(assessment) {
+function needsApproval(assessment: Assessment): boolean {
   return assessment.level === 'confirm';
 }
 
-function approvalSatisfied(message, lease, settings) {
+function approvalSatisfied(message: AgentMessage, lease: Lease, settings: AgentSettings): boolean {
   runtime.check(lease);
   const explicitlyApproved = message?.approval?.confirmed === true
     && typeof message.approval.actionId === 'string'
@@ -603,13 +693,13 @@ function approvalSatisfied(message, lease, settings) {
   return explicitlyApproved || (lease.autoApprove === true && settings?.autoApprove === true && settings.strictMode !== true);
 }
 
-function checkExpectedUrl(message, tab) {
+function checkExpectedUrl(message: Pick<AgentMessage, 'expectedUrl'>, tab: chrome.tabs.Tab | null | undefined): void {
   if (message.expectedUrl && String(tab?.url || '') !== message.expectedUrl) {
     throw Object.assign(new Error('页面地址已变化，请核对页面后重新观察。'), { code: 'ERR_PAGE_CHANGED' });
   }
 }
 
-async function performAgentAction(message = {}, lease, diagnostic) {
+async function performAgentAction(message: AgentMessage = {} as AgentMessage, lease: Lease, diagnostic?: Diagnostic) {
   diagnostic?.check('tab');
   const tab = await tabFor(message.tabId);
   diagnostic?.check('page-target');
@@ -643,12 +733,12 @@ async function performAgentAction(message = {}, lease, diagnostic) {
   } catch {
     return agentError('ERR_SNAPSHOT_EXPIRED', '页面快照已过期，请重新观察。');
   }
-  let record;
+  let record: FrameElement | undefined;
   diagnostic?.check('element');
   if ((action.action === AGENT_ACTIONS.scroll || action.action === AGENT_ACTIONS.press) && !action.args.elementId) {
     record = { frameId: 0, frameOrigin: originOf(tab.url), localId: '', meta: {} };
   } else {
-    record = current.elements.get(action.args.elementId);
+    record = current.elements.get(action.args.elementId!);
   }
   if (!record) return agentError('ERR_ELEMENT_NOT_FOUND', '目标元素不在当前快照中。');
 
@@ -662,7 +752,7 @@ async function performAgentAction(message = {}, lease, diagnostic) {
   diagnostic?.check('inspect');
   const inspections = await chrome.scripting.executeScript({
     target: record.documentId ? { tabId: message.tabId, documentIds: [record.documentId] } : { tabId: message.tabId, frameIds: [record.frameId] },
-    func: (id, elementId) => globalThis.__unkAiAgentScanner?.inspect(id, elementId)
+    func: (id, elementId) => (globalThis as AgentPageGlobal).__unkAiAgentScanner?.inspect(id!, elementId!)
       || { error: 'ERR_SCANNER_MISSING', message: '页面扫描器未注入。' },
     args: [message.snapshotId, record.localId],
   });
@@ -730,14 +820,14 @@ async function performAgentAction(message = {}, lease, diagnostic) {
 
   diagnostic?.check('recheck');
   rememberTaskOrigins(lease, [record.frameOrigin, assessment.targetOrigin]);
-  const before = await chrome.tabs.get(message.tabId).catch(() => null);
+  const before = await chrome.tabs.get(message.tabId).catch((): null => null);
   checkExpectedUrl(message, before);
   const currentSettings = await verifyAuthority(before, message.taskId, [record.frameOrigin, assessment.targetOrigin], lease);
   const finalAssessment = assessAgentAction({ action: action.action, args: { ...action.args, elementId: assessedId },
     elements: freshMeta.name || freshMeta.role ? [{ ...freshMeta, id: assessedId }] : [],
     settings: currentSettings, currentUrl: inspection.url,
     uploadReferences: action.action === 'upload_reference_image'
-      ? uploadRegistry.list({ taskId: message.taskId, epoch: lease.epoch, tabId: message.tabId, url: before.url, signal: lease.signal }) : [],
+      ? uploadRegistry.list({ taskId: message.taskId, epoch: lease.epoch, tabId: message.tabId, url: before!.url, signal: lease.signal }) : [],
   });
   const finalFailure = assessmentFailure(finalAssessment, message, lease, currentSettings);
   if (finalFailure) return finalFailure;
@@ -745,7 +835,7 @@ async function performAgentAction(message = {}, lease, diagnostic) {
   activeSnapshot(message.tabId, message.snapshotId);
   if (originOf(before?.url) !== originOf(tab.url)) return agentError('ERR_ELEMENT_CHANGED', '主页面来源已变化。');
   const actionArgs = action.action === 'upload_reference_image' ? { ...action.args,
-    upload: uploadRegistry.resolve({ taskId: message.taskId, epoch: lease.epoch, tabId: message.tabId, url: before.url,
+    upload: uploadRegistry.resolve({ taskId: message.taskId, epoch: lease.epoch, tabId: message.tabId, url: before!.url,
       frameId: record.frameId, frameOrigin: record.frameOrigin, frameUrl: inspection.url, documentId: record.documentId,
       snapshotId: message.snapshotId, elementId: record.localId, referenceId: action.args.referenceId, signal: lease.signal }) } : action.args;
   diagnostic?.check('execute', { executionStatus: 'uncertain' });
@@ -756,27 +846,27 @@ async function performAgentAction(message = {}, lease, diagnostic) {
     action.action,
     actionArgs,
     message.snapshotId,
-    { taskId: message.taskId, epoch: lease.epoch, actionId: message.actionId, tabId: message.tabId, topUrl: before.url, frameId: record.frameId, frameOrigin: record.frameOrigin,
+    { taskId: message.taskId, epoch: lease.epoch, actionId: message.actionId, tabId: message.tabId, topUrl: before!.url, frameId: record.frameId, frameOrigin: record.frameOrigin,
       documentId: record.documentId, signature: semanticSignature(freshMeta) },
   );
   if (action.action === AGENT_ACTIONS.type) {
     for (const stage of (Array.isArray(result?.diagnostics?.stages) ? result.diagnostics.stages : []).slice(0, 16)) {
-      diagnostic?.emit('agent.input.stage', { ...stage, action: action.action, late: lease.signal.aborted },
-        stage.stage === result.diagnostics.failureStage ? agentDiagnosticError({ ...result, name: result.diagnostics.errorName }, stage.stage) : null);
+      diagnostic?.emit('agent.input.stage', { ...stage, action: action.action, late: lease.signal!.aborted },
+        stage.stage === result.diagnostics!.failureStage ? agentDiagnosticError({ ...result, name: result.diagnostics!.errorName }, stage.stage) : null);
     }
   }
   if (!result?.error && result?.ok !== false) diagnostic?.check('settle');
   clearSnapshot(message.tabId);
   const asynchronousMutation = action.action === AGENT_ACTIONS.select || action.action === 'upload_reference_image';
   if (!asynchronousMutation) await delay(180, lease.signal);
-  const after = await chrome.tabs.get(message.tabId).catch(() => null);
+  const after = await chrome.tabs.get(message.tabId).catch((): null => null);
   if (asynchronousMutation && result?.ok && !result.error) {
     // Selection now waits for a page update. Revalidate authority and document
     // identity after that new async boundary before publishing its result.
     diagnostic?.check('recheck', { executionStatus: 'uncertain' });
     runtime.check(lease);
     checkExpectedUrl({ expectedUrl: tab.url }, after);
-    await controlFor(after, message.taskId);
+    await controlFor(after!, message.taskId);
     runtime.check(lease);
     if (!await getOriginGrant(record.frameOrigin, message.taskId)) {
       return agentError('ERR_ORIGIN_NOT_ALLOWED', '目标框架授权已撤销，操作结果未核实。', { origin: record.frameOrigin });
@@ -803,7 +893,7 @@ async function performAgentAction(message = {}, lease, diagnostic) {
   };
 }
 
-async function navigateAgentPage(message = {}, lease, diagnostic) {
+async function navigateAgentPage(message: AgentMessage = {} as AgentMessage, lease: Lease, diagnostic?: Diagnostic) {
   diagnostic?.check('tab');
   const tab = await tabFor(message.tabId);
   diagnostic?.check('page-target');
@@ -874,7 +964,7 @@ async function navigateAgentPage(message = {}, lease, diagnostic) {
   clearSnapshot(message.tabId);
   diagnostic?.check('settle');
   const loaded = await waitForLoad(message.tabId, lease.signal);
-  const after = await chrome.tabs.get(message.tabId).catch(() => null);
+  const after = await chrome.tabs.get(message.tabId).catch((): null => null);
   return {
     ok: true,
     message: `已打开 ${action.args.url}`,
@@ -885,7 +975,7 @@ async function navigateAgentPage(message = {}, lease, diagnostic) {
   };
 }
 
-async function waitAgentPage(message = {}, lease, diagnostic) {
+async function waitAgentPage(message: AgentMessage = {} as AgentMessage, lease: Lease, diagnostic?: Diagnostic) {
   diagnostic?.check('tab');
   const tab = await tabFor(message.tabId);
   diagnostic?.check('page-target');
@@ -905,11 +995,11 @@ async function waitAgentPage(message = {}, lease, diagnostic) {
   return { ok: true, message: `已等待 ${seconds} 秒。` };
 }
 
-function waitForLoad(tabId, signal) {
+function waitForLoad(tabId: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
-    let timer = null;
-    const finish = (value) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: boolean) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -917,7 +1007,7 @@ function waitForLoad(tabId, signal) {
       signal?.removeEventListener('abort', aborted);
       resolve(value);
     };
-    const listener = (updatedTabId, info) => {
+    const listener = (updatedTabId: number, info: chrome.tabs.OnUpdatedInfo) => {
       if (updatedTabId === tabId && info.status === 'complete') finish(true);
     };
     const aborted = () => finish(false);
@@ -931,19 +1021,19 @@ function waitForLoad(tabId, signal) {
   });
 }
 
-function missingCaptureGrant(error) {
-  if (error?.code || ['AbortError', 'TimeoutError', 'NotAllowedError', 'SecurityError'].includes(error?.name)) return false;
+function missingCaptureGrant(error: FailureInput | string | null | undefined): boolean {
+  if ((error as FailureInput | null | undefined)?.code || ['AbortError', 'TimeoutError', 'NotAllowedError', 'SecurityError'].includes((error as FailureInput | null | undefined)?.name!)) return false;
   const message = typeof error === 'string' ? error : error?.message;
   return typeof message === 'string' && /^Either\s+(?:the\s+)?['"]?<all_urls>['"]?\s+or\s+(?:the\s+)?['"]?activeTab['"]?\s+(?:permission\s+)?(?:is\s+)?required\.?$/i.test(message.trim());
 }
 
-async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapshotId: expectedSnapshot } = {}, lease, boundary) {
+async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapshotId: expectedSnapshot }: AgentMessage = {} as AgentMessage, lease: Lease, boundary: ReadBoundary) {
   const tab = await boundary.wait(() => tabFor(tabId), lease);
   await boundary.wait(() => controlFor(tab, taskId), lease);
   const guarded = Boolean(expectedUrl || documentId || expectedSnapshot);
   const current = expectedSnapshot ? snapshots.get(tabId) : null;
   const pinnedDocumentId = current?.documentId || documentId;
-  let captureGeometry;
+  let captureGeometry: PageGeometry | undefined;
   const verify = async () => {
     boundary.check(lease);
     const latest = await boundary.wait(() => tabFor(tabId), lease);
@@ -969,8 +1059,8 @@ async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapsh
         || geometry?.viewport?.height !== expectedViewport.height)) || geometry?.scrollY !== current?.observation?.scrollY)) {
         return agentError('ERR_SNAPSHOT_EXPIRED', '截图期间视口或滚动位置变化，请重新观察局部区域。');
       }
-      if (captureGeometry && (JSON.stringify(captureGeometry.viewport) !== JSON.stringify(geometry.viewport)
-        || captureGeometry.scrollY !== geometry.scrollY)) return agentError('ERR_SNAPSHOT_EXPIRED', '截图期间页面布局范围变化。');
+      if (captureGeometry && (JSON.stringify(captureGeometry.viewport) !== JSON.stringify(geometry!.viewport)
+        || captureGeometry.scrollY !== geometry!.scrollY)) return agentError('ERR_SNAPSHOT_EXPIRED', '截图期间页面布局范围变化。');
       captureGeometry = geometry;
     }
     return null;
@@ -1010,7 +1100,7 @@ async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapsh
         if (!/^[A-Za-z0-9+/]+={0,2}$/.test(shot?.data || '')) {
           throw Object.assign(new Error('没有获取到调试截图。'), { code: 'ERR_CAPTURE_FAILED' });
         }
-        return `data:image/jpeg;base64,${shot.data}`;
+        return `data:image/jpeg;base64,${shot!.data}`;
       }, { chrome, signal: boundary.signal, timeoutMs: Math.max(1, boundary.expiresAt - Date.now()) }), lease);
     }
     const after = await verify();
@@ -1033,7 +1123,7 @@ async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapsh
   }
 }
 
-async function readAgentPageEvidence({ tabId, taskId } = {}, lease) {
+async function readAgentPageEvidence({ tabId, taskId }: Identity = {} as Identity, lease: Lease) {
   const tab = await tabFor(tabId);
   await controlFor(tab, taskId);
   try {
@@ -1041,12 +1131,12 @@ async function readAgentPageEvidence({ tabId, taskId } = {}, lease) {
     const [result] = await chrome.scripting.executeScript({
       target: { tabId },
       func: () => {
-        const extractor = globalThis.__unkAiExtractor;
+        const extractor = (globalThis as AgentPageGlobal).__unkAiExtractor;
         if (!extractor?.extractPageContent) {
           return { error: 'ERR_EXTRACTOR_MISSING' };
         }
         const page = extractor.extractPageContent({ maxBudget: 16000, includeStructure: false });
-        const visibleText = (node) => String(node?.innerText || node?.textContent || '')
+        const visibleText = (node: { innerText?: string; textContent?: string | null }) => String(node?.innerText || node?.textContent || '')
           .replace(/\r\n?/g, '\n')
           .replace(/[ \t]+/g, ' ')
           .replace(/\n{3,}/g, '\n\n')
@@ -1069,7 +1159,7 @@ async function readAgentPageEvidence({ tabId, taskId } = {}, lease) {
       },
     });
     const data = result?.result;
-    const page = data?.page && !data.error ? combinePageEvidence(data.page, data.latest) : data;
+    const page: InjectedResult | undefined = data?.page && !data.error ? combinePageEvidence(data.page, data.latest) : data as InjectedResult | undefined;
     if (!page || page.error || typeof page.text !== 'string' || page.text.trim().length < 20) {
       return agentError('ERR_PAGE_EVIDENCE_EMPTY', '当前页面没有可读取的正文。');
     }
@@ -1086,11 +1176,11 @@ async function readAgentPageEvidence({ tabId, taskId } = {}, lease) {
 }
 
 /** This function runs in the isolated main-document world and never mutates the DOM. */
-function readPageInjected(expected, readText = false) {
+function readPageInjected(expected: PageReadGuard, readText = false): InjectedResult {
   const verify = () => {
     if (Date.now() >= expected.expiresAt) return { error: 'ERR_PAGE_READ_TIMEOUT' };
-    if (globalThis.top !== globalThis || location.href !== expected.url) return { error: 'ERR_PAGE_CHANGED' };
-    const snapshot = globalThis.__unkAiAgentSnapshots?.get(expected.snapshotId);
+    if ((globalThis as AgentPageGlobal).top !== globalThis || location.href !== expected.url) return { error: 'ERR_PAGE_CHANGED' };
+    const snapshot = (globalThis as AgentPageGlobal).__unkAiAgentSnapshots?.get(expected.snapshotId);
     if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) {
       return { error: 'ERR_SNAPSHOT_EXPIRED' };
     }
@@ -1100,7 +1190,7 @@ function readPageInjected(expected, readText = false) {
   const invalid = verify();
   if (invalid) return invalid;
   if (!readText) return { url: location.href };
-  const extractor = globalThis.__unkAiExtractor;
+  const extractor = (globalThis as AgentPageGlobal).__unkAiExtractor;
   if (!extractor?.extractPageContent) return { error: 'ERR_EXTRACTOR_MISSING' };
   // Select the relevant chapter before reducing the returned text budget. The
   // extractor already traverses the body; no lazy scrolling or link fetch runs.
@@ -1109,20 +1199,20 @@ function readPageInjected(expected, readText = false) {
   const fullText = typeof page.text === 'string' ? page.text.trim() : '';
   if (!fullText) return { error: 'ERR_PAGE_READ_EMPTY' };
   let start = 0;
-  if (fullText.length > expected.maxLength && expected.query) {
+  if (fullText.length > expected.maxLength! && expected.query) {
     const terms = [...new Set(expected.query.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [])]
       .filter((term) => term.length > 1).slice(0, 24);
     const headings = new Set((Array.isArray(page.sections) ? page.sections : []).map((section) => String(section.text || '').trim()));
     const sections = [{ start: 0, title: '' }];
     for (const match of fullText.matchAll(/[^\n]+(?:\n(?!\n)[^\n]+)*/g)) {
       if (headings.has(match[0].trim())) {
-        if (match.index === 0) sections[0].title = match[0];
+        if (match.index === 0) sections[0]!.title = match[0];
         else sections.push({ start: match.index, title: match[0] });
       }
     }
     let best = { score: 0, start: 0, firstMatch: 0, headingMatch: false };
     for (let index = 0; index < sections.length; index += 1) {
-      const section = sections[index];
+      const section = sections[index]!;
       const body = fullText.slice(section.start, sections[index + 1]?.start).toLocaleLowerCase();
       const title = section.title.toLocaleLowerCase();
       let score = 0;
@@ -1139,7 +1229,7 @@ function readPageInjected(expected, readText = false) {
     }
     if (best.score) start = best.start + (best.headingMatch ? 0 : Math.max(0, best.firstMatch - 1000));
   }
-  const text = fullText.slice(start, start + expected.maxLength);
+  const text = fullText.slice(start, start + expected.maxLength!);
   const after = verify();
   if (after) return after;
   return {
@@ -1151,7 +1241,7 @@ function readPageInjected(expected, readText = false) {
   };
 }
 
-async function readAgentPage(message, lease, boundary) {
+async function readAgentPage(message: AgentMessage, lease: Lease, boundary: ReadBoundary) {
   if (typeof message.expectedUrl !== 'string' || !message.expectedUrl
     || typeof message.snapshotId !== 'string' || !message.snapshotId
     || (message.query !== undefined && (typeof message.query !== 'string' || message.query.length > 200))) {
@@ -1187,12 +1277,12 @@ async function readAgentPage(message, lease, boundary) {
     await boundary.wait(() => controlFor(tab, message.taskId), lease);
     checkSnapshot();
   };
-  const readDocument = async (readText, pinned = true) => {
+  const readDocument = async (readText: boolean, pinned = true) => {
     checkSnapshot();
     let entries;
     try {
       entries = await boundary.wait(() => chrome.scripting.executeScript({
-        target: { tabId: message.tabId, ...(pinned ? { documentIds: [current.documentId] } : { frameIds: [0] }) },
+        target: { tabId: message.tabId, ...(pinned ? { documentIds: [current.documentId!] } : { frameIds: [0] }) },
         injectImmediately: true,
         func: readPageInjected,
         args: [expected, readText],
@@ -1217,7 +1307,7 @@ async function readAgentPage(message, lease, boundary) {
   // Never reinject content.js, install event handlers, or materialize lazy DOM.
   try {
     await boundary.wait(() => chrome.scripting.executeScript({
-      target: { tabId: message.tabId, documentIds: [current.documentId] },
+      target: { tabId: message.tabId, documentIds: [current.documentId!] },
       injectImmediately: true,
       files: AGENT_READER_FILES,
     }), lease);
@@ -1233,27 +1323,27 @@ async function readAgentPage(message, lease, boundary) {
   return { ok: true, ...page };
 }
 
-function readRegionInjected(expected, readText = true) {
+function readRegionInjected(expected: RegionReadGuard, readText = true): InjectedResult {
   if (Date.now() >= expected.expiresAt) return { error: 'ERR_PAGE_READ_TIMEOUT' };
   if (location.href !== expected.frameUrl) return { error: 'ERR_PAGE_CHANGED' };
-  const snapshot = globalThis.__unkAiAgentSnapshots?.get(expected.snapshotId);
+  const snapshot = (globalThis as AgentPageGlobal).__unkAiAgentSnapshots?.get(expected.snapshotId);
   if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) return { error: 'ERR_SNAPSHOT_EXPIRED' };
   const record = snapshot.get(expected.localId);
   if (!record?.meta.readable || !record.meta.readOnly || !record.element.isConnected) return { error: 'ERR_REGION_INVALID' };
   if (!readText) return { url: location.href };
-  const scanner = globalThis.__unkAiAgentScanner;
+  const scanner = (globalThis as AgentPageGlobal).__unkAiAgentScanner;
   if (!scanner?.readRegion) return { error: 'ERR_SCANNER_MISSING' };
   return scanner.readRegion(expected.snapshotId, expected.localId, expected);
 }
 
-async function readAgentRegion(message, lease, boundary) {
+async function readAgentRegion(message: AgentMessage, lease: Lease, boundary: ReadBoundary) {
   const started = performance.now();
   if (typeof message.expectedUrl !== 'string' || !message.expectedUrl || typeof message.snapshotId !== 'string'
     || !message.snapshotId || !/^e\d+$/.test(message.elementId || '')
     || (message.query !== undefined && (typeof message.query !== 'string' || message.query.length > 80))) {
     return agentError('ERR_ACTION_INVALID', '区域读取需要有效的页面、快照、区域 ID 和不超过 80 字符的字段名称。');
   }
-  const fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
+  const fail: (code: string, text: string) => never = (code, text) => { throw Object.assign(new Error(text), { code }); };
   const checkSnapshot = () => {
     boundary.check(lease);
     let value;
@@ -1263,10 +1353,10 @@ async function readAgentRegion(message, lease, boundary) {
     return value;
   };
   const current = checkSnapshot();
-  const record = current.elements.get(message.elementId);
+  const record = current.elements.get(message.elementId!);
   if (!record?.meta.readable || !record.meta.readOnly || !record.documentId) return agentError('ERR_REGION_INVALID', '只能读取当前观察明确标注的内容区域。');
   const expected = { taskId: message.taskId, epoch: lease.epoch, snapshotId: message.snapshotId,
-    regionId: message.elementId, localId: record.localId, frameUrl: record.frameUrl, pageUrl: message.expectedUrl,
+    regionId: message.elementId!, localId: record.localId, frameUrl: record.frameUrl, pageUrl: message.expectedUrl,
     query: (message.query || '').trim(), expiresAt: boundary.expiresAt };
   const assertAllowed = async () => {
     const tab = await boundary.wait(() => tabFor(message.tabId), lease);
@@ -1275,12 +1365,12 @@ async function readAgentRegion(message, lease, boundary) {
     if (!await boundary.wait(() => getOriginGrant(record.frameOrigin, message.taskId), lease)) fail('ERR_ORIGIN_NOT_ALLOWED', '区域所在框架的站点授权已失效。');
     checkSnapshot();
   };
-  const runInDocument = async ({ frameId, documentId, func, args, currentFrame = false }) => {
+  const runInDocument = async <Args extends unknown[]>({ frameId, documentId, func, args, currentFrame = false }: { frameId: number; documentId?: string; func: (...args: Args) => InjectedResult; args: Args; currentFrame?: boolean }) => {
     checkSnapshot();
     let entries;
     try {
       entries = await boundary.wait(() => chrome.scripting.executeScript({
-        target: { tabId: message.tabId, ...(currentFrame ? { frameIds: [frameId] } : { documentIds: [documentId] }) },
+        target: { tabId: message.tabId, ...(currentFrame ? { frameIds: [frameId] } : { documentIds: [documentId!] }) },
         injectImmediately: true, func, args,
       }), lease);
     } catch (error) { boundary.check(lease); fail('ERR_PAGE_CHANGED', '区域读取期间文档已更换或不可访问。'); }
@@ -1291,7 +1381,7 @@ async function readAgentRegion(message, lease, boundary) {
     return entry.result;
   };
   const verifyMain = (currentFrame = false) => runInDocument({ frameId: 0, documentId: current.documentId, currentFrame,
-    func: readPageInjected, args: [{ ...expected, url: message.expectedUrl }, false] });
+    func: readPageInjected, args: [{ ...expected, url: message.expectedUrl! }, false] });
   await assertAllowed();
   await verifyMain();
   const result = await runInDocument({ frameId: record.frameId, documentId: record.documentId, func: readRegionInjected, args: [expected, true] });
@@ -1305,18 +1395,18 @@ async function readAgentRegion(message, lease, boundary) {
     metrics: { ...result.metrics, totalReadMs: Math.max(0, performance.now() - started) } };
 }
 
-function uploadReceiptInjected(snapshotId, localId, expected, verifyReceipt = false) {
+function uploadReceiptInjected(snapshotId: string, localId: string, expected: UploadGuard, verifyReceipt = false): InjectedResult | Promise<InjectedResult> {
   if (Date.now() >= expected.expiresAt) return { error: 'ERR_UPLOAD_VERIFY_TIMEOUT' };
   if (location.href !== expected.frameUrl) return { error: 'ERR_PAGE_CHANGED' };
-  const snapshot = globalThis.__unkAiAgentSnapshots?.get(snapshotId);
+  const snapshot = (globalThis as AgentPageGlobal).__unkAiAgentSnapshots?.get(snapshotId);
   if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) return { error: 'ERR_SNAPSHOT_EXPIRED' };
   if (snapshot.url !== expected.frameUrl) return { error: 'ERR_PAGE_CHANGED' };
   const record = snapshot.get(localId);
-  if (typeof globalThis.HTMLInputElement !== 'function' || !(record?.element instanceof globalThis.HTMLInputElement)
+  if (typeof (globalThis as AgentPageGlobal).HTMLInputElement !== 'function' || !(record?.element instanceof (globalThis as AgentPageGlobal).HTMLInputElement!)
     || record.element.type !== 'file' || !record.element.isConnected || record.meta?.tag !== 'input' || record.meta?.type !== 'file') {
     return { error: 'ERR_UPLOAD_SCOPE' };
   }
-  const scanner = globalThis.__unkAiAgentScanner;
+  const scanner = (globalThis as AgentPageGlobal).__unkAiAgentScanner;
   if (!scanner) return { error: 'ERR_SCANNER_MISSING' };
   return verifyReceipt
     ? scanner.verifyUploadReceipt?.(snapshotId, localId, expected) || { error: 'ERR_UPLOAD_ACCEPTANCE_UNCONFIRMED' }
@@ -1324,20 +1414,20 @@ function uploadReceiptInjected(snapshotId, localId, expected, verifyReceipt = fa
 }
 
 /** Confirm only a pending upload's receipt. This read never changes its cached action result. */
-async function verifyAgentUpload(message, lease, boundary) {
-  const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
+async function verifyAgentUpload(message: AgentMessage, lease: Lease, boundary: ReadBoundary) {
+  const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200;
   if (!validId(message.snapshotId) || !validId(message.uploadActionId) || !/^e\d+$/.test(message.elementId || '')
     || !/^reference-[1-3]$/.test(message.referenceId || '') || typeof message.expectedUrl !== 'string' || !message.expectedUrl) {
     return agentError('ERR_ACTION_INVALID', '上传核验需要有效的任务页面、新快照、文件框及原上传动作和参考图 ID。');
   }
-  const fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
-  const original = lease.task.actions.get(message.uploadActionId)?.result;
+  const fail: (code: string, text: string) => never = (code, text) => { throw Object.assign(new Error(text), { code }); };
+  const original = lease.task.actions.get(message.uploadActionId)?.result as AgentActionResult | undefined;
   if (original?.error !== 'ERR_UPLOAD_UNCERTAIN' || original.upload?.requiresAcceptanceVerification !== true
     || original.upload.referenceId !== message.referenceId || original.upload.epoch !== lease.epoch
     || original.observedUrl !== message.expectedUrl) {
     return agentError('ERR_UPLOAD_ACCEPTANCE_UNCONFIRMED', '原上传没有可核验的当前任务回执，不会重新上传或继续提交。');
   }
-  let current;
+  let current: Snapshot | undefined;
   const checkSnapshot = () => {
     boundary.check(lease);
     let value;
@@ -1348,7 +1438,7 @@ async function verifyAgentUpload(message, lease, boundary) {
     return value;
   };
   current = checkSnapshot();
-  const record = current.elements.get(message.elementId);
+  const record = current.elements.get(message.elementId!);
   if (record?.meta.tag !== 'input' || record.meta.type !== 'file' || !record.meta.uploadOnly || !record.documentId
     || record.frameOrigin !== originOf(message.expectedUrl) || originOf(record.frameUrl) !== record.frameOrigin
     || original.upload.documentId !== record.documentId || original.upload.frameId !== record.frameId) {
@@ -1367,12 +1457,12 @@ async function verifyAgentUpload(message, lease, boundary) {
       url: tab.url, signal: lease.signal });
     if (!references.some(reference => reference.referenceId === message.referenceId)) fail('ERR_UPLOAD_SCOPE', '原参考图片不再属于当前任务。');
   };
-  const runInDocument = async (frameId, documentId, func, args, currentFrame = false) => {
+  const runInDocument = async <Args extends unknown[]>(frameId: number, documentId: string | undefined, func: (...args: Args) => InjectedResult | Promise<InjectedResult>, args: Args, currentFrame = false) => {
     checkSnapshot();
     let entries;
     try {
       entries = await boundary.wait(() => chrome.scripting.executeScript({
-        target: { tabId: message.tabId, ...(currentFrame ? { frameIds: [frameId] } : { documentIds: [documentId] }) },
+        target: { tabId: message.tabId, ...(currentFrame ? { frameIds: [frameId] } : { documentIds: [documentId!] }) },
         injectImmediately: true, func, args,
       }), lease);
     } catch { boundary.check(lease); fail('ERR_PAGE_CHANGED', '上传核验期间原文档已更换或不可访问。'); }
@@ -1383,12 +1473,12 @@ async function verifyAgentUpload(message, lease, boundary) {
   };
   const verifyMain = async (currentFrame = false) => {
     const result = await runInDocument(0, current.documentId, readPageInjected, [{ ...expected,
-      snapshotId: message.snapshotId, url: message.expectedUrl }, false], currentFrame);
+      snapshotId: message.snapshotId!, url: message.expectedUrl! }, false], currentFrame);
     if (result?.error || result?.url !== message.expectedUrl) fail(result?.error || 'ERR_PAGE_CHANGED', '上传核验期间主页面已变化。');
   };
   const inspectTarget = async (currentFrame = false) => {
     const result = await runInDocument(record.frameId, record.documentId, uploadReceiptInjected,
-      [message.snapshotId, record.localId, expected, false], currentFrame);
+      [message.snapshotId!, record.localId, expected, false], currentFrame);
     if (result?.error) fail(result.error, '上传核验文件框已变化，请重新观察。');
     if (result?.url !== record.frameUrl || semanticSignature(result?.meta) !== semanticSignature(record.meta)) fail('ERR_ELEMENT_CHANGED', '上传核验目标已变化，请重新观察。');
   };
@@ -1414,20 +1504,20 @@ async function verifyAgentUpload(message, lease, boundary) {
   return { ok: true, receipt };
 }
 
-export async function handleAgentMessage(message, sendResponse, { recordDiagnostic: log = recordDiagnostic } = {}) {
+export async function handleAgentMessage(message: AgentMessage, sendResponse: (response: unknown) => void, { recordDiagnostic: log = recordDiagnostic }: { recordDiagnostic?: typeof recordDiagnostic } = {}): Promise<boolean> {
   const type = message?.type;
-  const isAction = ['AGENT_ACT', 'AGENT_NAVIGATE', 'AGENT_WAIT'].includes(type);
+  const isAction = ['AGENT_ACT', 'AGENT_NAVIGATE', 'AGENT_WAIT'].includes(type!);
   const observed = type === 'AGENT_OBSERVE';
   const startedAt = performance.now();
   const report = createAgentDiagnosticReporter(log, 'background', {
     ...message?.diagnosticContext, taskId: message?.taskId, tabId: message?.tabId,
     actionId: message?.actionId, snapshotId: message?.snapshotId, elementId: message?.args?.elementId,
   });
-  const details = { action: type === 'AGENT_NAVIGATE' ? AGENT_ACTIONS.navigate : type === 'AGENT_WAIT' ? AGENT_ACTIONS.wait : message?.action,
+  const details: Record<string, unknown> & { changedFields?: string[]; executionStatus?: string; snapshotAgeMs?: number } = { action: type === 'AGENT_NAVIGATE' ? AGENT_ACTIONS.navigate : type === 'AGENT_WAIT' ? AGENT_ACTIONS.wait : message?.action,
     ...(isAction ? { executionStatus: 'not-started' } : {}),
     ...(message?.action === AGENT_ACTIONS.type && typeof message?.args?.text === 'string' ? { expectedChars: message.args.text.length } : {}) };
-  const context = {};
-  const diagnostic = {
+  const context: Record<string, unknown> = {};
+  const diagnostic: Diagnostic = {
     stage: 'request',
     emit(event, data, error) { report(event, { ...details, ...data }, error, context); },
     check(stage, data = {}, extra = {}) {
@@ -1438,7 +1528,7 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
       if (isAction) this.emit('agent.action.check', { stage, status: status || 'started' });
     },
   };
-  const actionResult = result => {
+  const actionResult = (result: AgentActionResult | null | undefined): AgentActionResult | null | undefined => {
     if (!isAction || !result || typeof result !== 'object') return result;
     const failed = Boolean(result.error || result.ok === false);
     const existing = result.diagnostics || {};
@@ -1450,16 +1540,16 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
       ...existing } };
   };
   if (isAction || observed) diagnostic.emit(isAction ? 'agent.action.started' : 'agent.observe.started', { stage: 'request' });
-  const completed = result => {
+  const completed = (result: AgentActionResult | null | undefined) => {
     result = actionResult(result);
     if (!isAction && !observed) return result;
     const failed = Boolean(result?.error || result?.ok === false);
     const failureStage = result?.diagnostics?.failureStage || diagnostic.stage;
-    const lastStage = Array.isArray(result?.diagnostics?.stages) ? result.diagnostics.stages.at(-1) : null;
+    const lastStage = Array.isArray(result?.diagnostics?.stages) ? result!.diagnostics!.stages!.at(-1) : null;
     diagnostic.emit(`agent.${isAction ? 'action' : 'observe'}.${failed ? 'failed' : 'completed'}`, {
       ...lastStage,
       ...(result?.diagnostics?.changedFields ? { changedFields: result.diagnostics.changedFields } : {}),
-      ...(Number.isFinite(result?.diagnostics?.snapshotAgeMs) ? { snapshotAgeMs: result.diagnostics.snapshotAgeMs } : {}),
+      ...(Number.isFinite(result?.diagnostics?.snapshotAgeMs) ? { snapshotAgeMs: result!.diagnostics!.snapshotAgeMs } : {}),
       ...(result?.diagnostics?.executionStatus ? { executionStatus: result.diagnostics.executionStatus } : {}),
       durationMs: Math.max(0, performance.now() - startedAt), stage: diagnostic.stage,
       ...(failed ? { failureStage } : {}),
@@ -1474,22 +1564,22 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
       ? createReadBoundary(message, CAPTURE_TIMEOUT, 'ERR_CAPTURE_TIMEOUT', '页面截图超过三秒等待上限，已停止本次截图。')
       : type === 'AGENT_VERIFY_UPLOAD'
         ? createReadBoundary(message, UPLOAD_VERIFY_TIMEOUT, 'ERR_UPLOAD_VERIFY_TIMEOUT', '参考图片回执核验超过三秒等待上限，已停止本次核验。')
-      : ['AGENT_READ_PAGE', 'AGENT_READ_REGION'].includes(type)
+      : ['AGENT_READ_PAGE', 'AGENT_READ_REGION'].includes(type!)
       ? createReadBoundary(message, READ_PAGE_TIMEOUT, 'ERR_PAGE_READ_TIMEOUT', '读取正文超时，请重新观察后重试。')
       : type === 'AGENT_OVERLAY'
         ? createReadBoundary(message, OVERLAY_TIMEOUT, 'ERR_OVERLAY_TIMEOUT', '页面任务提示暂时无法显示。')
         : null;
-  const runner = {
-    AGENT_OBSERVE: (lease) => observeAgentPage(message, lease, boundary, diagnostic),
+  const runner = ({
+    AGENT_OBSERVE: (lease) => observeAgentPage(message, lease, boundary!, diagnostic),
     AGENT_ACT: (lease) => performAgentAction(message, lease, diagnostic),
     AGENT_NAVIGATE: (lease) => navigateAgentPage(message, lease, diagnostic),
     AGENT_WAIT: (lease) => waitAgentPage(message, lease, diagnostic),
-    AGENT_CAPTURE: (lease) => captureAgentPage(message, lease, boundary),
-    AGENT_VERIFY_UPLOAD: (lease) => verifyAgentUpload(message, lease, boundary),
+    AGENT_CAPTURE: (lease) => captureAgentPage(message, lease, boundary!),
+    AGENT_VERIFY_UPLOAD: (lease) => verifyAgentUpload(message, lease, boundary!),
     AGENT_PAGE_EVIDENCE: (lease) => readAgentPageEvidence(message, lease),
-    AGENT_READ_PAGE: (lease) => readAgentPage(message, lease, boundary),
-    AGENT_READ_REGION: (lease) => readAgentRegion(message, lease, boundary),
-  }[type];
+    AGENT_READ_PAGE: (lease) => readAgentPage(message, lease, boundary!),
+    AGENT_READ_REGION: (lease) => readAgentRegion(message, lease, boundary!),
+  } satisfies Record<string, (lease: Lease) => Promise<unknown>> as Record<string, (lease: Lease) => Promise<AgentActionResult>>)[type!];
   try {
     let result;
     if (type === 'AGENT_START' || type === 'AGENT_RESUME') {
@@ -1524,20 +1614,20 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
       } finally {
         pendingTaskScopes.delete(pendingScope);
       }
-    } else if (['AGENT_PAUSE', 'AGENT_CANCEL', 'AGENT_RELEASE'].includes(type)) {
+    } else if (['AGENT_PAUSE', 'AGENT_CANCEL', 'AGENT_RELEASE'].includes(type!)) {
       result = await pauseAgentTask(message, { cancelled: type !== 'AGENT_PAUSE' });
     } else if (type === 'AGENT_OVERLAY') {
       if (message.visible === true) {
-        result = await boundary.wait(() => runtime.run(message, lease => toggleAgentOverlay(message.tabId, {
+        result = await boundary!.wait(() => runtime.run(message, lease => toggleAgentOverlay(message.tabId, {
           visible: true, taskId: message.taskId, goal: message.goal, label: message.label,
-        }, boundary, lease)));
+        }, boundary!, lease)));
       } else {
-        const epoch = overlayEpoch ?? await boundary.wait(() => runtime.restoredPageEpoch(message));
+        const epoch = overlayEpoch ?? await boundary!.wait(() => runtime.restoredPageEpoch(message));
         const pending = pendingPageCleanups.get(message.taskId);
         const alreadyRemoved = pending && pending.tabId === message.tabId && pending.pageEpoch === epoch
-          && await boundary.wait(() => pending.cleanup);
+          && await boundary!.wait(() => pending.cleanup);
         result = alreadyRemoved ? { ok: true }
-          : await toggleAgentOverlay(message.tabId, { visible: false, taskId: message.taskId, epoch }, boundary);
+          : await toggleAgentOverlay(message.tabId, { visible: false, taskId: message.taskId, epoch }, boundary!);
       }
     } else if (runner) {
       const execute = () => runtime.run(message, async lease => {
@@ -1547,12 +1637,12 @@ export async function handleAgentMessage(message, sendResponse, { recordDiagnost
             error?.origin ? { origin: error.origin } : {}));
         }
       }, {
-        action: ['AGENT_ACT', 'AGENT_NAVIGATE', 'AGENT_WAIT'].includes(type),
+        action: ['AGENT_ACT', 'AGENT_NAVIGATE', 'AGENT_WAIT'].includes(type!),
         readOnly: type === 'AGENT_PAGE_EVIDENCE',
       });
       result = boundary ? await boundary.wait(execute) : await execute();
     } else return false;
-    sendResponse(completed(result));
+    sendResponse(completed(result as AgentActionResult));
   } catch (error) {
     sendResponse(completed(agentError(
       type === 'AGENT_CAPTURE' && error?.code === 'ERR_TASK_CANCELLED' ? 'ERR_TASK_PAUSED' : error?.code || 'ERR_AGENT_FAILED',

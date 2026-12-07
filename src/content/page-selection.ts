@@ -1,5 +1,13 @@
-(function (root) {
+(function (root: typeof globalThis) {
   "use strict";
+
+  type Timer = ReturnType<typeof setTimeout>;
+  type LocateRect = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom" | "width" | "height">;
+  type LocateOptions = { reducedMotion?: boolean; accentRgb?: string };
+  type Overlay = { container: HTMLElement; timer: Timer | null; rafId: number; onViewportChange(): void };
+  type SelectedVisualElement = Element & Partial<Pick<HTMLImageElement, "currentSrc" | "complete" | "naturalWidth" | "naturalHeight" | "width" | "height">>;
+  type AnchorOptions = { anchorId?: string; snippet?: string; tag?: string; accentRgb?: string };
+  type SelectionMessage = AnchorOptions & { type?: string; expected?: Partial<UnkContentSelection> | null };
   const runtime = root && root.chrome && root.chrome.runtime;
   if (!runtime || !runtime.onMessage || typeof runtime.onMessage.addListener !== "function") return;
   if (root.__unkAiSelectionBridge) return;
@@ -14,7 +22,7 @@
   const LOCATE_OVERLAY_ATTR = "data-unk-ai-selection-locate";
   const DEFAULT_LOCATE_ACCENT_RGB = "15,118,110";
 
-  function parseAccentRgb(value) {
+  function parseAccentRgb(value: unknown): string {
     if (typeof value !== "string") return DEFAULT_LOCATE_ACCENT_RGB;
     const match = /^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/.exec(value);
     if (!match) return DEFAULT_LOCATE_ACCENT_RGB;
@@ -22,37 +30,37 @@
       .map(n => Math.max(0, Math.min(255, Number(n))))
       .join(",");
   }
-  let timer = null;
+  let timer: Timer | null = null;
   let pendingAllowClear = false;
   let lastText = "";
   let lastUrl = "";
   let lastVisuals = "";
   let iframeListening = false;
-  let activeLocateOverlay = null;
-  const visualIds = new WeakMap();
-  const selectedElements = new Map();
-  const selectionStyles = new Map();
+  let activeLocateOverlay: Overlay | null = null;
+  const visualIds = new WeakMap<Element, string>();
+  const selectedElements = new Map<string, SelectedVisualElement>();
+  const selectionStyles = new Map<string, { style: HTMLStyleElement; timer: Timer }>();
   let visualSequence = 0;
   let styleSequence = 0;
 
-  function bounded(value, limit) {
+  function bounded(value: unknown, limit: number): string {
     return String(value || "").replace(/\s+/g, " ").trim().slice(0, limit);
   }
 
-  function selectedVisuals() {
+  function selectedVisuals(): { visuals: UnkSelectionVisual[]; visualCount: number; visualsTruncated?: boolean } {
     selectedElements.clear();
     const selection = root.getSelection?.();
     if (!selection?.rangeCount || selection.isCollapsed) return { visuals: [], visualCount: 0 };
     const seen = new Set();
-    const visuals = [];
+    const visuals: UnkSelectionVisual[] = [];
     let scanned = 0;
     let omitted = false;
     for (let index = 0; index < Math.min(selection.rangeCount, 16); index += 1) {
       const range = selection.getRangeAt(index);
-      let container = range.commonAncestorContainer || range.startContainer;
+      let container: Element | null = (range.commonAncestorContainer || range.startContainer) as Element;
       if (container?.nodeType === 3) container = container.parentElement;
       const candidates = /^(IMG|CANVAS|SVG)$/i.test(container?.tagName || "")
-        ? [container] : container?.querySelectorAll?.("img,canvas,svg") || [];
+        ? [container!] : container?.querySelectorAll?.<SelectedVisualElement>("img,canvas,svg") || [];
       for (const element of candidates) {
         if (scanned++ >= 5000) { omitted = true; break; }
         if (seen.has(element) || (element.closest?.("svg") && !/^SVG$/i.test(element.tagName || ""))) continue;
@@ -65,10 +73,10 @@
           seen.add(element);
           if (visuals.length >= 3) continue;
           if (!visualIds.has(element)) visualIds.set(element, `selection-visual-${++visualSequence}`);
-          const id = visualIds.get(element);
+          const id = visualIds.get(element)!;
           const type = String(element.tagName || "").toLowerCase();
           visuals.push({ id, type,
-            src: type === "img" ? bounded(element.currentSrc || element.getAttribute?.("src"), 2000) : "",
+            src: type === "img" ? bounded((element as SelectedVisualElement).currentSrc || element.getAttribute?.("src"), 2000) : "",
             alt: bounded(element.getAttribute?.("alt"), 300), title: bounded(element.getAttribute?.("title") || element.getAttribute?.("aria-label"), 300) });
           selectedElements.set(id, element);
         } catch { /* Detached or inaccessible elements are not selected evidence. */ }
@@ -78,7 +86,7 @@
     return { visuals, visualCount: seen.size, visualsTruncated: omitted || seen.size > visuals.length };
   }
 
-  function readSelection() {
+  function readSelection(): UnkContentSelection | null {
     const text = selectionText();
     const images = selectedVisuals();
     if (!text && !images.visuals.length) return null;
@@ -88,7 +96,7 @@
       ...(images.visuals.length ? { ...images, imageOnly: !text } : {}) };
   }
 
-  function selectionKey(value) {
+  function selectionKey(value: Partial<UnkContentSelection> | null | undefined): string {
     // Chrome serializes message and injected-script object fields in a
     // different order. Compare declared fields, never raw object key order.
     const visuals = (value?.visuals || []).map(visual => ({ id: visual.id, type: visual.type,
@@ -97,22 +105,22 @@
       visualCount: value?.visualCount || 0, visualsTruncated: value?.visualsTruncated === true, imageOnly: value?.imageOnly === true });
   }
 
-  function captureSelection(expected, pixels = true) {
+  function captureSelection(expected: Partial<UnkContentSelection> | null | undefined, pixels = true): { selection: UnkContentSelection; images: UnkSelectionCapture[] } {
     const selection = readSelection();
     if (!selection || selectionKey(selection) !== selectionKey(expected)) throw new Error("网页选区或选中图片已变化，请重新选择后发送。");
     const images = (selection.visuals || []).map(visual => {
       const element = selectedElements.get(visual.id);
       const bounds = element?.getBoundingClientRect();
-      if (!bounds || element.isConnected === false || bounds.width < 1 || bounds.height < 1) throw new Error("选中图片已不可见，请重新选择。");
-      if (visual.type === "img" && (element.complete !== true || !(element.naturalWidth > 0) || !(element.naturalHeight > 0))) {
+      if (!bounds || element!.isConnected === false || bounds.width < 1 || bounds.height < 1) throw new Error("选中图片已不可见，请重新选择。");
+      if (visual.type === "img" && (element!.complete !== true || !(element!.naturalWidth! > 0) || !(element!.naturalHeight! > 0))) {
         throw new Error("所选图片尚未加载完成或加载失败，请待图片正常显示后重新发送。");
       }
-      const image = { ...visual, figureId: visual.id, caption: visual.alt || visual.title || "选中图片",
+      const image: UnkSelectionCapture = { ...visual, figureId: visual.id, caption: visual.alt || visual.title || "选中图片",
         pixelRatio: Number(root.devicePixelRatio) || 1,
         rect: { x: bounds.left + Number(root.scrollX || 0), y: bounds.top + Number(root.scrollY || 0), width: bounds.width, height: bounds.height } };
       if (pixels && (visual.type === "img" || visual.type === "canvas")) {
-        const width = Number(visual.type === "img" ? element.naturalWidth : element.width);
-        const height = Number(visual.type === "img" ? element.naturalHeight : element.height);
+        const width = Number(visual.type === "img" ? element!.naturalWidth : element!.width);
+        const height = Number(visual.type === "img" ? element!.naturalHeight : element!.height);
         if (width > 0 && height > 0) {
           try {
             const scale = Math.min(1, 1600 / Math.max(width, height));
@@ -120,7 +128,7 @@
             canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale));
             const context = canvas.getContext("2d");
             if (!context) throw new Error("无法读取图片像素。");
-            context.drawImage(element, 0, 0, canvas.width, canvas.height);
+            context.drawImage(element as HTMLImageElement | HTMLCanvasElement, 0, 0, canvas.width, canvas.height);
             // Keep transparency; JPEG's implicit black background can erase
             // black text/lines in transparent diagrams and canvas charts.
             const dataUrl = canvas.toDataURL("image/png");
@@ -144,13 +152,13 @@
       selectionStyles.set(token, { style, timer });
       return token;
     },
-    restoreSelection(token) {
+    restoreSelection(token: string) {
       const entry = selectionStyles.get(token);
       if (entry) { clearTimeout(entry.timer); entry.style.remove(); selectionStyles.delete(token); }
     },
   });
 
-  function isCollapsedOrEmptyFormSelection(selection) {
+  function isCollapsedOrEmptyFormSelection(selection: Selection | null | undefined): boolean {
     const active = root.document?.activeElement;
     const tag = String(active?.tagName || "").toUpperCase();
     if (tag !== "INPUT" && tag !== "TEXTAREA") return false;
@@ -168,12 +176,12 @@
     return true;
   }
 
-  function selectionHasVisibleGeometry(selection) {
+  function selectionHasVisibleGeometry(selection: Selection | null | undefined): boolean {
     if (!selection?.rangeCount || selection.isCollapsed === true) return false;
     for (let index = 0; index < Math.min(selection.rangeCount, 16); index += 1) {
       const range = selection.getRangeAt(index);
       if (!range || range.collapsed === true) continue;
-      let container = range.commonAncestorContainer || range.startContainer;
+      let container: Element | null = (range.commonAncestorContainer || range.startContainer) as Element;
       if (container?.nodeType === 3) container = container.parentElement;
       if (container) {
         if (container.isConnected === false) continue;
@@ -208,7 +216,7 @@
     try {
       const selection = root.getSelection ? root.getSelection() : null;
       if (!selection || !selection.rangeCount) return "";
-      let node = selection.getRangeAt(0).startContainer;
+      let node: Element | null = selection.getRangeAt(0).startContainer as Element;
       if (node && node.nodeType === 3) node = node.parentElement;
       let container = node;
       for (let depth = 0; container && depth < 5; depth += 1) {
@@ -216,7 +224,7 @@
         container = container.parentElement;
       }
       if (!container) return "";
-      const text = String(container.innerText || container.textContent || "").replace(/\s+/g, " ").trim();
+      const text = String((container as HTMLElement).innerText || container.textContent || "").replace(/\s+/g, " ").trim();
       const selected = selectionText().replace(/\s+/g, " ").trim();
       const at = selected ? text.indexOf(selected) : -1;
       if (at < 0) return text.slice(0, 700);
@@ -230,7 +238,7 @@
     if (!activeLocateOverlay) return;
     const state = activeLocateOverlay;
     activeLocateOverlay = null;
-    clearTimeout(state.timer);
+    clearTimeout(state.timer!);
     if (state.rafId && typeof root.cancelAnimationFrame === "function") {
       root.cancelAnimationFrame(state.rafId);
     }
@@ -240,8 +248,8 @@
     state.container?.remove?.();
   }
 
-  function collectSelectionRects() {
-    const rects = [];
+  function collectSelectionRects(): LocateRect[] {
+    const rects: LocateRect[] = [];
     const selection = root.getSelection ? root.getSelection() : null;
     if (selection?.rangeCount && selection.isCollapsed !== true) {
       for (let index = 0; index < Math.min(selection.rangeCount, 16); index += 1) {
@@ -275,10 +283,10 @@
     return rects;
   }
 
-  function selectionTargetElement() {
+  function selectionTargetElement(): Element | null {
     const selection = root.getSelection ? root.getSelection() : null;
     if (selection?.rangeCount) {
-      let node = selection.getRangeAt(0)?.startContainer;
+      let node: Element | null | undefined = selection.getRangeAt(0)?.startContainer as Element | undefined;
       if (node?.nodeType === 3) node = node.parentElement;
       if (node && node.isConnected !== false) return node;
     }
@@ -288,7 +296,7 @@
     return null;
   }
 
-  function findScrollContainer(element) {
+  function findScrollContainer(element: Element | null | undefined): Element | null {
     let current = element;
     const docEl = document.documentElement;
     const body = document.body;
@@ -304,7 +312,7 @@
     return null;
   }
 
-  function capLocateRects(rects) {
+  function capLocateRects(rects: LocateRect[]): LocateRect[] {
     if (rects.length <= LOCATE_MAX_BOXES) return rects;
     let minLeft = Infinity;
     let minTop = Infinity;
@@ -326,7 +334,7 @@
     }];
   }
 
-  function showLocateOverlay(measureRects, { reducedMotion = false, accentRgb = "" } = {}) {
+  function showLocateOverlay(measureRects: () => LocateRect[], { reducedMotion = false, accentRgb = "" }: LocateOptions = {}): void {
     clearLocateOverlay();
     const initialRects = capLocateRects(measureRects());
     if (!initialRects.length) return;
@@ -347,7 +355,7 @@
     ].join("");
     container.appendChild?.(styleEl);
 
-    const boxes = [];
+    const boxes: HTMLElement[] = [];
     const syncBoxes = () => {
       const nextRects = capLocateRects(measureRects());
       if (!nextRects.length) return;
@@ -358,7 +366,7 @@
         boxes.push(box);
       }
       for (let index = 0; index < boxes.length; index += 1) {
-        const box = boxes[index];
+        const box = boxes[index]!;
         const rect = nextRects[index];
         if (!box.style) continue;
         if (!rect) {
@@ -375,7 +383,7 @@
     syncBoxes();
     host.appendChild?.(container);
 
-    const state = {
+    const state: Overlay = {
       container,
       timer: null,
       rafId: 0,
@@ -399,7 +407,7 @@
     root.addEventListener?.("resize", state.onViewportChange, true);
   }
 
-  function scrollToTarget(targetElement, primaryRect) {
+  function scrollToTarget(targetElement: Element | null, primaryRect: LocateRect | null): { reducedMotion: boolean } {
     const reducedMotion = Boolean(root.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
     const behavior = reducedMotion ? "auto" : "smooth";
     const scrollContainer = findScrollContainer(targetElement);
@@ -428,7 +436,7 @@
     return { reducedMotion };
   }
 
-  function locateSelection(expected = null, { accentRgb = "" } = {}) {
+  function locateSelection(expected: Partial<UnkContentSelection> | null = null, { accentRgb = "" }: LocateOptions = {}) {
     const current = readSelection();
     if (!current) return { ok: false, reason: "EMPTY", selection: null };
     if (expected && selectionKey(current) !== selectionKey(expected)) {
@@ -445,11 +453,11 @@
     return { ok: true, selection: current };
   }
 
-  function bigramCoverage(elText, needle) {
+  function bigramCoverage(elText: string, needle: string): number {
     const cleanA = elText.replace(/\s+/g, "");
     const cleanB = needle.replace(/\s+/g, "");
     if (cleanA.length < 4 || cleanB.length < 4) return 0;
-    const bigrams = new Set();
+    const bigrams = new Set<string>();
     for (let i = 0; i < cleanB.length - 1; i += 1) bigrams.add(cleanB.slice(i, i + 2));
     if (!bigrams.size) return 0;
     let hits = 0;
@@ -459,13 +467,13 @@
     return hits / bigrams.size;
   }
 
-  function locatePageAnchor({ anchorId = "", snippet = "", tag = "", accentRgb = "" } = {}) {
+  function locatePageAnchor({ anchorId = "", snippet = "", tag = "", accentRgb = "" }: AnchorOptions = {}) {
     const needle = String(snippet || "").replace(/\s+/g, " ").trim();
     if (!needle) {
       return { ok: false, reason: "NOT_FOUND", message: "未在当前页面找到对应原文段落，页面内容可能已变化。" };
     }
-    const candidates = document.querySelectorAll?.("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr,section,article,div") || [];
-    let bestEl = null;
+    const candidates: Iterable<HTMLElement> = document.querySelectorAll?.<HTMLElement>("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr,section,article,div") || [];
+    let bestEl: HTMLElement | null = null;
     let bestScore = 0;
     let scanned = 0;
     const targetTag = String(tag || "").toLowerCase();
@@ -557,13 +565,13 @@
 
   function schedule(allowClear = true) {
     if (allowClear) pendingAllowClear = true;
-    clearTimeout(timer);
+    clearTimeout(timer!);
     // Wait for the pointer gesture to settle; selectionchange fires many times.
     timer = setTimeout(send, 90);
   }
 
   function clearSelection() {
-    clearTimeout(timer);
+    clearTimeout(timer!);
     timer = null;
     pendingAllowClear = false;
     clearLocateOverlay();
@@ -602,7 +610,7 @@
   document.addEventListener("focusout", scheduleFromFocusLoss, true);
   window.addEventListener("blur", scheduleFromFocusLoss, true);
   window.addEventListener("pagehide", () => {
-    clearTimeout(timer);
+    clearTimeout(timer!);
     timer = null;
     pendingAllowClear = false;
     clearLocateOverlay();
@@ -620,7 +628,7 @@
   });
   document.addEventListener("load", listenInIframe, true);
   listenInIframe();
-  runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  runtime.onMessage.addListener((message: SelectionMessage | null | undefined, _sender, sendResponse) => {
     if (message?.type === "CLEAR_PAGE_SELECTION") {
       clearSelection();
       return false;
