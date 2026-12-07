@@ -1,13 +1,25 @@
 import { defineConfig } from 'vite';
 import { dirname, resolve } from 'node:path';
-import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { build as esbuild } from 'esbuild';
 
 const mermaidRuntimeFile = 'assets/mermaid-runtime.js';
 const mermaidRequire = createRequire(import.meta.resolve('beautiful-mermaid'));
 const chartRuntimeFile = 'assets/echarts-runtime.js';
-const chartRuntimeSource = resolve(import.meta.dirname, 'src/sidepanel/features/charts/echarts-runtime.js');
+const chartRuntimeJs = resolve(import.meta.dirname, 'src/sidepanel/features/charts/echarts-runtime.js');
+const chartRuntimeTs = chartRuntimeJs.replace(/\.js$/, '.ts');
+// Keep the classic IIFEs' existing runtime strictness while tsc checks with alwaysStrict.
+const classicScriptTsconfig = {
+  extends: resolve(import.meta.dirname, 'tsconfig.json'),
+  compilerOptions: { alwaysStrict: false },
+};
+
+function resolveScript(source) {
+  const js = resolve(import.meta.dirname, source);
+  const ts = js.replace(/\.js$/, '.ts');
+  return !existsSync(js) && existsSync(ts) ? ts : js;
+}
 
 function bundleChartRuntime() {
   return {
@@ -15,16 +27,16 @@ function bundleChartRuntime() {
     apply: 'build',
     enforce: 'pre',
     resolveId(source, importer) {
-      if (!importer || !source.startsWith('.') || resolve(dirname(importer), source) !== chartRuntimeSource) {
-        return null;
-      }
+      if (!importer || !source.startsWith('.')) return null;
+      const path = resolve(dirname(importer), source);
+      if (path !== chartRuntimeJs && path !== chartRuntimeTs) return null;
       return { id: `/${chartRuntimeFile}`, external: 'absolute' };
     },
     async buildStart() {
       this.addWatchFile(resolve(import.meta.dirname, 'package-lock.json'));
       // A version-independent URL and self-contained ESM let an open side panel load its first chart after an in-place rebuild.
       const { outputFiles, metafile } = await esbuild({
-        entryPoints: [chartRuntimeSource],
+        entryPoints: [resolveScript(chartRuntimeJs)],
         bundle: true,
         format: 'esm',
         platform: 'browser',
@@ -78,12 +90,7 @@ function copyExtensionAssets() {
     async closeBundle() {
       const files = [
         ['manifest.json', 'manifest.json'],
-        ['src/content/extractor.js', 'content/extractor.js'],
-        ['src/content/agent-scanner.js', 'content/agent-scanner.js'],
         ['src/content/aria-snapshot-bundle.js', 'content/aria-snapshot-bundle.js'],
-        ['src/content/content.js', 'content/content.js'],
-        ['src/content/page-selection.js', 'content/page-selection.js'],
-        ['src/content/figure-picker.js', 'content/figure-picker.js'],
         ['_locales/zh_CN/messages.json', '_locales/zh_CN/messages.json'],
         ['node_modules/mp4box/LICENSE', 'third-party/mp4box.LICENSE'],
         ['node_modules/fflate/LICENSE', 'third-party/fflate.LICENSE'],
@@ -101,6 +108,24 @@ function copyExtensionAssets() {
         mkdirSync(resolve(outputDir, destination, '..'), { recursive: true });
         copyFileSync(resolve(import.meta.dirname, source), resolve(outputDir, destination));
       }
+      for (const name of ['extractor', 'agent-scanner', 'content', 'page-selection', 'figure-picker']) {
+        const source = resolveScript(`src/content/${name}.js`);
+        const outfile = resolve(outputDir, `content/${name}.js`);
+        if (source.endsWith('.ts')) {
+          await esbuild({
+            entryPoints: [source],
+            outfile,
+            bundle: true,
+            format: 'iife',
+            platform: 'browser',
+            target: ['chrome120'],
+            sourcemap: false,
+            tsconfigRaw: classicScriptTsconfig,
+          });
+        } else {
+          copyFileSync(source, outfile);
+        }
+      }
       for (const directory of ['cmaps', 'standard_fonts']) {
         cpSync(
           resolve(import.meta.dirname, 'node_modules/pdfjs-dist', directory),
@@ -115,7 +140,7 @@ function copyExtensionAssets() {
       );
       mkdirSync(resolve(outputDir, 'assets'), { recursive: true });
       await esbuild({
-        entryPoints: [resolve(import.meta.dirname, 'src/sidepanel/features/export/export-charts-bundle-entry.js')],
+        entryPoints: [resolveScript('src/sidepanel/features/export/export-charts-bundle-entry.js')],
         outfile: resolve(outputDir, 'assets/export-charts-runtime.js'),
         bundle: true,
         format: 'iife',
@@ -123,6 +148,7 @@ function copyExtensionAssets() {
         target: ['chrome120'],
         minify: true,
         legalComments: 'none',
+        tsconfigRaw: classicScriptTsconfig,
       });
     },
   };
@@ -139,9 +165,9 @@ export default defineConfig({
       external: ['beautiful-mermaid'],
       input: {
         sidepanel: resolve(import.meta.dirname, 'src/sidepanel/index.html'),
-        'sidepanel-theme-boot': resolve(import.meta.dirname, 'src/sidepanel/theme-boot.js'),
+        'sidepanel-theme-boot': resolveScript('src/sidepanel/theme-boot.js'),
         options: resolve(import.meta.dirname, 'src/options/index.html'),
-        'service-worker': resolve(import.meta.dirname, 'src/background/service-worker.js'),
+        'service-worker': resolveScript('src/background/service-worker.js'),
       },
       output: {
         paths: { 'beautiful-mermaid': '/' + mermaidRuntimeFile },

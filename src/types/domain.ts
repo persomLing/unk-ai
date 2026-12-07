@@ -1,0 +1,399 @@
+export interface TurnRef {
+  readonly conversationId: string;
+  readonly turnId: string;
+  readonly runId: string;
+  readonly userId: string;
+  readonly assistantId: string;
+}
+
+export type ActiveRunStatus = 'preparing' | 'running';
+export type TerminalRunStatus = 'completed' | 'failed' | 'cancelled';
+export type RunStatus = ActiveRunStatus | TerminalRunStatus;
+export type MessageStatus = 'streaming' | 'complete' | 'error' | 'stopped';
+
+export type ReplyPhase = 'preparing' | 'reading' | 'reading-index' | 'reading-related'
+  | 'checking-evidence' | 'reading-deep' | 'reading-network' | 'researching'
+  | 'checking-research' | 'web-research' | 'saving' | 'compressing' | 'collecting-context'
+  | 'waiting-model' | 'reasoning' | 'answering' | 'scanning-video' | 'recognizing-video'
+  | 'generating-image' | 'idle';
+
+export type ReplyTiming =
+  | { version: 1; startedAt: number; durationMs?: never }
+  | { version: 1; durationMs: number; startedAt?: never };
+
+/** Checks can be partial when a caller cannot obtain a document identity. */
+export interface PageTarget {
+  tabId?: number;
+  documentId?: string;
+  expectedUrl?: string;
+  url?: string;
+}
+
+type ReadingMode = 'auto' | 'basic' | 'deep';
+type ReadingStatus = 'basic' | 'sufficient' | 'checked' | 'supplemented' | 'limited';
+
+export interface PageSource extends PageTarget {
+  url: string;
+  title?: string;
+  domain?: string;
+  kind?: string;
+  bodyStatus?: 'read' | 'unavailable';
+  capturedAt?: string;
+  unavailable?: boolean;
+  reading?: {
+    mode: ReadingMode;
+    status: ReadingStatus;
+    supplemented: boolean;
+    rechecked: boolean;
+    note: string;
+    networkStatus?: string;
+    networkCount?: number;
+    networkNote?: string;
+  };
+}
+
+export interface PageContext extends PageTarget {
+  version?: 1;
+  url: string;
+  title: string;
+  text: string;
+  capturedAt?: string;
+  bodyStatus?: 'read' | 'unavailable';
+  chars?: number;
+  truncated?: boolean;
+  outline?: { id: string; level: number; text: string }[];
+  semanticTree?: { type: string; level: number; text: string }[];
+  semanticTreeSource?: string;
+  links?: { id: string; text: string; href: string; section: string[] }[];
+  anchors?: { id: string; tag: string; text: string }[];
+  tables?: unknown[];
+  figures?: unknown[];
+  structure?: Record<string, unknown> | null;
+  deepRoleCounts?: Record<string, unknown> | null;
+  deepReading?: Record<string, unknown> | null;
+  readingAssessment?: { version: 1; mode: ReadingMode; status: ReadingStatus; reason: string;
+    rechecked: boolean; addedEvidence: boolean; attempted: 'deep'[]; gaps: string[];
+    visualRecommended: boolean; networkRecommended: boolean; note: string };
+  readingPolicy?: ReadingPolicy;
+  networkReading?: { status: string; note: string; records: unknown[] } | null;
+  videoPlayer?: Record<string, unknown>;
+  viewportSlice?: Record<string, unknown>;
+  pageComments?: Record<string, unknown>;
+  visualSignal?: { hasVisibleVideo: boolean; visualDominant: boolean };
+}
+
+interface ReadingPolicy {
+  version: 1;
+  scope: 'none' | 'page' | 'auto' | 'site';
+  intent: 'locate' | 'read';
+  reason: string;
+  requireCurrentPage?: true;
+  baseUrl?: string;
+  planned?: true;
+  selectedUrls?: string[];
+}
+
+interface AttachmentBase {
+  id: string;
+  name: string;
+  size: number;
+}
+
+export interface ImageAttachment extends AttachmentBase {
+  type: 'image';
+  mime?: string;
+  // Images stored in a data folder may carry only a path until hydrated.
+  dataUrl?: string;
+  imagePath?: string;
+  imageStorageVersion?: 1;
+  loadError?: string;
+  width?: number;
+  height?: number;
+  source?: string;
+  pageTitle?: string;
+  pageUrl?: string;
+  caption?: string;
+  scope?: string;
+  fullPage?: boolean;
+  capture?: PageImageCapture;
+}
+
+interface PageImageCapture extends PageTarget {
+  version: 1;
+  tabId: number;
+  url: string;
+  capturedAt: string;
+  image: { width: number; height: number };
+  viewport?: { width: number; height: number };
+  scroll?: { x: number; y: number };
+  crop?: { x: number; y: number; width: number; height: number; coordinateSpace: 'image' };
+}
+
+interface DocumentAttachment extends AttachmentBase {
+  type: 'document';
+  mime?: string;
+  text: string;
+  truncated?: boolean;
+  chars?: number;
+  pages?: number;
+  pagesRead?: number;
+}
+
+interface SkillSnapshot {
+  version: 1;
+  id: string;
+  raw: string;
+  sourceFileName: string;
+  importedAt: string;
+}
+
+export type Attachment = ImageAttachment | DocumentAttachment
+  | (AttachmentBase & { type: 'skill'; skill: SkillSnapshot })
+  | (AttachmentBase & { type: 'video-transcript'; videoTranscript: unknown });
+
+export interface SelectionSource extends PageTarget {
+  text: string;
+  title?: string;
+  context?: string;
+  selectedAt?: string;
+  source?: 'conversation';
+  sourceVersion?: 1 | 2;
+  messageId?: string;
+  conversationId?: string;
+  anchor?: { start: number; end: number };
+  webpageSelection?: SelectionSource;
+}
+
+export interface PageCommandRequest {
+  kind: string;
+  version: number;
+  target?: PageTarget;
+  explicitTarget?: boolean;
+  rejectionReason?: string;
+}
+
+interface AgentTurn {
+  taskId?: string;
+  goal: string;
+  status: 'preparing' | 'running' | 'paused' | 'finished' | 'failed' | 'cancelled';
+  startedAt: string;
+  finishedAt?: string;
+  steps: { kind: string; title: string; detail: string; at: string; status: string }[];
+  result: string;
+}
+
+/** Feature-specific payloads are narrowed by their owner before use. */
+interface AssistantSyncFields {
+  content: string;
+  reasoning?: string;
+  reasoningStartedAt?: number;
+  reasoningFinishedAt?: number;
+  reasoningSeconds?: number;
+  requestPhase?: ReplyPhase;
+  requestPhaseDetail?: string;
+  phaseStartedAt?: number;
+  replyTiming?: ReplyTiming;
+  model?: string;
+  modelId?: string;
+  reasoningEffort?: string;
+  sources?: PageSource[];
+  pageSource?: PageSource | null;
+  suggestions?: string[];
+  selectionUsed?: SelectionSource | null;
+  includeVisual?: boolean;
+  errorMessage?: string;
+  errorDetail?: string;
+  errorCode?: string;
+  contextIssues?: { providerId: string; code: string }[];
+  tokenUsage?: unknown;
+  videoNotesVersion?: 1;
+  videoNotesOutcome?: 'notes' | 'scan-interrupted' | 'unavailable';
+  videoNotesContext?: { version: 1; structured: boolean; evidenceLimited: boolean;
+    preparationMs: number; answerMs: number; fullCues?: boolean; reusedOutline?: boolean };
+  videoFrameOffer?: unknown;
+  attachments?: Attachment[];
+  illustration?: unknown;
+  videoIllustration?: unknown;
+  fundMode?: boolean;
+  fundSkillId?: string;
+  fundSources?: unknown[];
+  fundCharts?: unknown[];
+  status?: MessageStatus;
+  turnId?: string;
+  runId?: string;
+  runRevision?: number;
+  terminalRunId?: string;
+}
+
+export interface Message extends AssistantSyncFields {
+  id: string;
+  role: 'user' | 'assistant';
+  createdAt?: string;
+  displayContent?: string;
+  selection?: SelectionSource | null;
+  optimistic?: boolean;
+  pageContextEnabled?: boolean;
+  readingPolicy?: ReadingPolicy;
+  pageCommand?: PageCommandRequest;
+  preparationAction?: 'partial' | 'continue';
+  agentTask?: boolean;
+  agent?: AgentTurn;
+}
+
+interface ContextSummary {
+  text: string;
+  throughMessageId?: string;
+  compressedAt?: string;
+  originalMessageCount?: number;
+  tokensBefore?: number;
+  contextWindow?: number;
+}
+
+interface AutoTitle {
+  version: 1;
+  turns: number;
+  updatedAt: string;
+}
+
+type SyncStatus = 'pending' | 'synced' | 'error' | 'deleted';
+
+/** Optional metadata reflects records created before the current storage version. */
+export interface Conversation {
+  id: string;
+  messages: Message[];
+  version?: number;
+  title?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  storage?: 'temporary' | 'local' | 'legacy';
+  storageGeneration?: string;
+  syncStatus?: SyncStatus;
+  syncError?: string;
+  syncDirectoryName?: string;
+  writeRevision?: number;
+  writeTimelineRevision?: number;
+  pageContext?: PageContext | null;
+  contextSummary?: ContextSummary | null;
+  modelSelection?: { version: 1; modelId: string; effort: string } | null;
+  activeSkill?: (SkillSnapshot & { name: string; description: string; builtin?: true }) | null;
+  autoTitle?: AutoTitle;
+  titleSource?: string;
+}
+
+/** Canonical library and provider records returned by the profile normalizers. */
+export interface ModelProfile {
+  id: string;
+  kind: 'chat' | 'image';
+  endpointUrl: string;
+  name: string;
+  description: string;
+  contextLength: number | null;
+  maxOutputTokens: number | null;
+  temperature: number | null;
+  supportsReasoning: boolean | null;
+  supportsVision: boolean | null;
+  reasoningEfforts: string[];
+  reasoningDefaultEffort: string;
+}
+
+interface ProviderEndpoints {
+  endpointUrl: string;
+  apiKey: string;
+  webSearchEndpoint: string;
+  webFetchEndpoint: string;
+  webSearchEnabled: boolean;
+  webFetchEnabled: boolean;
+}
+
+export interface ProviderConfig extends ProviderEndpoints {
+  version: 4;
+  temperature?: string | number | null;
+  contextLength: number | null;
+  maxTokens: number | null;
+  selectedModelId: string;
+  selectedModelName: string;
+  selectedEffort: string;
+  selectedImageModelId: string;
+  models: ModelProfile[];
+}
+
+/** A per-run profile records the effective selection, including private transport fields. */
+export interface RequestProfile extends ProviderEndpoints {
+  model: string;
+  temperature: number | null;
+  contextLength: number;
+  maxTokens?: number;
+  reasoningEnabled: boolean | null;
+  reasoningEffort: string;
+  reasoningEfforts: string[];
+  supportsVision: boolean | null;
+  imageProfile?: { model: string };
+}
+
+export type BackgroundAssistantSnapshot = Partial<AssistantSyncFields & Pick<Message, 'id' | 'role' | 'createdAt'>>;
+
+interface BackgroundReplyStart {
+  ref: TurnRef;
+  conversation: Conversation;
+  profile: RequestProfile;
+  commandId?: string;
+  kind?: 'chat' | 'image';
+  startedAt?: number;
+  timeoutMs?: number;
+  contextWindow?: number;
+  favicon?: string;
+  suggestionsEnabled?: boolean;
+  autoTitleEnabled?: boolean;
+  isManuallyRenamed?: boolean;
+}
+
+export interface BackgroundActiveReply {
+  ref: TurnRef;
+  commandId: string;
+  kind: 'chat' | 'image';
+  status: ActiveRunStatus;
+  phase: ReplyPhase;
+  phaseDetail?: string;
+  phaseStartedAt?: number;
+  startedAt: number;
+  deadlineAt: number;
+  remainingTimeoutMs: number;
+  assistant: BackgroundAssistantSnapshot | null;
+  contextSummary?: ContextSummary;
+}
+
+interface BackgroundTerminalReply {
+  ref: TurnRef;
+  status: TerminalRunStatus;
+  assistant: BackgroundAssistantSnapshot | null;
+  error?: { name: string; message: string; code?: string };
+}
+
+interface BackgroundRecentReply extends BackgroundTerminalReply {
+  contextSummary?: ContextSummary;
+  title?: string;
+  autoTitle?: AutoTitle;
+  settledAt: number;
+}
+
+export type BackgroundReplyRequest =
+  | { type: 'START'; requestId: string; payload: BackgroundReplyStart }
+  | { type: 'CANCEL'; conversationId: string; runId: string }
+  | { type: 'LIST'; requestId: string };
+
+export type BackgroundReplyEvent =
+  | { type: 'started'; requestId: string; ref: TurnRef }
+  | { type: 'start-rejected'; requestId: string; code: string; message: string }
+  | { type: 'snapshot'; requestId: string; activeRuns: BackgroundActiveReply[]; recentRuns: BackgroundRecentReply[] }
+  | { type: 'phase'; ref: TurnRef; phase: ReplyPhase; phaseDetail?: string; phaseStartedAt?: number }
+  | { type: 'message'; ref: TurnRef; patch: BackgroundAssistantSnapshot }
+  | { type: 'context-summary'; conversationId: string; contextSummary: ContextSummary }
+  | { type: 'model-event'; event: { type: string; runId: string; requestId: string; purpose: string;
+      at: number; durationMs: number; conversationId?: string; turnId?: string } }
+  | ({ type: 'terminal' } & (BackgroundTerminalReply | BackgroundRecentReply))
+  | { type: 'decorated'; ref: TurnRef; assistant: BackgroundAssistantSnapshot }
+  | { type: 'auto-title'; ref: TurnRef; conversationId: string; title: string; autoTitle: AutoTitle }
+  | { type: 'saved'; conversationId: string; syncStatus: SyncStatus; syncError: string;
+      syncDirectoryName?: string; writeRevision?: number; writeTimelineRevision?: number };
+
+export type BackgroundReplyProtocol = BackgroundReplyRequest | BackgroundReplyEvent;
