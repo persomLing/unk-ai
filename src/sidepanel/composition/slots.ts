@@ -1,3 +1,29 @@
+import type { AgentSlot, ReadingSlot, VisualSlot } from '../../types/slots.ts';
+
+export interface SidepanelSlots {
+  reading: ReadingSlot;
+  visual: VisualSlot;
+  agent: AgentSlot;
+}
+
+type MethodLists = Record<string, readonly string[]>;
+type ContractMethods<T> = { [Name in keyof T]: readonly (keyof T[Name] & string)[] };
+type AssertNoMissingMethods<T extends never> = T;
+
+type ContractImplementations<T extends MethodLists> = {
+  [Name in keyof T]: Record<T[Name][number], (...args: never[]) => unknown>;
+};
+
+export interface SlotRegistry<Slots> {
+  register<Name extends keyof Slots & string, Instance extends Slots[Name]>(name: Name, implementation: Instance): Instance;
+  replace<Name extends keyof Slots & string, Instance extends Slots[Name]>(name: Name, implementation: Instance): Instance;
+  seal(): Readonly<SlotRegistry<Slots>>;
+  isSealed(): boolean;
+  has(name: string): boolean;
+  get<Name extends keyof Slots & string>(name: Name): Slots[Name];
+  names(): (keyof Slots & string)[];
+}
+
 /**
  * Canonical feature names. Attachments and context are still helper modules;
  * they do not have a registered runtime contract yet.
@@ -12,13 +38,17 @@ export const SLOT_NAMES = Object.freeze({
 
 /** Required methods of the implementations currently wired by the app. */
 export const SLOT_CONTRACTS = Object.freeze({
-  [SLOT_NAMES.reading]: Object.freeze(['read']),
-  [SLOT_NAMES.visual]: Object.freeze(['decide', 'resolve']),
+  [SLOT_NAMES.reading]: Object.freeze(['read'] as const),
+  [SLOT_NAMES.visual]: Object.freeze(['decide', 'resolve'] as const),
   [SLOT_NAMES.agent]: Object.freeze([
     'isMode', 'isBusy', 'toggleMode', 'setMode', 'start', 'stop',
     'resume', 'restore', 'closePanel', 'getTask',
-  ]),
-});
+  ] as const),
+} satisfies ContractMethods<SidepanelSlots>);
+
+type CompleteContracts = AssertNoMissingMethods<{
+  [Name in keyof SidepanelSlots]: Exclude<keyof SidepanelSlots[Name], typeof SLOT_CONTRACTS[Name][number]>;
+}[keyof SidepanelSlots]>;
 
 /**
  * Register implementations during composition, then seal before publishing
@@ -29,7 +59,9 @@ export const SLOT_CONTRACTS = Object.freeze({
  * New slot types must declare a contract through the `contracts` option.
  * This is a trusted in-process module boundary, not a plugin sandbox.
  */
-export function createSlotRegistry(initial = {}, { contracts = SLOT_CONTRACTS } = {}) {
+export function createSlotRegistry(initial?: Partial<SidepanelSlots>, options?: { contracts?: undefined }): Readonly<SlotRegistry<SidepanelSlots>>;
+export function createSlotRegistry<const Contracts extends MethodLists>(initial: Partial<ContractImplementations<Contracts>>, options: { contracts: Contracts }): Readonly<SlotRegistry<ContractImplementations<Contracts>>>;
+export function createSlotRegistry(initial: object = {}, { contracts = SLOT_CONTRACTS }: { contracts?: MethodLists } = {}): object {
   const requiredMethods = new Map(Object.entries(contracts).map(([name, methods]) => {
     if (!name.trim() || name !== name.trim() || !Array.isArray(methods) || !methods.length
       || methods.some(method => typeof method !== 'string' || !method.trim() || method !== method.trim())) {
@@ -37,14 +69,14 @@ export function createSlotRegistry(initial = {}, { contracts = SLOT_CONTRACTS } 
     }
     return [name, [...new Set(methods)]];
   }));
-  const slots = new Map();
+  const slots = new Map<string, object>();
   let sealed = false;
 
   function assertMutable() {
     if (sealed) throw new Error('Feature slot registry is sealed. Change implementations in the composition root.');
   }
 
-  function validate(name, implementation) {
+  function validate(name: string, implementation: object): void {
     if (typeof name !== 'string' || !name.trim() || name !== name.trim()) {
       throw new TypeError('A non-empty feature slot name is required.');
     }
@@ -52,19 +84,19 @@ export function createSlotRegistry(initial = {}, { contracts = SLOT_CONTRACTS } 
     if (!implementation || typeof implementation !== 'object' || Array.isArray(implementation)) {
       throw new TypeError(`Feature slot ${name} requires an implementation object.`);
     }
-    const missing = requiredMethods.get(name).filter(method => typeof implementation[method] !== 'function');
+    const missing = requiredMethods.get(name)!.filter(method => typeof (implementation as Record<string, unknown>)[method] !== 'function');
     if (missing.length) throw new TypeError(`Feature slot ${name} is missing methods: ${missing.join(', ')}`);
   }
 
-  const registry = Object.freeze({
-    register(name, implementation) {
+  const registry: Readonly<SlotRegistry<Record<string, object>>> = Object.freeze({
+    register<Instance extends object>(name: string, implementation: Instance): Instance {
       assertMutable();
       if (slots.has(name)) throw new Error(`Feature slot already registered: ${name}. Use replace before sealing.`);
       validate(name, implementation);
       slots.set(name, implementation);
       return implementation;
     },
-    replace(name, implementation) {
+    replace<Instance extends object>(name: string, implementation: Instance): Instance {
       assertMutable();
       if (!slots.has(name)) throw new Error(`Unknown feature slot: ${name}`);
       validate(name, implementation);
@@ -82,18 +114,18 @@ export function createSlotRegistry(initial = {}, { contracts = SLOT_CONTRACTS } 
     isSealed() {
       return sealed;
     },
-    has(name) {
+    has(name: string) {
       return slots.has(name);
     },
-    get(name) {
+    get(name: string) {
       if (!slots.has(name)) throw new Error(`Unknown feature slot: ${name}`);
-      return slots.get(name);
+      return slots.get(name)!;
     },
     names() {
       return [...slots.keys()];
     },
   });
 
-  for (const [name, implementation] of Object.entries(initial)) registry.register(name, implementation);
+  for (const [name, implementation] of Object.entries(initial as Record<string, object>)) registry.register(name, implementation);
   return registry;
 }

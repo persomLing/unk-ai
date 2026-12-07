@@ -1,7 +1,7 @@
 import type { Conversation, Message, PageContext, PageSource } from '../types/domain.ts';
 
 /** Small, persistent provenance records; page bodies are never copied per turn. */
-export function pageSourceFor(page: Pick<PageContext, 'url' | 'title' | 'capturedAt' | 'tabId' | 'documentId' | 'readingAssessment' | 'networkReading'> | null | undefined): PageSource | null {
+export function pageSourceFor(page: Partial<Pick<PageContext, 'url' | 'title' | 'capturedAt' | 'tabId' | 'documentId' | 'readingAssessment' | 'networkReading'>> | null | undefined): PageSource | null {
   if (!page?.url) return null;
   return {
     url: String(page.url),

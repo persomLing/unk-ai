@@ -1,3 +1,56 @@
+import type { BackgroundAssistantSnapshot, Conversation, Message, MessageStatus, TurnRef } from '../types/domain.ts';
+
+export type AssistantPatch = Omit<BackgroundAssistantSnapshot, 'id' | 'role' | 'createdAt' | 'status' | 'turnId' | 'runId' | 'runRevision' | 'terminalRunId'>;
+export type TerminalMessageStatus = Exclude<MessageStatus, 'streaming'>;
+
+export interface TurnPair {
+  conversation: Conversation;
+  user: Message;
+  assistant: Message;
+}
+
+export interface BeginTurnOptions {
+  conversation?: Conversation | null;
+  conversationId?: string;
+  turnId?: string;
+  runId?: string;
+  user?: Partial<Message> | null;
+  assistant?: Partial<Message> | null;
+  assistantId?: string;
+  mutationBaseIds?: string[];
+}
+
+type RetryTurnOptions = Omit<BeginTurnOptions, 'user' | 'assistant' | 'turnId' | 'mutationBaseIds'> & { assistant?: Partial<Message> };
+type Decoration = Pick<AssistantPatch, 'attachments' | 'suggestions' | 'illustration' | 'videoIllustration'>;
+type TurnChange = TurnPair & { ref: TurnRef; kind: 'begin' | 'update' | 'finish' | 'decorate' };
+type MutableRecord = Record<string, unknown>;
+
+interface Ownership {
+  ref: TurnRef;
+  conversation: Conversation;
+  lastAssistant: Message;
+  baseMessageIds: string[];
+  messageIds: string[];
+}
+
+interface SaveOptions {
+  required?: boolean;
+  message: Message;
+  isCurrent(): boolean;
+  turn: { userId: string; baseMessageIds: string[]; messageIds: string[] };
+}
+
+interface RepositoryDependencies {
+  getConversation(): Conversation | null | undefined;
+  saver?: {
+    save(conversation: Conversation, options: SaveOptions): Promise<Conversation | null | undefined>;
+    schedule(conversation: Conversation, options: SaveOptions): unknown;
+  };
+  createId?: () => string;
+  now?: () => string;
+  onChange?: (event: TurnChange) => void;
+}
+
 import { messagesForRetry } from '../sidepanel/features/messages/retry-flow.js';
 
 const TERMINAL_STATUSES = new Set(['complete', 'error', 'stopped']);
@@ -9,30 +62,22 @@ const MUTABLE_FIELDS = new Set([
   'videoNotesVersion', 'videoNotesOutcome', 'videoNotesContext', 'videoFrameOffer', 'attachments', 'illustration', 'videoIllustration',
   'fundMode', 'fundSkillId', 'fundSources', 'fundCharts',
 ]);
-const keyFor = (conversationId, assistantId) => JSON.stringify([conversationId, assistantId]);
-const clone = value => structuredClone(value);
+const keyFor = (conversationId: string, assistantId: string) => JSON.stringify([conversationId, assistantId]);
+const clone = <T>(value: T): T => structuredClone(value);
 
-function applyFields(message, patch) {
+function applyFields(message: Message, patch?: AssistantPatch): void {
   for (const [key, value] of Object.entries(patch || {})) {
     if (!MUTABLE_FIELDS.has(key)) continue;
-    if (value === undefined) delete message[key];
-    else message[key] = clone(value);
+    if (value === undefined) delete (message as unknown as MutableRecord)[key];
+    else (message as unknown as MutableRecord)[key] = clone(value);
   }
 }
-
-/**
- * @typedef {Readonly<{conversationId: string, turnId: string, runId: string,
- *   assistantId: string, userId: string}>} TurnReference
- */
 
 /**
  * Conditional message updates, independent of the Runner's execution state.
  * The UI may still supply its current conversation during migration. Registered
  * references retain their original conversation when another chat is displayed.
  * No method starts models, chooses tools, or automatically persists a new turn.
- *
- * @param {{getConversation: Function, saver?: object, createId?: Function,
- *   now?: Function, onChange?: Function}} dependencies
  */
 export function createConversationRepository({
   getConversation,
@@ -40,14 +85,14 @@ export function createConversationRepository({
   createId = () => crypto.randomUUID(),
   now = () => new Date().toISOString(),
   onChange = () => {},
-}) {
+}: RepositoryDependencies) {
   if (typeof getConversation !== 'function') throw new TypeError('getConversation is required.');
   // This is an ownership index, not another run state machine. Terminal and
   // revision markers live on messages and survive storage cloning/reloading.
-  const owners = new Map();
-  const runReferences = new Map();
+  const owners = new Map<string, Ownership>();
+  const runReferences = new Map<string, TurnRef>();
 
-  function conversationFor(conversation, conversationId) {
+  function conversationFor(conversation: Conversation | null | undefined, conversationId?: string): Conversation {
     const target = conversation || getConversation();
     if (!target?.id || (conversationId && target.id !== conversationId)) {
       throw new Error('找不到本轮所属会话。');
@@ -56,32 +101,32 @@ export function createConversationRepository({
     return target;
   }
 
-  function findPair(conversation, assistantId, userId) {
+  function findPair(conversation: Conversation, assistantId: string, userId?: string): TurnPair | null {
     const index = conversation.messages.findIndex(item => item.id === assistantId && item.role === 'assistant');
     if (index < 0) return null;
     const user = userId
       ? conversation.messages.find(item => item.id === userId && item.role === 'user')
       : conversation.messages.slice(0, index).findLast(item => item.role === 'user');
-    return user ? { conversation, user, assistant: conversation.messages[index] } : null;
+    return user ? { conversation, user, assistant: conversation.messages[index]! } : null;
   }
 
-  function reconcileOwner(owner, conversation) {
+  function reconcileOwner(owner: Ownership, conversation: Conversation): TurnPair | null {
     const pair = findPair(conversation, owner.ref.assistantId, owner.ref.userId);
     if (!pair) return null;
     const { assistant } = pair;
     if (assistant.runId && assistant.runId !== owner.ref.runId) return null;
     if (assistant.turnId && assistant.turnId !== owner.ref.turnId) return null;
     const known = owner.lastAssistant;
-    const older = !assistant.runId || (assistant.runRevision || 0) < known.runRevision;
+    const older = !assistant.runId || (assistant.runRevision || 0) < known.runRevision!;
     const missingFinal = known.terminalRunId === owner.ref.runId && assistant.terminalRunId !== owner.ref.runId;
     if (older || missingFinal) {
       for (const field of MUTABLE_FIELDS) {
-        if (Object.hasOwn(known, field)) assistant[field] = clone(known[field]);
-        else delete assistant[field];
+        if (Object.hasOwn(known, field)) (assistant as unknown as MutableRecord)[field] = clone((known as unknown as MutableRecord)[field]);
+        else delete (assistant as unknown as MutableRecord)[field];
       }
       for (const field of ['turnId', 'runId', 'runRevision', 'terminalRunId', 'status']) {
-        if (Object.hasOwn(known, field)) assistant[field] = known[field];
-        else delete assistant[field];
+        if (Object.hasOwn(known, field)) (assistant as unknown as MutableRecord)[field] = (known as unknown as MutableRecord)[field];
+        else delete (assistant as unknown as MutableRecord)[field];
       }
     }
     owner.conversation = conversation;
@@ -89,7 +134,7 @@ export function createConversationRepository({
   }
 
   /** Locate by IDs again on every operation; never trust a stale message object. */
-  function get(ref) {
+  function get(ref: TurnRef | null | undefined): TurnPair | null {
     if (!ref) return null;
     const key = keyFor(ref.conversationId, ref.assistantId);
     const owner = owners.get(key);
@@ -104,9 +149,9 @@ export function createConversationRepository({
     return pair;
   }
 
-  function changed(ref, pair, kind) {
+  function changed(ref: TurnRef, pair: TurnPair, kind: TurnChange['kind']): void {
     const owner = owners.get(keyFor(ref.conversationId, ref.assistantId));
-    owner.lastAssistant = clone(pair.assistant);
+    owner!.lastAssistant = clone(pair.assistant);
     try { onChange({ ref, ...pair, kind }); } catch { /* A view cannot roll back a committed mutation. */ }
   }
 
@@ -114,9 +159,8 @@ export function createConversationRepository({
    * Claim an existing (including optimistic) pair, or create a pair from user
    * and assistant inputs. runId is supplied by the Runner; turnId defaults to
    * the retained user's ID. Repeating begin for the same run is idempotent.
-   * @returns {TurnReference}
    */
-  function begin({ conversation, conversationId, turnId, runId, user, assistant, assistantId, mutationBaseIds } = {}) {
+  function begin({ conversation, conversationId, turnId, runId, user, assistant, assistantId, mutationBaseIds }: BeginTurnOptions = {}): TurnRef {
     if (typeof runId !== 'string' || !runId) throw new TypeError('runId is required.');
     if (turnId !== undefined && (typeof turnId !== 'string' || !turnId)) throw new TypeError('turnId must be a non-empty string.');
     if (user?.agentTask || assistant?.agent) throw new Error('浏览器任务使用独立的 Agent 回合适配器。');
@@ -139,10 +183,10 @@ export function createConversationRepository({
       const answerId = targetId || createId();
       if (answerId === userId || target.messages.some(item => item.id === answerId)) throw new Error('回答标识已被占用。');
       if (!question) {
-        question = { ...clone(user), id: userId, role: 'user', createdAt: user.createdAt || now(), status: 'complete' };
+        question = { ...clone(user), id: userId, role: 'user', createdAt: user.createdAt || now(), status: 'complete' } as Message;
         target.messages.push(question);
       }
-      const answer = { content: '', status: 'streaming', createdAt: now(), ...clone(assistant || {}), id: answerId, role: 'assistant' };
+      const answer: Message = { content: '', status: 'streaming', createdAt: now(), ...clone(assistant || {}), id: answerId, role: 'assistant' };
       target.messages.push(answer);
       pair = { conversation: target, user: question, assistant: answer };
     }
@@ -163,7 +207,7 @@ export function createConversationRepository({
     if (!sameRun) {
       if (pair.assistant.runId) {
         for (const field of MUTABLE_FIELDS) {
-          if (!['model', 'modelId', 'reasoningEffort', 'selectionUsed'].includes(field)) delete pair.assistant[field];
+          if (!['model', 'modelId', 'reasoningEffort', 'selectionUsed'].includes(field)) delete (pair.assistant as unknown as MutableRecord)[field];
         }
         pair.assistant.content = '';
       }
@@ -185,17 +229,17 @@ export function createConversationRepository({
   }
 
   /** Patch answer data only. undefined removes an allowed field. */
-  function update(ref, patch) {
+  function update(ref: TurnRef, patch: AssistantPatch): boolean {
     const pair = get(ref);
     if (!pair || pair.assistant.terminalRunId === ref.runId) return false;
     applyFields(pair.assistant, patch);
     pair.assistant.status = 'streaming';
-    pair.assistant.runRevision += 1;
+    pair.assistant.runRevision! += 1;
     changed(ref, pair, 'update');
     return true;
   }
 
-  function append(ref, { content = '', reasoning = '' } = {}) {
+  function append(ref: TurnRef, { content = '', reasoning = '' }: { content?: unknown; reasoning?: unknown } = {}): boolean {
     const pair = get(ref);
     if (!pair || pair.assistant.terminalRunId === ref.runId) return false;
     return update(ref, { content: (pair.assistant.content || '') + String(content),
@@ -203,14 +247,14 @@ export function createConversationRepository({
   }
 
   /** First complete/error/stopped result for the active run wins. */
-  function finish(ref, { status, ...patch } = {}) {
-    if (!TERMINAL_STATUSES.has(status)) throw new TypeError('Invalid terminal message status.');
+  function finish(ref: TurnRef, { status, ...patch }: AssistantPatch & { status?: TerminalMessageStatus } = {}): boolean {
+    if (!TERMINAL_STATUSES.has(status!)) throw new TypeError('Invalid terminal message status.');
     const pair = get(ref);
     if (!pair || pair.assistant.terminalRunId === ref.runId) return false;
     applyFields(pair.assistant, patch);
-    pair.assistant.status = status;
+    pair.assistant.status = status!;
     pair.assistant.terminalRunId = ref.runId;
-    pair.assistant.runRevision += 1;
+    pair.assistant.runRevision! += 1;
     delete pair.user.optimistic;
     delete pair.assistant.optimistic;
     delete pair.assistant.reasoningStartedAt;
@@ -221,10 +265,10 @@ export function createConversationRepository({
 
   /** Optional follow-up suggestions and illustrations may decorate a successful
    * result only. They never change the answer text, identity or terminal status. */
-  function decorate(ref, { suggestions, attachments, illustration, videoIllustration } = {}) {
+  function decorate(ref: TurnRef, { suggestions, attachments, illustration, videoIllustration }: Decoration = {}): boolean {
     const pair = get(ref);
     if (!pair || pair.assistant.status !== 'complete' || pair.assistant.terminalRunId !== ref.runId) return false;
-    const patch = {};
+    const patch: Decoration = {};
     if (suggestions !== undefined) {
       if (!Array.isArray(suggestions) || suggestions.some(value => typeof value !== 'string')) {
         throw new TypeError('suggestions must be an array of strings.');
@@ -246,57 +290,59 @@ export function createConversationRepository({
       patch.illustration = illustration;
     }
     if (!Object.keys(patch).length) return false;
-    if (Object.entries(patch).every(([key, value]) => JSON.stringify(pair.assistant[key] ?? null) === JSON.stringify(value))) return false;
-    for (const [key, value] of Object.entries(patch)) pair.assistant[key] = clone(value);
-    pair.assistant.runRevision += 1;
+    if (Object.entries(patch).every(([key, value]) => JSON.stringify(pair.assistant[key as keyof Decoration] ?? null) === JSON.stringify(value))) return false;
+    for (const [key, value] of Object.entries(patch)) (pair.assistant as unknown as MutableRecord)[key] = clone(value);
+    pair.assistant.runRevision! += 1;
     changed(ref, pair, 'decorate');
     return true;
   }
 
   /** Explicit retry preserves the established question/source folding rules. */
-  function retry({ conversation, conversationId, assistantId, runId, assistant = {} } = {}) {
+  function retry({ conversation, conversationId, assistantId, runId, assistant = {} }: RetryTurnOptions = {}): TurnRef {
     if (typeof runId !== 'string' || !runId) throw new TypeError('runId is required.');
     if (runReferences.has(runId)) throw new Error('重试必须使用新的执行标识。');
     const target = conversationFor(conversation, conversationId);
     const mutationBaseIds = target.messages.filter(item => !item.optimistic).map(item => item.id);
-    const replacement = { ...clone(assistant), id: assistant.id || createId(), role: 'assistant',
+    const replacement: Message = { ...clone(assistant), id: assistant.id || createId(), role: 'assistant',
       content: '', status: 'streaming', createdAt: assistant.createdAt || now() };
     if (target.messages.some(item => item.id === replacement.id)) throw new Error('重试必须使用新的回答标识。');
     const messages = messagesForRetry(target.messages, assistantId, replacement);
     if (!messages) throw new Error('这条回答不支持普通对话重试。');
-    target.messages = messages;
+    target.messages = messages as Message[];
     for (const [key, owner] of owners) {
-      if (owner.ref.conversationId === target.id && !messages.some(item => item.id === owner.ref.assistantId)) owners.delete(key);
+      if (owner.ref.conversationId === target.id && !(messages as Message[]).some(item => item.id === owner.ref.assistantId)) owners.delete(key);
     }
     return begin({ conversation: target, assistantId: replacement.id, runId, mutationBaseIds });
   }
 
-  function saveOptions(ref, pair) {
+  function saveOptions(ref: TurnRef, pair: TurnPair): Omit<SaveOptions, 'required'> {
     const owner = owners.get(keyFor(ref.conversationId, ref.assistantId));
     return { message: pair.assistant, isCurrent: () => Boolean(get(ref)),
-      turn: { userId: ref.userId, baseMessageIds: owner.baseMessageIds, messageIds: owner.messageIds } };
+      turn: { userId: ref.userId, baseMessageIds: owner!.baseMessageIds, messageIds: owner!.messageIds } };
   }
 
-  function save(ref, { required = false } = {}) {
+  function save(ref: TurnRef, { required = false } = {}): Promise<Conversation | null | undefined> {
     const pair = get(ref);
     if (!pair) return Promise.resolve(null);
     if (!saver?.save) throw new TypeError('A conversation saver is required.');
     return saver.save(pair.conversation, { required, ...saveOptions(ref, pair) });
   }
 
-  function schedule(ref) {
+  function schedule(ref: TurnRef): unknown {
     const pair = get(ref);
     if (!pair) return null;
     if (!saver?.schedule) throw new TypeError('A conversation saver is required.');
     return saver.schedule(pair.conversation, saveOptions(ref, pair));
   }
 
-  function reconcile(conversation) {
+  function reconcile<T extends Conversation | null | undefined>(conversation: T): T {
     for (const [key, owner] of owners) {
-      if (owner.ref.conversationId === conversation?.id && !reconcileOwner(owner, conversation)) owners.delete(key);
+      if (owner.ref.conversationId === conversation?.id && !reconcileOwner(owner, conversation!)) owners.delete(key);
     }
     return conversation;
   }
 
   return Object.freeze({ begin, get, update, append, finish, decorate, retry, save, schedule, reconcile });
 }
+
+export type ConversationRepository = ReturnType<typeof createConversationRepository>;

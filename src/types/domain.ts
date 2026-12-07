@@ -58,6 +58,7 @@ export interface PageContext extends PageTarget {
   title: string;
   text: string;
   capturedAt?: string;
+  visualCapturedAt?: string;
   bodyStatus?: 'read' | 'unavailable';
   chars?: number;
   truncated?: boolean;
@@ -156,12 +157,13 @@ export interface SelectionSource extends PageTarget {
   title?: string;
   context?: string;
   selectedAt?: string;
-  source?: 'conversation';
+  source?: 'page' | 'conversation';
   sourceVersion?: 1 | 2;
   messageId?: string;
   conversationId?: string;
   anchor?: { start: number; end: number };
   webpageSelection?: SelectionSource;
+  visuals?: { id: string; type: string; src: string; alt: string; title: string }[];
 }
 
 export interface PageCommandRequest {
@@ -204,7 +206,7 @@ interface AssistantSyncFields {
   errorMessage?: string;
   errorDetail?: string;
   errorCode?: string;
-  contextIssues?: { providerId: string; code: string }[];
+  contextIssues?: { providerId: string; code: string | number }[];
   tokenUsage?: unknown;
   videoNotesVersion?: 1;
   videoNotesOutcome?: 'notes' | 'scan-interrupted' | 'unavailable';
@@ -233,7 +235,10 @@ export interface Message extends AssistantSyncFields {
   selection?: SelectionSource | null;
   optimistic?: boolean;
   pageContextEnabled?: boolean;
+  researchEnabled?: boolean;
   readingPolicy?: ReadingPolicy;
+  readingOptions?: { version: 1 | 2; mode: ReadingMode; allowNetwork: boolean; networkPolicy?: string };
+  requestSource?: { version?: number; scope: string; topicId: string; label: string };
   pageCommand?: PageCommandRequest;
   preparationAction?: 'partial' | 'continue';
   agentTask?: boolean;

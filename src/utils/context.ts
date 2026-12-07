@@ -3,7 +3,7 @@ import type { TokenMessage } from './token-usage.ts';
 
 type ContextAttachment = (Attachment | { type: 'file'; name: string; dataUrl?: string }) & { text?: string; ephemeralScope?: string };
 type ConversationMessage = Omit<Message, 'attachments'> & { attachments?: ContextAttachment[]; researchEnabled?: boolean };
-type ContextConversation = Omit<Conversation, 'messages'> & { messages: ConversationMessage[] };
+type ContextConversation = Pick<Conversation, 'contextSummary'> & { messages: ConversationMessage[] };
 type RawPage = NonNullable<Parameters<typeof normalizePageContext>[0]> & { url: string; text: string; title: string; capturedAt?: string };
 type RequestOptions = { requireImages?: boolean; pendingUser?: ConversationMessage; imageGenerationAvailable?: boolean };
 type ContextUsageOptions = RequestOptions & { extraMessages?: TokenMessage[]; tools?: unknown[]; maxTokens?: number; additionalInputTokens?: number };

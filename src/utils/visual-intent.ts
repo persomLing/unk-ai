@@ -3,7 +3,7 @@ import type { PageContext } from '../types/domain.ts';
 
 type VisualPage = {
   title?: unknown;
-  figures?: ({ caption?: unknown; alt?: unknown; title?: unknown; type?: unknown } | null)[];
+  figures?: unknown[];
   visualSignal?: PageContext['visualSignal'];
 };
 
@@ -12,6 +12,8 @@ const PAGE_VISUAL_MENTION_CUES = /(?:截图|看图|看下图|图表|图片|界�
 const TEXT_ONLY_CUES = /(?:总结|概括|提炼|归纳|主要内容|核心观点|关键结论|讲了什么|翻译|润色|改写|引用|文字|正文|段落|代码|表格中的数据)/i;
 const PURE_TEXT_TRANSFORM_CUES = /^(?:请)?(?:帮我)?(?:把.*)?(?:翻译|润色|改写|纠错)/i;
 const OUTPUT_CHART_REQUEST_RE = /(?:用|以|配|附|画|绘|生成|输出|制作)[^，。！？；\n]{0,12}(?:核心)?(?:图表|折线图|柱状图|条形图|环形图|饼图|散点图|气泡图|雷达图|热力图|桑基图|树图|仪表盘|流程图|时序图|架构图|思维导图|图谱|echarts|mermaid|chart|graph)|(?:图表|折线图|柱状图|条形图|散点图|环形图|饼图|雷达图|热力图|桑基图|树图|流程图|时序图)[^，。！？；\n]{0,6}(?:呈现|展示|对比|可视化)/gi;
+
+type VisualFigure = { caption?: unknown; alt?: unknown; title?: unknown; type?: unknown };
 
 function text(value: unknown, limit = 500): string {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
@@ -55,7 +57,7 @@ export function needsVisualPreflight(question: unknown, page: VisualPage | null 
 }
 
 export function buildVisualDecisionPrompt(question: unknown, page: VisualPage | null | undefined): string {
-  const figures = (Array.isArray(page?.figures) ? page.figures : [])
+  const figures = (Array.isArray(page?.figures) ? page.figures as (VisualFigure | null)[] : [])
     .slice(0, 8)
     .map((figure, index) => {
       const label = text(figure?.caption || figure?.alt || figure?.title, 180) || '未命名图表';

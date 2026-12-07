@@ -2,6 +2,7 @@ import type {
   Attachment, BackgroundAssistantSnapshot, ImageAttachment, Message, PageCommandRequest,
   PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, SelectionSource, TurnRef,
 } from './domain.ts';
+import type { TokenMessage } from '../utils/token-usage.ts';
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -42,7 +43,7 @@ interface TextModelRun {
   request(options: {
     requestId: string;
     purpose: 'visual-decision' | 'video-frame-transcript' | 'video-summary';
-    messages: readonly unknown[];
+    messages: readonly TokenMessage[];
     signal?: AbortSignal;
     timeoutMs?: number;
     maxTokens?: number;
@@ -61,7 +62,7 @@ export interface VisualSlot {
 }
 
 interface AgentStartOptions extends InvocationOptions {
-  target?: (PageTarget & { id: number; url: string }) | null;
+  target?: (PageTarget & { id?: number }) | null;
   referenceImages?: ImageAttachment[];
   profile?: RequestProfile | null;
 }
@@ -151,7 +152,7 @@ interface PageCommandSnapshot<R extends PageCommandRequest> {
 
 interface PageCommandSubmission {
   attachments: Attachment[];
-  profile: RequestProfile;
+  profile: RequestProfile | null | undefined;
 }
 
 interface PageCommandPreparation extends PageCommandSubmission {
@@ -169,17 +170,17 @@ interface PageCommandPreparation extends PageCommandSubmission {
 
 interface ContextPreparationOptions {
   input: ContextInput;
-  messages: readonly unknown[];
+  messages: readonly TokenMessage[];
   contextWindow: number;
   maxTokens: number;
   signal: AbortSignal;
   ref: TurnRef;
-  profile: Pick<RequestProfile, 'endpointUrl' | 'model' | 'reasoningEffort'> & { id?: string };
+  profile: Pick<RequestProfile, 'endpointUrl' | 'model'> & { id?: string; reasoningEffort?: string };
   assertCurrent(): void;
   onProgress(progress: { completed: number; total: number; label?: string }): void;
   requestText(options: {
     requestId: string;
-    messages: readonly unknown[];
+    messages: readonly TokenMessage[];
     maxTokens: number;
     signal?: AbortSignal;
     retried?: boolean;
@@ -210,7 +211,7 @@ export interface PageCommandDescriptor<R extends PageCommandRequest = PageComman
   needsRead(user: Pick<Message, 'attachments' | 'preparationAction' | 'pageCommand'>): boolean;
   captureRetry(user: Message, options: {
     conversationId: string;
-    profile: RequestProfile;
+    profile: RequestProfile | null | undefined;
     preparationAction?: PreparationAction;
   }): PageCommandSnapshot<R>;
   prepare(request: R, options: PageCommandPreparation): Promise<PageCommandSnapshot<R> & {

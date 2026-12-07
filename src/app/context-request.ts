@@ -1,7 +1,12 @@
+import type { CollectedContextBlock } from './context-assembler.ts';
+import type { fitMessagesToBudget } from '../utils/context.ts';
+
+type RequestMessages = Parameters<typeof fitMessagesToBudget>[1];
+
 import { estimateMessagesTokens, trimTextToTokenBudget } from '../utils/context.js';
 import { inputTokenBudget } from '../utils/token-usage.js';
 
-export function providerContextMessage(block, maxTokens) {
+export function providerContextMessage(block: CollectedContextBlock, maxTokens?: number): { role: 'user'; content: string } {
   const heading = `[补充资料 ${JSON.stringify({ provider: block.providerId, source: block.source, truncated: block.truncated })}]\n`;
   const tag = block.trust === 'configured-skill' ? 'selected_skill' : 'reference_data';
   const wrapperCost = estimateMessagesTokens([{ role: 'user', content: `<${tag}>\n\n</${tag}>` }]);
@@ -10,7 +15,7 @@ export function providerContextMessage(block, maxTokens) {
   return { role: 'user', content: content ? `<${tag}>\n${content}\n</${tag}>` : '' };
 }
 
-export function requiredContextReserve(blocks, required = []) {
+export function requiredContextReserve(blocks: readonly CollectedContextBlock[] | null | undefined, required: readonly string[] = []): number {
   const ids = new Set(required);
   const necessary = (blocks || []).filter(block => ids.has(block.providerId));
   return necessary.length ? 64 + necessary.reduce((sum, block) => sum + estimateMessagesTokens([providerContextMessage(block)]), 0) : 0;
@@ -18,7 +23,7 @@ export function requiredContextReserve(blocks, required = []) {
 
 /** Optional data uses spare budget. Required data is reserved before history is
  * compressed/fitted, and is still checked here for complete inclusion. */
-export function appendProviderContext(messages, blocks, contextWindow, maxTokens = 0, { required = [] } = {}) {
+export function appendProviderContext(messages: RequestMessages, blocks: readonly CollectedContextBlock[] | null | undefined, contextWindow: number, maxTokens = 0, { required = [] }: { required?: readonly string[] } = {}): RequestMessages {
   const output = structuredClone(messages);
   let remaining = inputTokenBudget(contextWindow, maxTokens) - estimateMessagesTokens(output) - 64;
   const included = [];

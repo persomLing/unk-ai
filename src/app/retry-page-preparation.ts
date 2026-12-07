@@ -1,3 +1,37 @@
+import type { Conversation, Message, PageContext, ReplyPhase } from '../types/domain.ts';
+import type { ConversationDependencies, ConversationState } from './conversation-service.ts';
+import type { ModelRun } from './model-gateway.ts';
+import type { TurnRun } from './turn-runner.ts';
+import type { captureReadingHistory } from '../utils/reading-options.ts';
+
+type ActiveTab = NonNullable<Awaited<ReturnType<ConversationDependencies['browser']['queryActiveTab']>>>;
+type Browser = ConversationDependencies['browser'];
+type ReadingHistory = ReturnType<typeof captureReadingHistory>;
+type RetryMessage = Message & { readingOptions?: Parameters<typeof normalizeReadingOptions>[0] };
+type RetryContext = { target: ActiveTab | null; page: PageContext | null };
+type RetryPageDependencies = Pick<ConversationDependencies, 'browser' | 'readCurrentPageForRequest' | 'enhancePageReading' | 'retryTarget' | 'refreshRetry' | 'waitWithTimeout'> & {
+  state: Pick<ConversationState, 'conversation' | 'disablePageContext' | 'pendingPage'>;
+  modelFor(owner: TurnRun): ModelRun;
+  setAssistantPhase?(assistant: Message, phase: ReplyPhase): void;
+  getConversation?: () => Conversation | null | undefined;
+};
+interface RetryPagePreparation {
+  validateRetryPageTarget(question: RetryMessage, signal?: AbortSignal): Promise<ActiveTab | null>;
+  prepareRetryContext(question: RetryMessage, retainedPage: PageContext | null | undefined, signal: AbortSignal): Promise<RetryContext>;
+  refreshPageForRetry(conversation: Conversation, question: RetryMessage, assistant: Message, signal?: AbortSignal, preparedTarget?: ActiveTab | null, owner?: TurnRun | null, history?: ReadingHistory): Promise<void>;
+  retainedPageForRetry(conversation: Conversation | null | undefined, question: Message | null | undefined): PageContext | null;
+  needsPagePreparation(question: Message, retainedPage: PageContext | null | undefined): boolean | '' | undefined;
+}
+export type CaptureTargetBoundary = (options: Pick<Browser, 'queryActiveTab' | 'sendMessage'> & { bindDocument?: boolean; signal?: AbortSignal }) => Promise<ActiveTab | null>;
+export type PrepareReadingBoundary = (question: string, options: {
+  target: ActiveTab;
+  readingPolicy: ReturnType<typeof readingPolicyForRetry>;
+  signal?: AbortSignal;
+  readPage(options: { target?: ActiveTab | null; signal?: AbortSignal; timeoutMs?: number }): ReturnType<ConversationDependencies['readCurrentPageForRequest']>;
+  sendMessage: Browser['sendMessage'];
+  onPhase(phase: ReplyPhase): void;
+}) => Promise<PageContext | null>;
+
 import { awaitWithTimeout } from '../utils/abortable.js';
 import { pageSourceFor } from '../utils/turn-source.js';
 import { parseRepositoryUrl } from '../utils/repository-reader.js';
@@ -10,7 +44,7 @@ import { readingPolicyForRetry } from '../utils/reading-plan.js';
 import { assertPageTarget } from '../utils/page-target.js';
 import { normalizeReadingOptions } from '../utils/reading-options.js';
 
-const retryPageError = (message, code) => Object.assign(new Error(message), { code });
+const retryPageError = (message: string, code: string) => Object.assign(new Error(message), { code });
 const pageSwitchOffError = () => retryPageError(
   '页面读取已关闭，且本轮没有可核对的已读资料。请回到原页面并开启页面读取后重试，或回退提问改用普通问答。',
   'RETRY_PAGE_SWITCH_OFF',
@@ -33,12 +67,12 @@ export function createRetryPagePreparation({
   retryTarget,
   refreshRetry,
   waitWithTimeout = awaitWithTimeout,
-} = {}) {
+}: RetryPageDependencies = {} as RetryPageDependencies): RetryPagePreparation {
   if (!state) throw new TypeError('Retry page preparation requires state.');
   if (!browser?.queryActiveTab || !browser?.sendMessage) throw new TypeError('Retry page preparation requires browser ports.');
   if (typeof readCurrentPageForRequest !== 'function') throw new TypeError('Retry page preparation requires a page reader.');
 
-  async function validateRetryPageTarget(question, signal) {
+  async function validateRetryPageTarget(question: RetryMessage, signal?: AbortSignal): Promise<ActiveTab | null> {
     if (retryTarget) return retryTarget(question, signal);
     signal?.throwIfAborted();
     if (readingPolicyForRetry(question).scope === 'none' || question.pageContextEnabled === false
@@ -49,9 +83,9 @@ export function createRetryPagePreparation({
     if (state.disablePageContext) throw pageSwitchOffError();
     const originalUrl = normalizePageUrl(question.pageSource?.url);
     if (!originalUrl) throw new Error('这条提问没有记录页面来源，请针对当前页面重新提问。');
-    const target = await waitWithTimeout(capturePageTarget({
+    const target = await waitWithTimeout((capturePageTarget as CaptureTargetBoundary)({
       queryActiveTab: () => browser.queryActiveTab(),
-      sendMessage: message => browser.sendMessage(message), signal,
+      sendMessage: (message: object) => browser.sendMessage(message), signal,
     }), {
       signal, message: '获取重试页面超时，请重试。',
     });
@@ -60,7 +94,7 @@ export function createRetryPagePreparation({
       throw retryPageError('当前页面与这条提问的来源不同，请回到原页面并开启页面读取后重试，或回退提问改用普通问答。', 'RETRY_PAGE_TARGET_CHANGED');
     }
     try {
-      assertPageTarget(question.pageSource, target);
+      assertPageTarget(question.pageSource!, target);
     } catch (error) {
       if (error.code !== 'PAGE_CHANGED') throw error;
       throw retryPageError('当前页面与这条提问的来源不同，页面可能已切换或刷新。请回到原页面并开启页面读取后重试，或回退提问重新发送。', 'RETRY_PAGE_TARGET_CHANGED');
@@ -69,7 +103,7 @@ export function createRetryPagePreparation({
     return target;
   }
 
-  async function prepareRetryContext(question, retainedPage, signal) {
+  async function prepareRetryContext(question: RetryMessage, retainedPage: PageContext | null | undefined, signal: AbortSignal): Promise<RetryContext> {
     signal.throwIfAborted();
     if (retainedPage && state.disablePageContext) return { target: null, page: retainedPage };
     try {
@@ -85,7 +119,7 @@ export function createRetryPagePreparation({
     }
   }
 
-  async function refreshPageForRetry(conversation, question, assistant, signal, preparedTarget, owner, history) {
+  async function refreshPageForRetry(conversation: Conversation, question: RetryMessage, assistant: Message, signal?: AbortSignal, preparedTarget?: ActiveTab | null, owner?: TurnRun | null, history?: ReadingHistory): Promise<void> {
     if (refreshRetry) return refreshRetry(conversation, question, assistant, signal, preparedTarget);
     const target = preparedTarget === undefined ? await validateRetryPageTarget(question, signal) : preparedTarget;
     signal?.throwIfAborted();
@@ -96,12 +130,12 @@ export function createRetryPagePreparation({
     const content = question.displayContent || question.content || '';
     const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
     const readingPolicy = readingPolicyForRetry(question);
-    let page = await preparePageReading(content, {
+    let page = await (preparePageReading as unknown as PrepareReadingBoundary)(content, {
       target, readingPolicy: repository ? { ...readingPolicy, scope: 'page' } : readingPolicy, signal,
       readPage: ({ target: readTarget, signal: readSignal, timeoutMs }) => readCurrentPageForRequest(content, {
         target: readTarget, repository, signal: readSignal, timeoutMs,
       }),
-      sendMessage: message => browser.sendMessage(message),
+      sendMessage: (message: object) => browser.sendMessage(message),
       onPhase: phase => { if (!signal?.aborted) setAssistantPhase?.(assistant, phase); },
     });
     signal?.throwIfAborted();
@@ -135,7 +169,7 @@ export function createRetryPagePreparation({
     prepareRetryContext,
     refreshPageForRetry,
     retainedPageForRetry,
-    needsPagePreparation(question, retainedPage) {
+    needsPagePreparation(question: Message, retainedPage: PageContext | null | undefined) {
       return readingPolicyForRetry(question).scope !== 'none'
         && (question.pageContextEnabled === true || question.pageSource?.url)
         && !(retainedPage && state.disablePageContext);

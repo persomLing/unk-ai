@@ -1,3 +1,143 @@
+import type { RequestProfile } from '../types/domain.ts';
+import type { ProviderUsage } from '../utils/llm-client.ts';
+import type { TokenMessage } from '../utils/token-usage.ts';
+
+export type ModelPurpose = typeof MODEL_PURPOSES[number];
+type Timer = ReturnType<typeof setTimeout>;
+type ToolDefinition = Record<string, unknown>;
+type TimedUsage = ReturnType<typeof requestTokenUsage>;
+type AnswerUsage = TimedUsage & {
+  source?: 'provider';
+  estimatedUsed?: number;
+  calibrationRatio?: number;
+  providerUsage?: ProviderUsage & { inputTokens: number };
+};
+type ToolCompletion = Awaited<ReturnType<typeof streamChatToolCompletion>>;
+type StreamOptions = NonNullable<Parameters<typeof streamChatCompletion>[0]>;
+
+export interface ModelRequestOptions {
+  requestId: string;
+  purpose: ModelPurpose;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  timeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number | null;
+  reasoningEffort?: string;
+  messages?: readonly TokenMessage[];
+  tools?: ToolDefinition[];
+  toolChoice?: 'auto' | 'none';
+  onDelta?: StreamOptions['onDelta'];
+  onReasoning?: StreamOptions['onReasoning'];
+  query?: string;
+  maxResults?: number;
+  url?: string;
+  prompt?: string;
+  size?: string;
+  referenceImage?: unknown;
+  retried?: boolean;
+}
+
+type TransportRequest = Omit<Partial<ModelRequestOptions>, 'requestId' | 'purpose' | 'onDelta' | 'onReasoning' | 'retried'> & {
+  reasoningEnabled?: boolean;
+};
+type RunProfile = Partial<Pick<RequestProfile, typeof PROFILE_FIELDS[number]>>;
+
+interface TransportInput {
+  purpose: ModelPurpose;
+  profile: RunProfile;
+  request: TransportRequest;
+  signal: AbortSignal;
+  onDelta?: StreamOptions['onDelta'];
+  onReasoning?: StreamOptions['onReasoning'];
+  onUsage?: StreamOptions['onUsage'];
+  onDiagnostic?: StreamOptions['onDiagnostic'];
+}
+
+type PurposeResult<P extends ModelPurpose> =
+  P extends 'answer' ? string | ToolCompletion
+  : P extends 'agent-decision' ? Awaited<ReturnType<typeof requestAgentDecision>>
+  : P extends 'image-generation' ? Awaited<ReturnType<typeof requestImageGeneration>>
+  : P extends 'web-search' ? Awaited<ReturnType<typeof requestGatewayWebSearch>>
+  : P extends 'web-fetch' ? Awaited<ReturnType<typeof requestGatewayWebFetch>>
+  : string;
+
+export type ModelRequestResult<O extends ModelRequestOptions> =
+  O extends { purpose: 'answer'; tools: ToolDefinition[] } ? ToolCompletion
+  : O extends { purpose: 'answer' } ? 'tools' extends keyof O ? string | ToolCompletion : string
+  : PurposeResult<O['purpose']>;
+
+type TransportResult = PurposeResult<ModelPurpose>;
+type ModelTransport = (input: TransportInput) => TransportResult | PromiseLike<TransportResult>;
+
+type TransportTelemetry = Partial<Record<typeof DIAGNOSTIC_NUMBERS[number], number>> & {
+  status?: number;
+  reason?: string;
+  contentType?: string;
+  durationMs?: number;
+  type?: string;
+};
+type Diagnostics = Omit<TransportTelemetry, 'durationMs' | 'type'> & {
+  transportDurationMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  retried?: true;
+};
+
+export interface ModelEvent extends Diagnostics {
+  type: string;
+  conversationId?: string;
+  turnId?: string;
+  runId: string;
+  requestId: string;
+  purpose: ModelPurpose;
+  at: number;
+  durationMs: number;
+  errorCode?: string;
+  inputUsage?: TimedUsage | AnswerUsage;
+  providerUsage?: Readonly<ProviderUsage>;
+}
+
+type ModelObserver = (event: Readonly<ModelEvent>) => unknown;
+
+interface GatewayOptions {
+  transport?: ModelTransport;
+  clock?: { now?: () => number; setTimeout?: (callback: () => void, delay: number) => Timer; clearTimeout?: (timer: Timer) => void };
+  onEvent?: ModelObserver;
+}
+
+interface ModelRunOptions {
+  runId?: string;
+  profile?: RequestProfile | Partial<RequestProfile> | null;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  onEvent?: ModelObserver;
+  diagnosticContext?: { conversationId?: string; turnId?: string } | null;
+}
+
+interface FailureDetails {
+  name?: string;
+  message?: string;
+  status?: number;
+  networkFailure?: boolean;
+  retryAfterMs?: number;
+}
+
+interface RequestEntry {
+  id: string;
+  purpose: ModelPurpose;
+  fingerprint: string;
+  startedAt: number;
+  settled: boolean;
+  timer: Timer | null;
+  promise: Promise<TransportResult | undefined> | null;
+  inputUsage: TimedUsage | null;
+  providerUsage: ProviderUsage | null;
+  diagnostics: Diagnostics;
+  firstSignals: Set<string>;
+}
+
 import {
   IMAGE_SIZES,
   requestAgentDecision,
@@ -13,7 +153,7 @@ import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '.
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
-]);
+] as const);
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
   answer: 120000, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
@@ -23,53 +163,53 @@ export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
 
 const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
   'reasoningEnabled', 'reasoningEffort', 'supportsVision',
-  'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'];
+  'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'] as const;
 // These requests use small classification budgets by default. Video outlining
 // may explicitly use reasoning under the frozen model's supported settings.
 const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title']);
-const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', ...MODEL_FIELDS];
+const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', ...MODEL_FIELDS] as const;
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
   'fallback', 'body-started', 'body-completed', 'completed', 'failed', 'cancelled'].map(value => `transport.${value}`));
 const DIAGNOSTIC_REASONS = new Set(['complete', 'empty', 'reasoning-only', 'truncated', 'malformed', 'error-event',
   'rate-limit', 'unsupported-parameter', 'missing-body', 'http-error', 'network', 'stream-error', 'aborted', 'timeout']);
-const DIAGNOSTIC_NUMBERS = ['attempt', 'firstByteMs', 'firstReasoningMs', 'firstContentMs', 'byteCount', 'chunkCount', 'eventCount'];
+const DIAGNOSTIC_NUMBERS = ['attempt', 'firstByteMs', 'firstReasoningMs', 'firstContentMs', 'byteCount', 'chunkCount', 'eventCount'] as const;
 
-function notifyObserver(observer, event) {
+function notifyObserver(observer: ModelObserver | undefined, event: ModelEvent): void {
   if (typeof observer !== 'function') return;
   try { Promise.resolve(observer(event)).catch(() => {}); } catch { /* Diagnostics never control generation. */ }
 }
 
-function diagnosticFields(value) {
-  const fields = {};
+function diagnosticFields(value: TransportTelemetry | null | undefined): Diagnostics {
+  const fields: Diagnostics = {};
   for (const key of DIAGNOSTIC_NUMBERS) {
-    if (Number.isFinite(value?.[key]) && value[key] >= 0) fields[key] = Math.min(2147483647, Math.floor(value[key]));
+    if (Number.isFinite(value?.[key]) && value![key]! >= 0) fields[key] = Math.min(2147483647, Math.floor(value![key]!));
   }
-  if (Number.isInteger(value?.status) && value.status >= 100 && value.status <= 599) fields.status = value.status;
-  if (['text/event-stream', 'application/json', 'text/json', 'text/plain', 'text/html', 'other', 'missing'].includes(value?.contentType)) fields.contentType = value.contentType;
-  if (DIAGNOSTIC_REASONS.has(value?.reason)) fields.reason = value.reason;
-  if (Number.isFinite(value?.durationMs) && value.durationMs >= 0) fields.transportDurationMs = Math.min(86400000, Math.floor(value.durationMs));
+  if (Number.isInteger(value?.status) && value!.status! >= 100 && value!.status! <= 599) fields.status = value!.status;
+  if (['text/event-stream', 'application/json', 'text/json', 'text/plain', 'text/html', 'other', 'missing'].includes(value?.contentType!)) fields.contentType = value!.contentType;
+  if (DIAGNOSTIC_REASONS.has(value?.reason!)) fields.reason = value!.reason;
+  if (Number.isFinite(value?.durationMs) && value!.durationMs! >= 0) fields.transportDurationMs = Math.min(86400000, Math.floor(value!.durationMs!));
   return fields;
 }
 
-function freeze(value) {
+function freeze<T>(value: T): T {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
   Object.values(value).forEach(freeze);
   return Object.freeze(value);
 }
 
-function pick(source, fields) {
-  return Object.fromEntries(fields.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
+function pick<T extends object, K extends keyof T>(source: T, fields: readonly K[]): Pick<T, K> {
+  return Object.fromEntries(fields.filter(key => source[key] !== undefined).map(key => [key, source[key]])) as Pick<T, K>;
 }
 
-function errorWith(code, message, name = 'Error') {
+function errorWith(code: string, message: string, name = 'Error'): Error & { code: string } & FailureDetails {
   return Object.assign(new Error(message), { code, name });
 }
 
-function validId(id) {
+function validId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0 && id.length <= 200;
 }
 
-function redact(value, key) {
+function redact(value: unknown, key?: string | null): string {
   let text = String(value || '模型请求失败。');
   if (typeof key === 'string' && key.trim()) {
     text = text.split(key).join('[redacted]').split(key.trim()).join('[redacted]');
@@ -77,18 +217,18 @@ function redact(value, key) {
   return text.replace(/bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 1000);
 }
 
-function canonical(value) {
+function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])]));
 }
 
-function isContextLengthError(error) {
+function isContextLengthError(error: FailureDetails | null | undefined): boolean {
   const message = String(error?.message || error || '');
   return /context_length_exceeded|maximum context length|context window|prompt is too long|too many tokens|exceeds?\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:context|token|input)|input.*too long|tokens?\s+limit\s+exceeded|上下文.*(?:超|过长|上限)|超出.*上下文/i.test(message);
 }
 
-function safeFailure(error, key, purpose) {
+function safeFailure(error: FailureDetails | null | undefined, key?: string | null, purpose?: ModelPurpose) {
   const name = error?.name === 'AbortError' ? 'AbortError' : error?.name === 'TimeoutError' ? 'TimeoutError' : 'Error';
   const code = name === 'AbortError' ? 'ERR_MODEL_CANCELLED'
     : name === 'TimeoutError' ? 'ERR_MODEL_TIMEOUT'
@@ -96,24 +236,24 @@ function safeFailure(error, key, purpose) {
   const failure = errorWith(code, redact(error?.message || error, key), name);
   // A read-only capability adapter may fall back only after a confirmed HTTP
   // absence. Preserve the bounded status, never raw endpoints or error objects.
-  if (name === 'Error' && ['web-search', 'web-fetch', 'image-generation', 'illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary'].includes(purpose)
-    && Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) failure.status = error.status;
+  if (name === 'Error' && ['web-search', 'web-fetch', 'image-generation', 'illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary'].includes(purpose!)
+    && Number.isInteger(error?.status) && error!.status! >= 400 && error!.status! <= 599) failure.status = error!.status;
   if (name === 'Error' && purpose === 'video-summary') {
     if (error?.networkFailure === true) failure.networkFailure = true;
-    if (failure.status === 429 && Number.isSafeInteger(error?.retryAfterMs) && error.retryAfterMs >= 0) {
-      failure.retryAfterMs = Math.min(2147483647, error.retryAfterMs);
+    if (failure.status === 429 && Number.isSafeInteger(error?.retryAfterMs) && error!.retryAfterMs! >= 0) {
+      failure.retryAfterMs = Math.min(2147483647, error!.retryAfterMs!);
     }
   }
   return failure;
 }
 
-function cancellation(reason) {
+function cancellation(reason: FailureDetails | null | undefined) {
   return errorWith('ERR_MODEL_CANCELLED', reason?.message || String(reason || '模型请求已取消。'),
     reason?.name === 'TimeoutError' ? 'TimeoutError' : 'AbortError');
 }
 
 /** Keep existing SSE and Agent compatibility fallbacks at the transport layer. */
-export function createModelTransport({ fetchImpl } = {}) {
+export function createModelTransport({ fetchImpl }: { fetchImpl?: typeof fetch } = {}): ModelTransport {
   return ({ purpose, profile, request, signal, onDelta, onReasoning, onUsage, onDiagnostic }) => {
     const input = { ...profile, ...request, signal, onDiagnostic, ...(fetchImpl ? { fetchImpl } : {}) };
     if (purpose === 'answer') {
@@ -137,14 +277,14 @@ export function createModelGateway({
   transport = createModelTransport(),
   clock = {},
   onEvent: globalObserver,
-} = {}) {
+}: GatewayOptions = {}) {
   if (typeof transport !== 'function') throw new TypeError('Model transport must be a function.');
   if (globalObserver !== undefined && typeof globalObserver !== 'function') throw new TypeError('onEvent must be a function.');
   const now = clock.now || (() => Date.now());
-  const schedule = clock.setTimeout || ((callback, delay) => setTimeout(callback, delay));
-  const unschedule = clock.clearTimeout || (timer => clearTimeout(timer));
+  const schedule = clock.setTimeout || ((callback: () => void, delay: number) => setTimeout(callback, delay));
+  const unschedule = clock.clearTimeout || ((timer: Timer) => clearTimeout(timer));
 
-  function createRun({ runId, profile, signal: parentSignal, deadlineAt: runDeadline, onEvent, diagnosticContext } = {}) {
+  function createRun({ runId, profile, signal: parentSignal, deadlineAt: runDeadline, onEvent, diagnosticContext }: ModelRunOptions = {}) {
     if (!validId(runId)) throw new TypeError('A model run requires a stable runId.');
     if (!profile || typeof profile !== 'object') throw new TypeError('A model run requires a profile.');
     if (runDeadline !== undefined && !Number.isFinite(runDeadline)) throw new TypeError('Run deadlineAt must be finite.');
@@ -153,16 +293,16 @@ export function createModelGateway({
     const modelInfo = freeze(structuredClone(pick(config, MODEL_FIELDS)));
     // Optional effects outlive the active turn. Snapshot only their submitted
     // identity; these fields never enter provider requests or execution state.
-    const diagnosticOwner = Object.freeze(Object.fromEntries(['conversationId', 'turnId'].flatMap(key =>
-      validId(diagnosticContext?.[key]) ? [[key, redact(diagnosticContext[key], config.apiKey)]] : [])));
+    const diagnosticOwner = Object.freeze(Object.fromEntries((['conversationId', 'turnId'] as const).flatMap(key =>
+      validId(diagnosticContext?.[key]) ? [[key, redact(diagnosticContext![key], config.apiKey)]] : [])));
     const controller = new AbortController();
-    const requests = new Map();
-    const cancelFromParent = () => controller.abort(parentSignal.reason || errorWith('ERR_MODEL_CANCELLED', '模型运行已取消。', 'AbortError'));
+    const requests = new Map<string, RequestEntry>();
+    const cancelFromParent = () => controller.abort(parentSignal!.reason || errorWith('ERR_MODEL_CANCELLED', '模型运行已取消。', 'AbortError'));
     parentSignal?.addEventListener('abort', cancelFromParent, { once: true });
     if (parentSignal?.aborted) cancelFromParent();
-    let latestAnswerUsage = null;
+    let latestAnswerUsage: AnswerUsage | null = null;
 
-    function emit(type, entry, extra = {}) {
+    function emit(type: string, entry: RequestEntry, extra: Partial<ModelEvent> = {}): void {
       // Fixed metadata only: never expose provider config, request/response
       // bodies, credentials, raw errors or the model's reasoning to telemetry.
       const event = Object.freeze({ type, ...diagnosticOwner, runId: redact(runId, config.apiKey),
@@ -172,7 +312,8 @@ export function createModelGateway({
       notifyObserver(onEvent, event);
     }
 
-    function request(options = {}) {
+    function request<O extends ModelRequestOptions>(options: O): Promise<ModelRequestResult<O>>;
+    function request(options: ModelRequestOptions = {} as ModelRequestOptions): Promise<TransportResult | undefined> {
       const { requestId, purpose, signal, onDelta, onReasoning } = options;
       if (controller.signal.aborted) return Promise.reject(safeFailure(cancellation(controller.signal.reason), config.apiKey));
       if (runDeadline !== undefined && now() >= runDeadline) {
@@ -267,21 +408,21 @@ export function createModelGateway({
         return Promise.reject(new TypeError('Model request data must be serializable.'));
       }
       const existing = requests.get(requestId);
-      if (existing) return existing.fingerprint === fingerprint ? existing.promise
+      if (existing) return existing.fingerprint === fingerprint ? existing.promise!
         : Promise.reject(errorWith('ERR_MODEL_REQUEST_ID_REUSED', '相同 requestId 不可用于不同模型请求。'));
 
       const startedAt = now();
       const deadline = Math.min(startedAt + timeoutMs, runDeadline ?? Infinity, options.deadlineAt ?? Infinity);
       const requestController = new AbortController();
-      const entry = { id: requestId, purpose, fingerprint, startedAt, settled: false, timer: null, promise: null,
+      const entry: RequestEntry = { id: requestId, purpose, fingerprint, startedAt, settled: false, timer: null, promise: null,
         inputUsage: null, providerUsage: null,
         diagnostics: purpose === 'video-summary' && options.retried === true ? { retried: true } : {}, firstSignals: new Set() };
-      let resolveResult;
-      let rejectResult;
-      entry.promise = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
+      let resolveResult: (value: TransportResult | undefined) => void;
+      let rejectResult: (error: unknown) => void;
+      entry.promise = new Promise<TransportResult | undefined>((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
       requests.set(requestId, entry);
 
-      function settle(error, value) {
+      function settle(error: FailureDetails | null | undefined, value?: TransportResult): void {
         if (entry.settled) return;
         entry.settled = true;
         if (entry.timer !== null) unschedule(entry.timer);
@@ -294,13 +435,13 @@ export function createModelGateway({
             ...(safe.name === 'AbortError' ? { reason: 'aborted' } : safe.name === 'TimeoutError' ? { reason: 'timeout' } : {}) });
           rejectResult(safe);
         } else {
-          let completedExtra = {};
+          let completedExtra: Partial<ModelEvent> = {};
           if (purpose === 'answer' && entry.inputUsage && Number.isInteger(entry.providerUsage?.inputTokens)) {
-            const actualUsage = freeze(reconcileActualTokenUsage(entry.inputUsage, entry.providerUsage));
+            const actualUsage = freeze(reconcileActualTokenUsage(entry.inputUsage, entry.providerUsage as ProviderUsage & { inputTokens: number }));
             latestAnswerUsage = actualUsage;
-            if (Number.isInteger(entry.providerUsage.inputTokens)) entry.diagnostics.inputTokens = entry.providerUsage.inputTokens;
-            if (Number.isInteger(entry.providerUsage.outputTokens)) entry.diagnostics.outputTokens = entry.providerUsage.outputTokens;
-            if (Number.isInteger(entry.providerUsage.totalTokens)) entry.diagnostics.totalTokens = entry.providerUsage.totalTokens;
+            if (Number.isInteger(entry.providerUsage!.inputTokens)) entry.diagnostics.inputTokens = entry.providerUsage!.inputTokens;
+            if (Number.isInteger(entry.providerUsage!.outputTokens)) entry.diagnostics.outputTokens = entry.providerUsage!.outputTokens;
+            if (Number.isInteger(entry.providerUsage!.totalTokens)) entry.diagnostics.totalTokens = entry.providerUsage!.totalTokens;
             completedExtra = { inputUsage: actualUsage, providerUsage: freeze({ ...entry.providerUsage }) };
           }
           emit('model.request.completed', entry, completedExtra);
@@ -308,19 +449,19 @@ export function createModelGateway({
         }
       }
       const timeout = () => settle(errorWith('ERR_MODEL_TIMEOUT', '模型请求超时。', 'TimeoutError'));
-      const cancelRequest = () => settle(cancellation(signal.reason));
+      const cancelRequest = () => settle(cancellation(signal!.reason));
       const cancelRun = () => settle(cancellation(controller.signal.reason));
 
       const observes = typeof globalObserver === 'function' || typeof onEvent === 'function';
-      function onDiagnostic(event) {
-        if (entry.settled || controller.signal.aborted || signal?.aborted || now() >= deadline || !TRANSPORT_EVENTS.has(event?.type)) return;
-        const firstSignal = ['transport.first-content', 'transport.first-reasoning', 'transport.first-byte'].includes(event.type);
-        if (firstSignal && entry.firstSignals.has(event.type)) return;
-        if (firstSignal) entry.firstSignals.add(event.type);
+      function onDiagnostic(event: TransportTelemetry): void {
+        if (entry.settled || controller.signal.aborted || signal?.aborted || now() >= deadline || !TRANSPORT_EVENTS.has(event?.type!)) return;
+        const firstSignal = ['transport.first-content', 'transport.first-reasoning', 'transport.first-byte'].includes(event.type!);
+        if (firstSignal && entry.firstSignals.has(event.type!)) return;
+        if (firstSignal) entry.firstSignals.add(event.type!);
         Object.assign(entry.diagnostics, diagnosticFields(event));
         emit(`model.${event.type}`, entry);
       }
-      function firstOutput(kind, args) {
+      function firstOutput(kind: "content" | "reasoning", args: readonly unknown[]): void {
         if (observes && args.slice(0, 2).some(value => typeof value === 'string' && value.length > 0)) {
           const field = kind === 'reasoning' ? 'firstReasoningMs' : 'firstContentMs';
           onDiagnostic({ type: `transport.first-${kind}`, [field]: Math.max(0, now() - startedAt) });
@@ -358,7 +499,7 @@ export function createModelGateway({
       return entry.promise;
     }
 
-    function cancel(reason) {
+    function cancel(reason?: Error | string): void {
       parentSignal?.removeEventListener('abort', cancelFromParent);
       controller.abort(reason instanceof Error ? reason : errorWith('ERR_MODEL_CANCELLED', reason || '模型运行已取消。', 'AbortError'));
     }
@@ -370,3 +511,7 @@ export function createModelGateway({
 
   return Object.freeze({ createRun });
 }
+
+export type ModelGateway = ReturnType<typeof createModelGateway>;
+export type ModelRun = ReturnType<ModelGateway['createRun']>;
+export type ModelInfo = ModelRun['modelInfo'];

@@ -1,3 +1,41 @@
+import type { Conversation, RequestProfile } from '../types/domain.ts';
+import type { createModelGateway } from './model-gateway.js';
+
+type ModelGateway = ReturnType<typeof createModelGateway>;
+type ModelRun = ReturnType<ModelGateway['createRun']>;
+type CompressionConversation = Conversation;
+type CompressionPage = Parameters<typeof contextUsageFor>[2];
+type CompressionState = {
+  compressing?: boolean;
+  compressionController?: AbortController | null;
+  config?: { contextLength?: number | null };
+};
+type CompressionOptions = {
+  manual?: boolean;
+  signal?: AbortSignal;
+  profile?: RequestProfile | null;
+  modelRun?: ModelRun;
+  reserveTokens?: number;
+  page?: CompressionPage;
+  contextWindow?: number;
+};
+type CompressionEvent =
+  | { type: 'composer' }
+  | { type: 'settled'; beforeAssistantId?: string | null }
+  | { type: 'notice'; message: string; kind?: 'error'; conversationId?: string; persistence?: 'requested' };
+type CompressionDependencies = {
+  state: CompressionState;
+  modelGateway: ModelGateway;
+  profileFor: () => RequestProfile | null | undefined;
+  save: (conversation: CompressionConversation) => unknown;
+  onEvent?: (event: CompressionEvent) => void;
+  createId?: () => string;
+  now?: () => string;
+  setTimer?: typeof globalThis.setTimeout;
+  clearTimer?: typeof globalThis.clearTimeout;
+  timeoutMs?: number;
+};
+
 import { contextUsageFor, contextWindowFor, trimTextToTokenBudget } from '../utils/context.js';
 import { applyTokenCalibration, calibrationFromMessage } from '../utils/token-usage.js';
 import { awaitWithAbort } from '../utils/abortable.js';
@@ -10,30 +48,30 @@ import { compressionSource, compressionChunks, compressionTranscript, compressio
  */
 export function createContextService({ state, modelGateway, profileFor, save,
   onEvent = () => {}, createId = () => crypto.randomUUID(), now = () => new Date().toISOString(),
-  setTimer = setTimeout, clearTimer = clearTimeout, timeoutMs = 60000 }) {
+  setTimer = setTimeout, clearTimer = clearTimeout, timeoutMs = 60000 }: CompressionDependencies) {
   let requestSequence = 0;
-  let disposed = false, activeController = null;
-  const emit = event => { if (!disposed) { try { onEvent(event); } catch {} } };
-  async function compress(conversation, beforeAssistantId, { manual = false, signal, profile: suppliedProfile, modelRun,
-    reserveTokens, page: requestedPage, contextWindow: suppliedWindow } = {}) {
+  let disposed = false, activeController: AbortController | null = null;
+  const emit = (event: CompressionEvent) => { if (!disposed) { try { onEvent(event); } catch {} } };
+  async function compress(conversation: CompressionConversation | null | undefined, beforeAssistantId: string | null | undefined, { manual = false, signal, profile: suppliedProfile, modelRun,
+    reserveTokens, page: requestedPage, contextWindow: suppliedWindow }: CompressionOptions = {}): Promise<boolean> {
     if (disposed) return false;
     signal?.throwIfAborted();
     if (state.compressing || !conversation) return false;
-    let controller = null, timeout = null, connection = null;
+    let controller: AbortController | null = null, timeout: ReturnType<typeof setTimeout> | null = null, connection: ModelRun | null = null;
     const cancel = () => controller?.abort(signal?.reason);
     try {
       const profile = structuredClone(suppliedProfile || profileFor());
       if (!profile) return false;
       const contextWindow = suppliedWindow || contextWindowFor(profile, state.config);
       const rawUsage = contextUsageFor(conversation, beforeAssistantId,
-        requestedPage === undefined ? conversation.pageContext : requestedPage, contextWindow, {
+        requestedPage === undefined ? conversation.pageContext as CompressionPage : requestedPage, contextWindow, {
           maxTokens: profile.maxTokens,
           imageGenerationAvailable: Boolean(profile.imageProfile?.model),
           additionalInputTokens: Math.max(0, Number(reserveTokens || 0) - Number(profile.maxTokens || 0)),
         });
-      const calibration = calibrationFromMessage(conversation, { modelId: profile.model, beforeAssistantId });
+      const calibration = calibrationFromMessage(conversation, { modelId: profile.model, beforeAssistantId: beforeAssistantId! });
       const usage = applyTokenCalibration(rawUsage, calibration);
-      const lastRealOverThreshold = Boolean(calibration && calibration.actualInputTokens >= usage.threshold);
+      const lastRealOverThreshold = Boolean(calibration && calibration.actualInputTokens! >= usage.threshold);
       if (!manual && !usage.shouldCompress && !lastRealOverThreshold) return false;
       const source = compressionSource(conversation, beforeAssistantId, contextWindow, profile.maxTokens);
       if (!source.length) {
@@ -46,11 +84,11 @@ export function createContextService({ state, modelGateway, profileFor, save,
       state.compressing = true;
       state.compressionController = controller;
       activeController = controller;
-      timeout = setTimer(() => controller.abort(new DOMException('历史整理超时。', 'TimeoutError')), timeoutMs);
+      timeout = setTimer(() => controller!.abort(new DOMException('历史整理超时。', 'TimeoutError')), timeoutMs);
       emit({ type: 'composer' });
       const assertOwner = () => {
         signal?.throwIfAborted();
-        controller.signal.throwIfAborted();
+        controller!.signal.throwIfAborted();
         if (state.compressionController !== controller) throw new DOMException('本次整理已被替换。', 'AbortError');
       };
       assertOwner();
@@ -73,7 +111,7 @@ export function createContextService({ state, modelGateway, profileFor, save,
       assertOwner();
       conversation.contextSummary = { ...mergeContextSummary(conversation.contextSummary, source, usage, now()),
         text: trimTextToTokenBudget(text || fallbackCompression(source), summaryBudget) };
-      const saveFailed = error => emit({ type: 'notice', kind: 'error', conversationId: conversation.id,
+      const saveFailed = (error: { message?: string } | null | undefined) => emit({ type: 'notice', kind: 'error', conversationId: conversation.id,
         message: `摘要已用于本次对话，但保存未完成：${error?.message || '保存调度失败。'}` });
       try {
         // A scheduled timer or unresolved promise is not a durable-save receipt.
