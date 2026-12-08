@@ -1,23 +1,28 @@
 import type { Conversation, Message, PageTarget, TurnRef } from '../../../types/domain.ts';
 import type { UnavailableVideo, VideoRequest } from './video-request.ts';
 
-type FrameAction = 'scan' | 'partial' | 'continue';
+type FrameAction = NonNullable<Message['preparationAction']>;
 type Recovery = { partial: boolean; continue: boolean };
 type RecoveryRef = Omit<Pick<TurnRef, 'conversationId' | 'userId' | 'turnId'>, 'turnId'> & { turnId?: string };
 type GetRecovery = (ref: RecoveryRef, offer?: UnavailableVideo) => Recovery | null;
-type FrameActionState = { actions: FrameAction[]; hideRetry?: true; request?: VideoRequest; prompt?: string };
+type FrameActionState = { actions: FrameAction[]; hideRetry?: true; request?: VideoRequest };
+type FrameOfferOwner = Pick<TurnRef, 'conversationId' | 'assistantId' | 'runId'>;
+type FrameRunEvent = { type: string; status?: string; conversationId?: string | null; assistantId?: string | null; runId?: string | null };
+type FrameConfirmation = { confirmed: boolean; remember: boolean };
 type FrameActionPorts = {
   dialog: HTMLDialogElement; getConversation(): Conversation | null | undefined;
   getState(): { ready?: boolean; busy?: boolean; supportsVision?: boolean; pageEnabled?: boolean; pagePreference?: boolean; target?: PageTarget | null };
-  getRecovery: GetRecovery; submit(text: string, options: { pageCommand: VideoRequest; commandId: string }): unknown;
-  regenerate(assistantId: string, options: { preparationAction: NonNullable<Message['preparationAction']> }): unknown;
-  leaveAgent(): void; notify(message: string, tone: 'error'): void; createId(): string;
+  queryActiveTarget(): Promise<PageTarget | null>;
+  getRecovery: GetRecovery;
+  regenerate(assistantId: string, options: { preparationAction: FrameAction }): unknown;
+  leaveAgent(): void; notify(message: string, tone: 'error'): void;
 };
 
 import { assertPageTarget } from '../../../utils/page-target.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { captureVideoRequest, hasVideoTranscript, validateVideoResult } from './video-request.ts';
 import { canScanFrames } from './video-scan-protocol.ts';
-import { VIDEO_NOTES_LABEL, VIDEO_FRAME_LABEL } from './video-notes-command.ts';
+import { VIDEO_FRAME_LABEL } from './video-notes-command.ts';
 
 const LABELS = Object.freeze({ scan: VIDEO_FRAME_LABEL, partial: '先用已扫描画面整理', continue: '继续扫描' });
 
@@ -37,8 +42,7 @@ function frameActionState(message: Message | null | undefined, conversation: Con
     if (message.status !== 'complete' || message.videoNotesOutcome !== 'unavailable') return null;
     const offer = validateVideoResult(message.videoFrameOffer, request.target);
     if (offer.kind !== 'unavailable' || !canScanFrames(offer.reason)) return null;
-    return { actions: ['scan'], request: captureVideoRequest({ ...request, frameFallback: true, frameOffer: offer }),
-      prompt: user.displayContent && user.displayContent !== VIDEO_NOTES_LABEL ? user.displayContent : VIDEO_FRAME_LABEL };
+    return { actions: ['scan'], request: captureVideoRequest({ ...request, frameFallback: true, frameOffer: offer }) };
   } catch { return null; }
 }
 
@@ -47,8 +51,31 @@ export function videoFrameActionsFor(message: Message | null | undefined, conver
   return state ? { hideRetry: state.hideRetry, buttons: state.actions.map(action => ({ action: `video-frame-${action}`, label: LABELS[action] })) } : null;
 }
 
-export function createVideoFrameActions({ dialog, getConversation, getState, getRecovery, submit, regenerate, leaveAgent, notify, createId }: FrameActionPorts) {
-  let pending = false, disposed = false;
+function matchesLatestOffer(conversation: Conversation | null | undefined, owner: FrameOfferOwner): boolean {
+  const latest = conversation?.messages.at(-1);
+  return conversation?.id === owner.conversationId && latest?.role === 'assistant' && latest.id === owner.assistantId
+    && latest.runId === owner.runId && latest.terminalRunId === owner.runId && latest.status === 'complete'
+    && latest.videoNotesVersion === 1 && latest.videoNotesOutcome === 'unavailable' && Boolean(latest.videoFrameOffer);
+}
+
+function scanConsentKey(offer?: UnavailableVideo): string | null {
+  const video = offer?.video;
+  if (video?.bvid) return `bvid:${video.bvid}`;
+  return video?.aid ? `aid:${video.aid}` : null;
+}
+
+function assertScanTarget(expected: PageTarget, observed: PageTarget | null | undefined): void {
+  assertPageTarget({ tabId: expected.tabId, url: expected.url }, observed ?? {});
+  if (observed?.documentId) assertPageTarget(expected, observed);
+}
+
+export function createVideoFrameActions({ dialog, getConversation, getState, queryActiveTarget, getRecovery, regenerate,
+  leaveAgent, notify }: FrameActionPorts) {
+  const autoConsentKeys = new Set<string>();
+  const autoTriggeredIds = new Set<string>();
+  const lifetime = new AbortController();
+  let pending = false;
+
   function capture(conversation: Conversation | null | undefined, assistantId: string, action: FrameAction) {
     const message = conversation?.messages.find(item => item.id === assistantId);
     const data = frameActionState(message, conversation, getRecovery);
@@ -58,35 +85,85 @@ export function createVideoFrameActions({ dialog, getConversation, getState, get
     if (!state.supportsVision) throw new Error('请先在设置中配置并选择支持图片输入的视觉模型。');
     if (action === 'scan') {
       if (!state.pageEnabled) throw new Error('请回到原视频并开启“基于当前页”。');
-      assertPageTarget({ tabId: data.request!.target!.tabId, url: data.request!.target!.url }, state.target || {});
-      if (state.target!.documentId) assertPageTarget(data.request!.target!, state.target!);
+      assertScanTarget(data.request!.target!, state.target);
     } else if (action === 'continue' && !state.pagePreference) throw new Error('请先开启“基于当前页”，再继续扫描。');
     return { data, runId: message!.runId };
   }
 
-  function confirm(action: FrameAction): Promise<boolean> {
+  async function verifyActiveTarget(target: PageTarget): Promise<void> {
+    const observed = await awaitWithTimeout(queryActiveTarget(), { signal: lifetime.signal, timeoutMs: 3000 });
+    assertScanTarget(target, observed);
+  }
+
+  function confirm(action: FrameAction): Promise<FrameConfirmation> {
     dialog.querySelector('h2')!.textContent = LABELS[action];
     dialog.querySelector<HTMLElement>('[data-frame-consent-scan]')!.hidden = action === 'partial';
     dialog.querySelector<HTMLElement>('[data-frame-consent-resume]')!.hidden = action !== 'continue';
+    const remember = dialog.querySelector<HTMLElement>('[data-frame-consent-remember]')!;
+    const checkbox = remember.querySelector('input')!;
+    remember.hidden = action !== 'scan';
+    checkbox.checked = false;
     dialog.returnValue = '';
-    dialog.showModal();
-    return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'start'), { once: true }));
+    return new Promise((resolve, reject) => {
+      const close = () => resolve({ confirmed: dialog.returnValue === 'start', remember: action === 'scan' && checkbox.checked });
+      dialog.addEventListener('close', close, { once: true });
+      try { dialog.showModal(); }
+      catch (error) { dialog.removeEventListener('close', close); reject(error); }
+    });
   }
 
-  async function activate(assistantId: string, action: FrameAction) {
-    if (pending || disposed) return;
+  async function activate(assistantId: string, action: FrameAction, automatic?: FrameOfferOwner) {
+    if (pending || lifetime.signal.aborted) return;
     pending = true;
+    let reportError = !automatic;
     try {
       const original = getConversation();
+      if (automatic && !matchesLatestOffer(original, automatic)) return;
       const initial = capture(original, assistantId, action);
-      if (!await confirm(action) || disposed || getConversation()?.id !== original!.id) return;
-      const { data, runId } = capture(getConversation(), assistantId, action);
-      if (runId !== initial.runId) return;
+      const target = action === 'scan' ? initial.data.request!.target! : null;
+      const key = action === 'scan' ? scanConsentKey(initial.data.request?.frameOffer) : null;
+      const currentConversation = () => {
+        const current = getConversation();
+        if (lifetime.signal.aborted || current?.id !== original?.id || (automatic && !matchesLatestOffer(current, automatic))) return null;
+        const message = current?.messages.find(item => item.id === assistantId);
+        return message && message.runId === initial.runId ? current : null;
+      };
+      if (target) {
+        await verifyActiveTarget(target);
+        const current = currentConversation();
+        if (!current) return;
+        assertPageTarget(target, capture(current, assistantId, action).data.request!.target!);
+      }
+      reportError = true;
+      const choice = key && autoConsentKeys.has(key) ? null : await confirm(action);
+      if (choice?.confirmed === false || !currentConversation()) return;
+      if (target && choice) await verifyActiveTarget(target);
+      const current = currentConversation();
+      if (!current) return;
+      const { data } = capture(current, assistantId, action);
+      if (target) assertPageTarget(target, data.request!.target!);
+      if (key && choice?.remember) autoConsentKeys.add(key);
       leaveAgent();
-      if (action === 'scan') await submit(data.prompt!, { pageCommand: data.request!, commandId: createId() });
-      else await regenerate(assistantId, { preparationAction: action });
-    } catch (error) { if (!disposed) notify((error as Error).message || '无法开始画面识别。', 'error'); }
+      await regenerate(assistantId, { preparationAction: action });
+    } catch (error) { if (reportError && !lifetime.signal.aborted) notify((error as Error).message || '无法开始画面识别。', 'error'); }
     finally { pending = false; }
   }
-  return Object.freeze({ activate, dispose() { disposed = true; if (dialog.open) dialog.close(); } });
+
+  function onTerminal({ type, status, conversationId, assistantId, runId }: FrameRunEvent) {
+    if (lifetime.signal.aborted || type !== 'run:terminal' || status !== 'completed' || !conversationId || !assistantId || !runId) return;
+    const id = JSON.stringify([conversationId, assistantId, runId]);
+    if (autoTriggeredIds.has(id)) return;
+    autoTriggeredIds.add(id);
+    const owner = { conversationId, assistantId, runId };
+    if (!matchesLatestOffer(getConversation(), owner)) return;
+    // The unavailable reply emits its terminal event before releasing the submission lock.
+    queueMicrotask(() => { void activate(assistantId, 'scan', owner); });
+  }
+
+  return Object.freeze({ activate, onTerminal, dispose() {
+    lifetime.abort();
+    autoConsentKeys.clear();
+    autoTriggeredIds.clear();
+    if (dialog.open) dialog.close();
+  } });
 }

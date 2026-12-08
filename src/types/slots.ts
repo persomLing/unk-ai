@@ -149,7 +149,7 @@ export type ContextProviderDescriptor = ContextProviderPolicy & (
   | { collect?: never; create(lifetime: CapabilityLifetime): Awaitable<{ apiVersion?: 1; collect: CollectContext }> }
 );
 
-type PreparationAction = 'partial' | 'continue';
+type PreparationAction = NonNullable<Message['preparationAction']>;
 
 interface PageCommandSnapshot<R extends PageCommandRequest> {
   request: R;
@@ -220,6 +220,7 @@ export interface PageCommandDescriptor<R extends PageCommandRequest = PageComman
     conversationId: string;
     profile: RequestProfile | null | undefined;
     preparationAction?: PreparationAction;
+    assistant?: Pick<Message, 'videoFrameOffer'>;
   }): PageCommandSnapshot<R>;
   prepare(request: R, options: PageCommandPreparation): Promise<PageCommandSnapshot<R> & {
     reply?: BackgroundAssistantSnapshot & { content: string };

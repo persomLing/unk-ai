@@ -2260,12 +2260,14 @@ videoNotesEntry = createVideoNotesEntry({
 const videoFrameActions = createVideoFrameActions({
   dialog: $<HTMLDialogElement>('#video-frame-dialog')!, getConversation: () => state.conversation,
   getRecovery: application.videoFrameRecovery,
+  queryActiveTarget: () => chrome.tabs.query({ active: true, currentWindow: true })
+    .then(([tab]) => tab ? { tabId: tab.id, url: tab.url } : null),
   getState: () => ({ ready: state.ready, pageEnabled: !state.disablePageContext, pagePreference: state.pageContextPreference,
     target: state.activePageSignal, supportsVision: activeChatProfile()?.supportsVision === true,
     busy: Boolean(state.generatingId || state.isSubmitting || state.compressing || state.preparingAttachments
       || historyMutationBusy || agentTaskRestart.isPending() || agentSlot?.isBusy()) }),
-  submit: application.conversations.sendMessage, regenerate: application.conversations.regenerate,
-  leaveAgent: () => { if (agentSlot?.isMode()) agentSlot.setMode(false); }, notify: toast, createId: makeId,
+  regenerate: application.conversations.regenerate,
+  leaveAgent: () => { if (agentSlot?.isMode()) agentSlot.setMode(false); }, notify: toast,
 });
 videoTimestampNavigation = createVideoTimestampNavigation({ root: messagesElement,
   getConversation: () => state.conversation, getPlaybackTarget: () => state.activePageSignal as VideoTarget | null,
@@ -2534,6 +2536,7 @@ application.subscribe((event: SidepanelApplicationEvent) => {
     }
     renderConversation(); refreshContextUsage(); void refreshHistory().catch(() => {});
   } else if (event.type === 'run:terminal') {
+    videoFrameActions.onTerminal(event);
     if (state.conversation?.id === event.conversationId) {
       syncReadingCompanion(undefined, event as SidepanelApplicationEvent & { status: string });
       renderConversation(); refreshContextUsage();

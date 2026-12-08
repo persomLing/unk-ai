@@ -42,7 +42,7 @@ type Tab = PageTarget & { id?: number; title?: string; favIconUrl?: string; wind
 type ReadingOptions = ReturnType<typeof readingOptionsAtSubmission>;
 type ReadingHistory = ReturnType<typeof captureReadingHistory>;
 type DraftSource = ReturnType<typeof normalizeDraftSource>;
-type RetryAction = 'partial' | 'continue';
+type RetryAction = NonNullable<Message['preparationAction']>;
 type CommandRequest = Omit<PageCommandRequest, 'target'> & { frameFallback?: boolean; target?: Tab };
 type Command = PageCommandDescriptor<CommandRequest>;
 type CommandResult = Awaited<ReturnType<Command['prepare']>>;
@@ -1093,7 +1093,8 @@ export function createConversationService(deps: ConversationDependencies) {
         // Refuse unknown versions before replacing any existing answer, and
         // capture a private copy before the retry's first asynchronous wait.
         commandProfile = structuredClone(profileFor(modelId, effort));
-        const snapshot = command.captureRetry(originalQuestion, { conversationId: conversation.id, preparationAction, profile: commandProfile });
+        const snapshot = command.captureRetry(originalQuestion, { conversationId: conversation.id, preparationAction,
+          profile: commandProfile, assistant: conversation.messages[retryIndex] });
         commandRequest = snapshot.request;
         commandAttachments = snapshot.attachments;
         preparationAction = snapshot.preparationAction;

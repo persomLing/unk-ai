@@ -266,7 +266,7 @@ export interface Message extends AssistantSyncFields {
   readingOptions?: { version: 1 | 2; mode: ReadingMode; allowNetwork: boolean; networkPolicy?: string };
   requestSource?: { version?: number; scope: string; topicId: string; label: string };
   pageCommand?: PageCommandRequest;
-  preparationAction?: 'partial' | 'continue';
+  preparationAction?: 'scan' | 'partial' | 'continue';
   agentTask?: boolean;
   agent?: AgentTurn;
 }

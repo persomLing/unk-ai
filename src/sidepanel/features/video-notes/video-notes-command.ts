@@ -107,8 +107,9 @@ export function createVideoNotesCommand({ readTranscript, scanVideo, now = Date.
       throw videoError('VIDEO_FRAME_VISION_REQUIRED', '请先配置并选择支持图片输入的视觉模型，再从画面识别字幕。');
     }
     if (!run.ref) throw retryMissing();
-    const previous = preparationAction ? checkpoint.get(run.ref, fixed.frameOffer!) : null;
-    if (preparationAction && !previous) throw retryMissing();
+    const reuseCheckpoint = preparationAction === 'partial' || preparationAction === 'continue';
+    const previous = reuseCheckpoint ? checkpoint.get(run.ref, fixed.frameOffer!) : null;
+    if (reuseCheckpoint && !previous) throw retryMissing();
     const clearStoppedCheckpoint = () => {
       if (run.signal.reason?.name === 'AbortError' && checkpoint.get(run.ref, fixed.frameOffer!) === previous) checkpoint.clear();
     };
@@ -169,15 +170,22 @@ export function createVideoNotesCommand({ readTranscript, scanVideo, now = Date.
     },
     assistantFields: Object.freeze({ videoNotesVersion: 1 }),
     needsRead: user => !user?.pageCommand?.rejectionReason && !hasVideoTranscript(user?.attachments) && user?.preparationAction !== 'partial',
-    captureRetry(user, { conversationId, preparationAction, profile } = {} as Parameters<PageCommandDescriptor<VideoRequest>['captureRetry']>[1]) {
+    captureRetry(user, { conversationId, preparationAction, profile, assistant } = {} as Parameters<PageCommandDescriptor<VideoRequest>['captureRetry']>[1]) {
       const request = captureVideoRequest(user?.pageCommand);
-      if (request.rejectionReason) return { request, attachments: [] };
+      if (request.rejectionReason && preparationAction !== 'scan') return { request, attachments: [] };
       assertVideoIllustrationConfigured(request, profile);
+      if (preparationAction === 'scan') {
+        const offer = request.frameFallback || request.rejectionReason ? null : validateVideoResult(assistant?.videoFrameOffer, request.target);
+        if (offer?.kind !== 'unavailable' || !canScanFrames(offer.reason)) {
+          throw videoError('VIDEO_DATA_INVALID', '这条消息没有可用的画面扫描资料，请回原视频重新读取。');
+        }
+        return { request: captureVideoRequest({ ...request, frameFallback: true, frameOffer: offer }), attachments: [], preparationAction };
+      }
       const transcript = selectedVideoTranscript(user?.attachments);
       if (transcript) sameEvidence(request, transcript);
       if (request.frameFallback && !transcript) {
         const available = recovery({ conversationId, turnId: user.turnId, userId: user.id }, request.frameOffer);
-        if (!['partial', 'continue'].includes(preparationAction!) || !available?.[preparationAction!]) throw retryMissing();
+        if (!preparationAction || !available?.[preparationAction]) throw retryMissing();
         return { request, attachments: [], preparationAction };
       }
       return { request, attachments: transcript ? [isMultiVideoTranscript(transcript) ? createVideoBundleAttachment(transcript) : createVideoAttachment(transcript)] : [] };
