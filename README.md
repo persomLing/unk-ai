@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.10-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.11-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.10**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.11**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -65,7 +65,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.10.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.11.zip`。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。
@@ -88,14 +88,14 @@ npm run build
 
 1. 点击工具栏图标或按 **Alt + U** 打开侧栏，从历史区底部进入 **设置**。
 2. 在「本地数据」选择保存文件夹，再到「账号与接入」选择使用自配 API 或登录 UNK AI 账户。API 接入要填写服务地址与密钥、添加模型、测试并保存。账户登录使用管理员提供的服务地址、账号与密码，登录后自动同步模型。
-3. 普通知识或独立附件问题先关闭 **基于当前页**，阅读网页时开启；B 站视频先选好分 P，再点击「＋ → 视频笔记」，无需再按发送。
+3. 普通知识或独立附件问题先关闭 **基于当前页**，阅读网页时开启。整理 B 站视频时，选好分 P，点击「＋ → 视频笔记」，核对草稿后发送。
 
 需要分享时使用顶栏下载菜单；需要围绕某段回答继续讨论时，选中正文使用引用或单独追问。
 
 ## 模型与数据
 
 - **模型能力要求**：图片理解需要视觉模型，联网问答与基金研究需要模型服务支持流式工具调用。Token 数值为容量估算，不能直接用来计算账单。
-- **视频字幕与画面识别**：视频笔记优先读取平台字幕，当前支持 B 站普通视频。B 站提示无字幕轨或字幕为空时，可确认「从画面识别字幕」——它独立采样原视频、不跳转播放器，需要支持图片输入的模型；结果不是完整字幕或语音转写。
+- **视频字幕与画面识别**：视频笔记优先读取 B 站普通视频的平台字幕。当前视频无字幕轨或字幕为空时，如已选视觉模型并保持页面读取，可确认画面识别并在原回合成稿。画面识别独立采样原视频，保持播放器状态，笔记会标明采样范围。
 - **聊天生图与视频配图**：在设置中选择默认生图模型后，点击「＋ → 生成图片」输入描述，或发送 `生图：一只蓝色小猫` 即可调用生图服务。点击已有配图的「引用生图」可带一张参考图继续生成（需要服务支持 `/images/edits`）。视频笔记的「截帧」独立解码原视频分片，视觉模型审阅通过的截图插在对应段落，观看可继续且配图保留实际比例。未选择默认生图模型时，明确的生图指令会在发送前提示配置，视频配图仅可选择关闭或截帧；文字问答、图片理解与画面字幕识别不需要生图模型。
 - **数据流向与本地备份**：发送时，本轮使用的问题、历史、页面资料、附件、字幕或 Skill 内容会交给你配置的模型服务。会话可写入所选本地目录；备份时请一起保留 `conversations/` 和 `images/`，配置、API Key 与技能库保存在当前浏览器中。
 
