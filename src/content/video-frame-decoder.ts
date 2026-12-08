@@ -74,16 +74,26 @@ export function readSegmentIndex(buffer: ArrayBuffer, track: Pick<VideoStreamTra
 export function readAvcSegment(init: ArrayBuffer, media: ArrayBuffer, codec: string): { config: VideoDecoderConfig; samples: Sample[]; timestamp(sample: Sample): number; readSample(index: number): Sample } {
   const file = createFile(true);
   parseBuffer(file, init.slice(0));
-  if (!file.moov || file.getBox('pssh')) throw unsupported();
+  const movieTimescale = file.moov?.mvhd?.timescale ?? 0;
+  if (!Number.isFinite(movieTimescale) || movieTimescale <= 0 || file.getBox('pssh')) throw unsupported();
   const tracks = file.getInfo().videoTracks;
   if (tracks?.length !== 1 || tracks[0]!.codec.toLowerCase() !== codec.toLowerCase()) throw unsupported();
   const info = tracks[0]!, track = file.getTrackById(info.id), entries = track.mdia.minf.stbl.stsd.entries;
   if (entries.length !== 1 || entries[0]!.type !== 'avc1' || !(entries[0] as AvcEntry).avcC || (entries[0] as AvcEntry).sinf
     || Math.min(info.video!.width, info.video!.height) < 16 || Math.max(info.video!.width, info.video!.height) > 4096) throw unsupported();
   const edits = track.edts?.elst?.entries || [];
-  if (edits.length > 1 || (edits.length && (edits[0]!.media_time < 0 || edits[0]!.media_rate_integer !== 1
-    || edits[0]!.media_rate_fraction !== 0))) throw unsupported();
-  const timestamp = (sample: Sample): number => Math.round((sample.cts - (edits[0]?.media_time || 0)) * 1e6 / sample.timescale);
+  if (edits.length > 2) throw unsupported();
+  const playback = edits.at(-1);
+  if (playback && (playback.media_time < 0 || playback.media_rate_integer !== 1 || playback.media_rate_fraction !== 0)) throw unsupported();
+  const mediaOffset = playback?.media_time ?? 0;
+  let emptyDelayUs = 0;
+  if (edits.length === 2) {
+    const empty = edits[0]!;
+    // Empty edits use the movie clock. The playback offset uses the sample clock.
+    emptyDelayUs = empty.segment_duration * 1e6 / movieTimescale;
+    if (empty.media_time !== -1 || !Number.isFinite(emptyDelayUs) || emptyDelayUs < 0 || emptyDelayUs > 5_000_000) throw unsupported();
+  }
+  const timestamp = (sample: Sample): number => Math.round((sample.cts - mediaOffset) * 1e6 / sample.timescale + emptyDelayUs);
   const avcConfig = new DataStream();
   (entries[0] as AvcEntry).avcC!.write(avcConfig);
   const description = new Uint8Array(avcConfig.buffer, 8);
