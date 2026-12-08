@@ -2,11 +2,10 @@ import type { ImageAttachment, TurnRef } from '../../../types/domain.ts';
 import type { ConversationRepository } from '../../../app/conversation-repository.ts';
 import type { ModelGateway, ModelRun } from '../../../app/model-gateway.ts';
 import type { TurnEvent } from '../../../app/turn-runner.ts';
-import type { IllustrationInfo, IllustrationItem, IllustrationJob } from './illustration-lifecycle.ts';
+import type { IllustrationInfo, IllustrationItem, IllustrationJob, IllustrationPatch, IllustrationPersistence } from './illustration-lifecycle.ts';
 
 type PartialPlan = { illustrate?: boolean; prompt?: unknown; size?: string; caption?: unknown; anchor?: unknown };
 type IllustrationRepository = Pick<ConversationRepository, 'get' | 'decorate' | 'schedule'>;
-type DecorationPatch = NonNullable<Parameters<IllustrationRepository['decorate']>[1]>;
 
 interface IllustrationOptions {
   repository?: IllustrationRepository;
@@ -14,6 +13,7 @@ interface IllustrationOptions {
   getConfig?: () => Parameters<typeof requestProfile>[0];
   makeId?: () => string;
   isCurrent?: (ref: TurnRef) => boolean;
+  persist?: IllustrationPersistence;
 }
 
 type IllustrationEvent = Omit<Partial<TurnEvent>, 'type'> & { type?: string };
@@ -87,13 +87,13 @@ function explicitlyRequestsIllustration(value: unknown): boolean {
  * runs, never owns the main reply, and only decorates the matching complete
  * message with a generated image attachment. Video notes use a separate flow. */
 export function createImageIllustration({ repository, modelGateway, getConfig,
-  makeId = () => crypto.randomUUID(), isCurrent = () => true }: IllustrationOptions = {}) {
+  makeId = () => crypto.randomUUID(), isCurrent = () => true, persist }: IllustrationOptions = {}) {
   if (!repository || !modelGateway || typeof getConfig !== 'function') {
     throw new TypeError('Image illustration requires a repository, gateway and config getter.');
   }
   const processed = new Set<string>();
   let disposed = false;
-  const scope = createIllustrationScope({ repository, isCurrent, onCancel(job) {
+  const scope = createIllustrationScope({ repository, isCurrent, persist, onCancel(job) {
     const info = job.owned()?.assistant.illustration as IllustrationInfo | null | undefined;
     if (info?.status === 'generating') commit(job, { illustration: { ...info, status: 'cancelled', reason: 'cancelled',
       items: info.items!.map(item => item.status === 'loading' ? { ...item, status: 'cancelled', reason: 'cancelled' } : item) } });
@@ -104,17 +104,14 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
     while (processed.size > HISTORY_LIMIT) processed.delete(processed.values().next().value!);
   }
 
-  function commit(job: IllustrationJob, patch: DecorationPatch): boolean {
-    if (!job.owned()) return false;
-    if (!repository!.decorate(job.ref, patch)) return true;
-    try { repository!.schedule(job.ref); }
+  function commit(job: IllustrationJob, patch: IllustrationPatch): boolean {
+    try { return job.commit(patch); }
     catch (error) {
       const info = job.owned()?.assistant.illustration as IllustrationInfo | null | undefined;
       repository!.decorate(job.ref, { illustration: { ...info, ...illustrationFailure(error as Parameters<typeof illustrationFailure>[0], 'save'),
         items: (info?.items || []).map(item => item.status === 'loading' ? { ...item, status: 'unavailable', reason: 'save-failed' } : item) } });
       return false;
     }
-    return true;
   }
 
   async function illustrate(ref: TurnRef): Promise<void> {
@@ -127,7 +124,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
     const question = initial.user.displayContent || initial.user.content || '';
     if (!explicitlyRequestsIllustration(question) || parseDirectImageCommand(question)) return;
     if (HAS_STRUCTURED_VISUAL_RE.test(content) && !RASTER_IMAGE_REQUEST_RE.test(question)) return;
-    const job = scope.open(ref, content);
+    const job = scope.open(ref, initial);
     let effect: ModelRun | undefined, profile: ReturnType<typeof requestProfile> | undefined, phase = 'plan';
     try {
       profile = requestProfile(getConfig!());
@@ -150,12 +147,11 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
       phase = 'generate';
       const image = await awaitWithAbort(effect.request({ requestId: 'image-1', purpose: 'image-generation',
         prompt: illustrationGenerationPrompt(plan.prompt, plan.layout), size: illustrationGenerationSize(plan.size, plan.layout) }), job.signal);
-      const pair = job.read();
-      if (!pair) return;
+      if (!job.read()) return;
       if (!safeAttachmentDataUrl(image?.dataUrl)) throw new Error('生图服务没有返回可显示的图片。');
       const attachment: ImageAttachment = { id, type: 'image', name: plan.caption, placement, illustrationLayout: plan.layout,
         ...illustrationDimensions(image), dataUrl: image.dataUrl, generated: true };
-      commit(job, { attachments: [...(pair.assistant.attachments || []), attachment],
+      commit(job, { attachments: [attachment],
         illustration: { ...illustration, status: 'complete', embedded: 1,
           items: [{ ...illustration.items[0]!, status: 'complete' }] } });
     } catch (error) {
@@ -173,7 +169,10 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
   }
 
   function handle(event: IllustrationEvent | null | undefined): void {
-    if (event?.type === 'run:started') { scope.cancel(); return; }
+    if (event?.type === 'run:started' || event?.type === 'run:bound') {
+      if (event.conversationId) scope.cancelConversation(event.conversationId);
+      return;
+    }
     if (disposed || event?.type !== 'run:terminal' || event.status !== 'completed' || event.mode !== 'chat') return;
     const { conversationId, turnId, runId, assistantId, userId } = event;
     if (!conversationId || !turnId || !runId || !assistantId || !userId) return;

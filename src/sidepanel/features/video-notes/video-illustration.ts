@@ -1,7 +1,7 @@
-import type { AssistantPatch, ConversationRepository } from '../../../app/conversation-repository.ts';
+import type { ConversationRepository } from '../../../app/conversation-repository.ts';
 import type { ModelGateway, ModelRun } from '../../../app/model-gateway.ts';
 import type { ImageAttachment, IllustrationLayout, IllustrationPlacement, RequestProfile, TurnRef } from '../../../types/domain.ts';
-import type { IllustrationInfo, IllustrationItem, IllustrationJob } from '../illustration/illustration-lifecycle.ts';
+import type { IllustrationInfo, IllustrationItem, IllustrationJob, IllustrationPatch, IllustrationPersistence } from '../illustration/illustration-lifecycle.ts';
 import type { ReadyVideo, VideoCue, VideoMetadata, VideoRequest, VideoTranscript } from './video-request.ts';
 import type { VideoStill, VideoStillInput } from './video-scan-protocol.ts';
 
@@ -34,6 +34,7 @@ type VideoIllustrationPorts = {
   captureFrame: (options: VideoStillInput, control: { signal: AbortSignal }) => Promise<unknown>;
   makeId?(): string;
   isCurrent?: (ref: TurnRef) => boolean;
+  persist?: IllustrationPersistence;
   captureTimeoutMs?: number;
   now?(): number;
   recordDiagnostic?: Parameters<typeof safeDiagnostic>[0];
@@ -61,6 +62,7 @@ import { validateVideoStill, VIDEO_STILL_TIMEOUT_MS } from './video-scan-protoco
 
 export const MAX_VIDEO_FRAME_ITEMS = 8;
 const MAX_GENERATE_ITEMS = 3;
+const MAX_GENERATE_CONCURRENCY = 4;
 const PLAN_TIMEOUT_MS = 30000;
 const PLAN_BATCH_TIMEOUT_MS = 25000;
 const PLAN_TOTAL_TIMEOUT_MS = 90000;
@@ -523,14 +525,15 @@ function generationPrompt(description: string) {
 }
 
 export function createVideoIllustration({ repository, modelGateway, getConfig, captureFrame,
-  makeId = () => crypto.randomUUID(), isCurrent = () => true, captureTimeoutMs = VIDEO_STILL_TIMEOUT_MS + 1000,
+  makeId = () => crypto.randomUUID(), isCurrent = () => true, persist, captureTimeoutMs = VIDEO_STILL_TIMEOUT_MS + 1000,
   now = Date.now, recordDiagnostic }: VideoIllustrationPorts = {} as VideoIllustrationPorts) {
   if (!repository || !modelGateway || typeof getConfig !== 'function' || typeof captureFrame !== 'function') {
     throw new TypeError('Video illustration requires a repository, gateway, config getter and capture port.');
   }
   const processed = new Set<string>();
+  const generationSlots = new Set<Promise<void>>();
   let disposed = false;
-  const scope = createIllustrationScope({ repository, isCurrent, onCancel(job) {
+  const scope = createIllustrationScope({ repository, isCurrent, persist, onCancel(job) {
     const info = job.owned()?.assistant.videoIllustration as ProgressInfo | undefined;
     if (info?.status === 'generating') commit(job, { videoIllustration: { ...info, status: 'cancelled', reason: 'cancelled',
       items: info.items.map(item => item.status === 'loading' ? { ...item, status: 'cancelled', reason: 'cancelled' } : item) } });
@@ -541,17 +544,27 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
     while (processed.size > HISTORY_LIMIT) processed.delete(processed.values().next().value!);
   }
 
-  function commit(job: IllustrationJob, patch: AssistantPatch) {
-    if (!job.owned()) return false;
-    if (!repository.decorate(job.ref, patch)) return true;
-    try { repository.schedule(job.ref); }
+  function commit(job: IllustrationJob, patch: IllustrationPatch) {
+    try { return job.commit(patch); }
     catch (error) {
       const info = job.owned()?.assistant.videoIllustration as ProgressInfo | undefined;
       repository.decorate(job.ref, { videoIllustration: { ...info, ...illustrationFailure(error as FrameError, 'save'),
         items: (info?.items || []).map(item => item.status === 'loading' ? { ...item, status: 'unavailable', reason: 'save-failed' } : item) } });
       return false;
     }
-    return true;
+  }
+
+  async function withGenerationSlot(signal: AbortSignal, generate: () => Promise<void>): Promise<boolean> {
+    while (generationSlots.size >= MAX_GENERATE_CONCURRENCY && !signal.aborted) {
+      try { await awaitWithAbort(Promise.race(generationSlots), signal); }
+      catch (error) { if (!signal.aborted) throw error; }
+    }
+    if (signal.aborted) return false;
+    let release!: () => void;
+    const slot = new Promise<void>(resolve => { release = resolve; });
+    generationSlots.add(slot);
+    try { await generate(); return true; }
+    finally { generationSlots.delete(slot); release(); }
   }
 
   async function planAcrossBatches({ batches, allCues, cueIndexMap, allCueMap, cited, citedIds, notes, mode, transcript,
@@ -663,7 +676,7 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
     if (mode !== 'frame' && mode !== 'generate') return;
     if (initial.assistant.videoIllustration || initial.assistant.attachments?.some(item => (item as ImageAttachment)?.videoFrame || (item as ImageAttachment)?.videoGenerated)) return;
     const content = initial.assistant.content;
-    const job = scope.open(ref, content);
+    const job = scope.open(ref, initial);
     const unavailable = (reason: string) => commit(job, { videoIllustration: { version: 1, status: 'unavailable', mode, reason, items: [] } });
     let effect: ModelRun | undefined, reviewEffect: ModelRun | undefined, profile: RequestProfile | null | undefined;
     try {
@@ -697,8 +710,9 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
       const batches = buildTranscriptBatches(cues, citedIds, batchChars);
       const maxItems = mode === 'frame' ? MAX_VIDEO_FRAME_ITEMS : MAX_GENERATE_ITEMS;
       const runOptions = { signal: job.signal, diagnosticContext: { conversationId: ref.conversationId, turnId: ref.turnId } };
+      const generationDeadline = mode === 'generate' ? now() + IMAGE_TURN_TIMEOUT_MS : undefined;
       effect = modelGateway.createRun({ ...runOptions, runId: `${ref.runId}:video-illustration`, profile,
-        ...(mode === 'generate' ? { deadlineAt: now() + IMAGE_TURN_TIMEOUT_MS } : {}) });
+        deadlineAt: generationDeadline });
       if (!commit(job, { videoIllustration: { version: 1, status: 'generating', mode, phase: 'planning', items: [] } }) || !job.read()) return;
 
       let planned: PlanCandidate[] | null;
@@ -769,8 +783,7 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
       const skipped: SkippedItem[] = [], warnings: { reason: string }[] = [];
       let embedded = 0, haltCapture = '';
       const progress = (attachment?: ImageAttachment) => {
-        const pair = job.read();
-        if (!pair) return false;
+        if (!job.read()) return false;
         const loading = items.some(item => item.status === 'loading');
         const failed = skipped.some(item => item.reason !== 'not-needed');
         let status = 'complete';
@@ -780,17 +793,14 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
           ...(status === 'complete' && embedded === 0 ? { reason: 'not-needed' } : {}),
           embedded, items, ...(skipped.length ? { skipped } : {}), ...(warnings.length ? { warnings } : {}) };
         return commit(job, { videoIllustration,
-          ...(attachment ? { attachments: [...(pair.assistant.attachments || []), attachment] } : {}) });
+          ...(attachment ? { attachments: [attachment] } : {}) });
       };
       if (!progress()) return;
-      for (let index = 0; index < plan.length; index++) {
-        if (!job.read()) return;
-        const item = plan[index]!;
-        const outcome = await resolveItem(item, cueMap.get(item.cueId) as CueWithPause, transcript, job, reviewEffect || effect, profile, haltCapture, cues, cueIndexMap, () => {
-          items[index] = { ...items[index]!, kind: 'generated', videoGenerated: true };
-          return progress();
-        });
-        if (outcome === null) return;
+      const itemEffect = reviewEffect || effect, itemProfile = profile;
+      const resolve = (item: PlannedItem) => resolveItem(item, cueMap.get(item.cueId) as CueWithPause, transcript,
+        job, itemEffect, itemProfile, haltCapture, cues, cueIndexMap);
+      const publish = (index: number, outcome: FrameOutcome) => {
+        if (!job.read()) return false;
         if (outcome.stopCapture) {
           haltCapture = outcome.skipped!.reason;
           if (outcome.sourceWarning) warnings.push({ reason: haltCapture });
@@ -804,7 +814,35 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
           items[index] = { ...items[index]!, status: 'unavailable', reason: outcome.skipped!.reason,
             ...(outcome.skipped!.message ? { message: outcome.skipped!.message } : {}) };
         }
-        if (!progress(outcome.attachment)) return;
+        return progress(outcome.attachment);
+      };
+      if (mode === 'generate') {
+        const stopDispatch = new AbortController();
+        const deadline = AbortSignal.timeout(Math.max(0, generationDeadline! - now()));
+        const waiting = AbortSignal.any([job.signal, stopDispatch.signal, deadline]);
+        let fatal: SkippedItem | undefined;
+        await Promise.all(plan.map(async (item, index) => {
+          const started = await withGenerationSlot(waiting, async () => {
+            if (!job.read()) { stopDispatch.abort(); return; }
+            const outcome = await resolve(item);
+            if (!outcome) { stopDispatch.abort(); return; }
+            const failure = outcome.skipped;
+            if (!fatal && failure && (failure.reason === 'no-image-model' || failure.httpStatus === 401 || failure.httpStatus === 403)) {
+              fatal = failure;
+              stopDispatch.abort();
+            }
+            if (!publish(index, outcome)) stopDispatch.abort();
+          });
+          if (started) return;
+          if (fatal) publish(index, { skipped: { ...fatal, cueId: item.cueId } });
+          else if (deadline.aborted) publish(index, { skipped: { cueId: item.cueId, reason: 'generate-timeout' } });
+        }));
+      } else {
+        for (const [index, item] of plan.entries()) {
+          if (!job.read()) return;
+          const outcome = await resolve(item);
+          if (!outcome || !publish(index, outcome)) return;
+        }
       }
     } catch (error) {
       if (!job.signal.aborted && job.owned()) {
@@ -821,17 +859,17 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
     }
   }
 
-  async function resolveItem(item: PlannedItem, cue: CueWithPause, transcript: VideoTranscript, job: IllustrationJob, effect: ModelRun, profile: RequestProfile, haltCapture: string, allCues: CueWithPause[], cueIndexMap: CueIndex, onGenerate: () => boolean): Promise<FrameOutcome | null> {
+  async function resolveItem(item: PlannedItem, cue: CueWithPause, transcript: VideoTranscript, job: IllustrationJob, effect: ModelRun, profile: RequestProfile, haltCapture: string, allCues: CueWithPause[], cueIndexMap: CueIndex): Promise<FrameOutcome | null> {
     if (item.preferred === 'generate') {
       if (!selectedImageModel(getConfig())) return { skipped: { cueId: item.cueId, reason: 'no-image-model' } };
-      return generateForItem(item, job, effect, profile, onGenerate);
+      return generateForItem(item, job, effect, profile);
     }
     if (haltCapture) return { skipped: { cueId: item.cueId, reason: haltCapture } };
     return captureAndReview(item, cue, transcript, job, effect, allCues, cueIndexMap);
   }
 
-  async function generateForItem(item: PlannedItem, job: IllustrationJob, effect: ModelRun, profile: RequestProfile, onGenerate: () => boolean): Promise<FrameOutcome | null> {
-    if (!job.read() || !onGenerate()) return null;
+  async function generateForItem(item: PlannedItem, job: IllustrationJob, effect: ModelRun, profile: RequestProfile): Promise<FrameOutcome | null> {
+    if (!job.read()) return null;
     let image;
     try {
       image = await awaitWithAbort(effect.request({ requestId: `generate-${item.cueId}`, purpose: 'image-generation',
@@ -909,7 +947,10 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
   }
 
   function handle(event: IllustrationEvent | null | undefined) {
-    if (event?.type === 'run:started') { scope.cancel(); return; }
+    if (event?.type === 'run:started' || event?.type === 'run:bound') {
+      if (event.conversationId) scope.cancelConversation(event.conversationId);
+      return;
+    }
     if (disposed || event?.type !== 'run:terminal' || event.status !== 'completed' || event.mode !== 'chat') return;
     const { conversationId, turnId, runId, assistantId, userId } = event;
     if (!conversationId || !turnId || !runId || !assistantId || !userId) return;

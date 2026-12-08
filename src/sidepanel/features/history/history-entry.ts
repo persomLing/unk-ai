@@ -9,7 +9,6 @@ type ConversationSaver = Pick<ReturnType<typeof createConversationSaver>, 'flush
 type Awaitable<T> = T | PromiseLike<T>;
 type BasicAgent = { isBusy(): boolean };
 type NavigationApplication = {
-  cancelIllustrations(): unknown;
   repository: { reconcile(conversation: Conversation): unknown };
   reconcileIllustrations(conversation: Conversation): unknown;
   reconcileBackgroundRun?(conversation: Conversation): unknown;
@@ -78,7 +77,6 @@ export function createHistoryEntry<Storage extends DirectoryInfo>({
       return;
     }
     const application = getApplication();
-    application.cancelIllustrations();
     const selectionChats = getSelectionChats();
     const floatingChat = typeof selectionChats === 'undefined' ? null
       : [...selectionChats].find(chat => chat.conversationId === id);
@@ -116,7 +114,6 @@ export function createHistoryEntry<Storage extends DirectoryInfo>({
       return null;
     }
     const application = getApplication();
-    application.cancelIllustrations();
     return historyNavigation.run(async operation => {
       visualPreparation.cancel();
       let storageInfo = await operation.read(getDirectoryInfo());

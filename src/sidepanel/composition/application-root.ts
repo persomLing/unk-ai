@@ -1,6 +1,7 @@
 import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, ProviderConfig, RequestProfile } from '../../types/domain.ts';
 import type { AgentSlot, ContextProviderDescriptor } from '../../types/slots.ts';
 import type { loadConversation as loadStoredConversation, saveConversationByStorage, updateConversationByStorage } from '../../utils/conversation-store.ts';
+import type { IllustrationPersistence } from '../features/illustration/illustration-lifecycle.ts';
 
 type ServiceDependencies = Parameters<typeof createConversationService>[0];
 type ModelGateway = ReturnType<typeof createModelGateway>;
@@ -33,6 +34,7 @@ interface SaveOptions {
 }
 interface ConversationSaver {
   enqueue<T>(operation: () => T | PromiseLike<T>): Promise<T>;
+  flush?(): void;
   schedule(conversation: Conversation, options?: SaveOptions): unknown;
   save(conversation: Conversation, options?: SaveOptions): Promise<Conversation | null | undefined>;
 }
@@ -101,7 +103,7 @@ import { createChatService } from '../../app/chat-service.ts';
 import { createContextService } from '../../app/context-service.ts';
 import { createContextAssembler } from '../../app/context-assembler.ts';
 import { createModelGateway } from '../../app/model-gateway.ts';
-import { createApplicationDiagnostics } from '../../utils/diagnostic-observer.ts';
+import { createApplicationDiagnostics, diagnosticFailure, safeDiagnostic } from '../../utils/diagnostic-observer.ts';
 import { readSourcesForPage } from '../../utils/research-context.ts';
 import { createResearchToolSession } from '../features/web-research/research-tools.ts';
 import { createFundToolSession } from '../features/fund-mode/fund-answer-loop.ts';
@@ -112,7 +114,7 @@ import { createVideoNotesCommand } from '../features/video-notes/video-notes-com
 import { readVideoTranscript as readTranscriptFromPort } from '../features/video-notes/video-reading-client.ts';
 import { captureVideoStill, scanVideoPage } from '../features/video-notes/video-scan-client.ts';
 import { createVideoIllustration } from '../features/video-notes/video-illustration.ts';
-import { settleInterruptedIllustrations } from '../features/illustration/illustration-lifecycle.ts';
+import { mergeIllustrationPatch, settleInterruptedIllustrations } from '../features/illustration/illustration-lifecycle.ts';
 import { createImageReply } from '../features/illustration/image-reply.ts';
 import { createConversationAutoTitle } from '../features/history/conversation-auto-title.ts';
 import { directImageForMessage } from '../../utils/image-generation-command.ts';
@@ -256,6 +258,40 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   const getIllustrationConfig = () => ({ ...state.config,
     selectedModelId: state.selectedModelId || state.config?.selectedModelId,
     selectedEffort: state.selectedEffort || state.config?.selectedEffort });
+  const pendingIllustrationWrites = new Map<string, number>();
+  const illustrationWriteKey = (conversationId: string, assistantId: string) => JSON.stringify([conversationId, assistantId]);
+  const persistIllustration: IllustrationPersistence | undefined = updateConversation ? ({ ref, content, runRevision, patch, isLatest }) => {
+    // Put the scheduled terminal save ahead of its illustration decorations.
+    conversationSaver.flush?.();
+    const matches = (message: Message | null | undefined) => message?.id === ref.assistantId && message.role === 'assistant'
+      && message.status === 'complete' && message.runId === ref.runId && message.terminalRunId === ref.runId
+      && message.turnId === ref.turnId && message.content === content;
+    const foreground = () => state.conversation?.id === ref.conversationId ? state.conversation : null;
+    const key = illustrationWriteKey(ref.conversationId, ref.assistantId);
+    pendingIllustrationWrites.set(key, (pendingIllustrationWrites.get(key) || 0) + 1);
+    void conversationSaver.enqueue(() => updateConversation(ref.conversationId, current => {
+      const visible = foreground();
+      if (current.id !== ref.conversationId || (visible && !visible.messages.some(matches))) return false;
+      const target = current.messages.find(message => message.id === ref.assistantId);
+      if (!target || !matches(target)) return false;
+      Object.assign(target, mergeIllustrationPatch(target, patch));
+      target.runRevision = Math.max(target.runRevision || 0, runRevision);
+      return true;
+    }, { signal: AbortSignal.timeout(10000) })).then(saved => {
+      const visible = saved && foreground()?.messages.find(matches);
+      if (visible) repository.decorate(ref, mergeIllustrationPatch(visible, isLatest() ? patch : { attachments: patch.attachments }));
+    }).catch(error => {
+      safeDiagnostic(recordDiagnostic, { event: 'diagnostic.failed', source: 'storage', level: 'warn',
+        context: { ...ref }, data: { stage: 'save' }, error: diagnosticFailure(error) });
+      if (foreground()?.messages.some(matches)) {
+        emit({ type: 'notice', kind: 'error', conversationId: ref.conversationId, message: '配图未能保存到原对话，请重新打开原对话核对。' });
+      }
+    }).finally(() => {
+      const remaining = (pendingIllustrationWrites.get(key) || 0) - 1;
+      if (remaining > 0) pendingIllustrationWrites.set(key, remaining);
+      else pendingIllustrationWrites.delete(key);
+    });
+  } : undefined;
   const videoIllustration = createVideoIllustration({ repository, modelGateway, getConfig: getIllustrationConfig,
     captureFrame: diagnostics.wrap((input: CaptureFrameInput, options?: CaptureFrameOptions) => captureVideoStill(browser?.connect, input, options), {
       event: 'diagnostic', source: 'diagnostics', stage: 'capture',
@@ -265,7 +301,8 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
         blackFrame: result?.outcome === 'black-frame',
         frameCount: result?.outcome === 'captured' ? 1 : 0 }),
     })!,
-    makeId: ports.makeId, now: nowMs, recordDiagnostic, isCurrent: ref => state.conversation?.id === ref.conversationId });
+    makeId: ports.makeId, now: nowMs, recordDiagnostic, persist: persistIllustration,
+    isCurrent: ref => state.conversation?.id === ref.conversationId });
   const cancelIllustrations = (assistantId?: string) => videoIllustration.cancel(assistantId);
   const conversationAutoTitle = (createConversationAutoTitle as unknown as (options: AutoTitleOptions) => ReturnType<typeof createConversationAutoTitle>)({
     modelGateway,
@@ -372,7 +409,8 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     onConversationLeave: (conversation: Conversation | null) => conversationAutoTitle.onConversationLeave(conversation),
     cancelAutoTitle: (id: string) => conversationAutoTitle.cancel(id),
     reconcileIllustrations(conversation: Conversation) {
-      const changed = (settleInterruptedIllustrations as (conversation: Conversation, isActive: (assistantId: string) => boolean) => boolean)(conversation, assistantId => videoIllustration.active(conversation.id, assistantId));
+      const changed = settleInterruptedIllustrations(conversation, assistantId => videoIllustration.active(conversation.id, assistantId)
+        || pendingIllustrationWrites.has(illustrationWriteKey(conversation.id, assistantId)));
       if (changed) conversationSaver.schedule(conversation);
       return changed;
     },

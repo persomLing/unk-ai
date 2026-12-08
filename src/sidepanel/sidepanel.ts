@@ -2402,7 +2402,6 @@ async function replaceWithSelectionChat(runtime: ReturnType<typeof createSelecti
     };
     check();
     visualPreparation.cancel();
-    application.cancelIllustrations();
     conversationSaver.flush();
     if (state.conversation?.messages.length) await operation.read(saveCurrent({ required: true }));
     check();
