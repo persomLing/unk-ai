@@ -46,6 +46,16 @@ export function createPageControls({ state, input, document, find, pastedText, g
   getVideoNotesEntry, getVideoTimestampNavigation, markActiveTabResolved, updateComposer, renderQueueBar, processQueue,
   renderPageSelection, renderWelcomePrompts, toast, icon }: PageControlsPorts) {
   const $ = <ElementType extends HTMLElement = HTMLElement>(selector: string) => find(selector) as ElementType | null | undefined;
+  const modeHint = $('#composer-mode-hint');
+  const modeHintText = $('#composer-mode-hint-text');
+  const clearRewoundCommand = $<HTMLButtonElement>('#clear-rewound-command');
+  clearRewoundCommand?.addEventListener('click', () => {
+    if (!rewoundCommandForDraft(state, pastedText.getValue())) return;
+    state.rewoundCommand = null;
+    state.draftPageTarget = null;
+    updateComposer();
+    input?.focus({ preventScroll: true });
+  });
 
   function setPageMode(enabled: boolean) {
     const agentSlot = getAgentSlot();
@@ -145,19 +155,22 @@ export function createPageControls({ state, input, document, find, pastedText, g
         && activity?.target?.url === active?.url);
       status.title = control.title + '\n' + control.url;
     }
-    const modeHint = $('#composer-mode-hint');
-    if (modeHint) {
-      modeHint.hidden = !restoredCommand && !draftSource && !(agentSlot?.isMode() && pageEnabled && control.available);
-      modeHint.textContent = restoredCommand ? rewoundCommandHint(restoredCommand, hasVideoTranscript(state.attachments)) : draftSource
+    if (modeHint && modeHintText) {
+      const text = restoredCommand ? rewoundCommandHint(restoredCommand, hasVideoTranscript(state.attachments)) : draftSource
         ? `独立话题 · ${draftSource.label} · 本轮不携带当前网页`
         : agentSlot?.isMode() && pageEnabled && control.available ? '页面操作已开启 · 点击 ＋ 可关闭'
           : '';
+      if (modeHintText.textContent !== text) modeHintText.textContent = text;
+      modeHint.hidden = !text;
+      if (clearRewoundCommand) clearRewoundCommand.hidden = !restoredCommand;
     }
     getComposerAddMenu()?.sync();
     getVideoNotesEntry()?.sync();
-    const videoMode = Boolean(state.videoDraft);
-    const videoPlan = videoMode
-      ? parseVideoDraftIntent(pastedText.getPrompt(), { baseTarget: state.videoDraft!.target, illustration: state.videoDraft!.illustration })
+    const videoDraft = state.videoDraft;
+    const videoMode = Boolean(videoDraft);
+    const videoPlan = videoDraft
+      ? parseVideoDraftIntent(pastedText.getPrompt(), { baseTarget: videoDraft.target, illustration: videoDraft.illustration,
+        explicitTarget: videoDraft.explicitTarget, splitQueueItem: videoDraft.splitQueueItem })
       : null;
     const videoModeEl = $('#composer-video-mode');
     if (videoModeEl) {

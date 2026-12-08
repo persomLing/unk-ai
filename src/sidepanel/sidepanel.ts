@@ -556,23 +556,23 @@ const agentTaskRestart = createAgentTaskRestart({
 });
 const messageRewind = createMessageRewind({
   getConversation: () => state.conversation,
-  getBlockReason: () => {
+  getBlockReason: message => {
     if (historyMutationBusy) return '正在整理历史对话，请稍后编辑。';
     if (!state.ready || state.preparingAttachments) return '正在准备附件或会话，请稍后回退。';
     if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy() || agentTaskRestart.isPending()) return '任务仍在运行，请先停止再回退。';
+    if (message?.pageCommand?.kind === 'video-notes') return composerModeBlockReason('video');
     return '';
   },
   applyDraft: draft => {
     pageQuestionChoice.clear();
-    pastedText.setValue(draft.text);
+    pastedText.setValue(draft.text, { detectImageMode: !draft.videoDraft && !draft.rewoundCommand });
     state.draft = draft.text;
     state.draftSource = draft.requestSource;
     state.rewoundCommand = draft.rewoundCommand;
-    state.videoDraft = null;
-    state.draftPageTarget = draft.rewoundCommand ? { ...draft.rewoundCommand.pageCommand.target } : null;
+    state.videoDraft = draft.videoDraft;
+    state.draftPageTarget = draft.rewoundCommand?.pageCommand.target ? { ...draft.rewoundCommand.pageCommand.target } : null;
     state.attachments = draft.attachments;
     state.directModelRequest = '';
-    if (draft.rewoundCommand) agentSlot?.setMode(false);
     state.lastSentFingerprint = '';
     state.lastSentAt = 0;
     renderAttachments();
@@ -702,7 +702,8 @@ function composerModeSnapshot() {
     fundMode: Boolean(state.fundMode),
     imageMode: Boolean(typeof pastedText !== 'undefined' && pastedText?.enabled),
     agentMode: Boolean(typeof agentSlot !== 'undefined' && (agentSlot?.isMode() || agentSlot?.isBusy())),
-    videoMode: Boolean(state.videoDraft),
+    videoMode: Boolean(state.videoDraft || (state.rewoundCommand?.pageCommand.kind === 'video-notes'
+      && state.rewoundCommand.conversationId === state.conversation?.id)),
   };
 }
 

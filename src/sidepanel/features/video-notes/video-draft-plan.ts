@@ -1,8 +1,8 @@
-import type { PageTarget } from '../../../types/domain.ts';
+import type { Message, PageTarget } from '../../../types/domain.ts';
 import type { ParsedVideo, VideoIllustrationMode, VideoRequest } from './video-request.ts';
 
 type DraftTarget = PageTarget & { id?: number };
-type DraftOptions = { baseTarget?: DraftTarget | null; illustration?: VideoIllustrationMode };
+type DraftOptions = { baseTarget?: DraftTarget | null; illustration?: VideoIllustrationMode; explicitTarget?: boolean; splitQueueItem?: boolean };
 type DraftItem = { text: string; displayContent: string; pageCommand: Omit<VideoRequest, 'target'> & { target: DraftTarget } };
 type VideoDraftPlan = { parts: number[]; explicitUrl: boolean; pillHint: string } & (
   { ok: false; warning: true; mode: 'merge' | 'queue'; fallbackTarget: DraftTarget | null; rejectionReason: string }
@@ -129,8 +129,25 @@ function buildTarget(baseTarget: DraftTarget | null, parsed: ParsedVideo, part: 
   };
 }
 
+function queueItemQuestion(part: number, note: string) {
+  return `请整理 P${part} 的视频笔记。用户要求：${note}`;
+}
+
+function queueItemTitle(text: string) {
+  const match = /^整理 P([1-9]\d{0,4}) 视频笔记 · ([\s\S]+)$/.exec(text);
+  return match ? { part: Number(match[1]), note: match[2]! } : null;
+}
+
+// Existing split turns store the per-episode title and model question separately.
+export function isSplitVideoQueueItem(message: Pick<Message, 'content' | 'displayContent'>, request: VideoRequest) {
+  const title = queueItemTitle(message.displayContent || '');
+  return Boolean(title && !request.parts && title.part === parseVideoUrl(request.target?.url)?.part
+    && message.content?.endsWith('\n\n本次笔记的补充要求：\n' + queueItemQuestion(title.part, title.note)));
+}
+
 /** Parse user composer draft + video state into an actionable single, merge, queue, or rejection plan. */
-export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illustration = 'off' }: DraftOptions = {}): VideoDraftPlan {
+export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illustration = 'off', explicitTarget = false,
+  splitQueueItem = false }: DraftOptions = {}): VideoDraftPlan {
   const raw = String(text ?? '');
   const trimmed = raw.trim();
   const urlMatch = raw.match(BILIBILI_URL_RE);
@@ -144,7 +161,9 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
     ? (raw.slice(0, urlMatch.index) + ' ' + raw.slice(urlMatch.index! + urlMatch[0].length)).trim()
     : trimmed;
 
-  const queueIntent = QUEUE_INTENT_RE.test(textWithoutUrl);
+  const queueTitle = splitQueueItem ? queueItemTitle(trimmed) : null;
+  const episodeSpec = queueTitle ? `P${queueTitle.part}` : textWithoutUrl;
+  const queueIntent = QUEUE_INTENT_RE.test(episodeSpec);
   const mode = queueIntent ? 'queue' : 'merge';
   const modeSuffix = illustration === 'frame' ? ' · 截帧' : illustration === 'generate' ? ' · 生图' : '';
 
@@ -161,7 +180,7 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
     };
   }
 
-  const parsedSpecs = parseEpisodeSpecs(textWithoutUrl);
+  const parsedSpecs = parseEpisodeSpecs(episodeSpec);
   if (parsedSpecs.invertedRange) {
     return {
       ok: false,
@@ -229,7 +248,7 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
     const displayContent = trimmed || (sameAsCurrent ? VIDEO_NOTES_DEFAULT_TEXT : `整理 P${part} 视频笔记`);
     const itemIllustrationSuffix = activeIllustration === 'frame' ? ' · 截帧' : activeIllustration === 'generate' ? ' · 生图' : '';
     const pillHint = !trimmed
-      ? `当前 P${part}${itemIllustrationSuffix} · 合并≤${VIDEO_MULTI_MERGE_LIMIT}集 · 写“依次”排队≤${VIDEO_MULTI_QUEUE_LIMIT}集`
+      ? `${explicitTarget ? '原视频' : '当前'} P${part}${itemIllustrationSuffix} · 合并≤${VIDEO_MULTI_MERGE_LIMIT}集 · 写“依次”排队≤${VIDEO_MULTI_QUEUE_LIMIT}集`
       : `${videoTag}P${part}${itemIllustrationSuffix} · 单集整理`;
 
     return {
@@ -241,14 +260,14 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
       explicitUrl: Boolean(explicitParsed),
       pillHint,
       items: [{
-        text: trimmed || VIDEO_NOTES_DEFAULT_TEXT,
+        text: queueTitle ? queueItemQuestion(part, queueTitle.note) : trimmed || VIDEO_NOTES_DEFAULT_TEXT,
         displayContent,
         pageCommand: {
           kind: 'video-notes',
           version: 1,
           target: buildTarget(baseTarget, parsedVideo, part, sameAsCurrent),
           illustration: activeIllustration,
-          ...(sameAsCurrent ? {} : { explicitTarget: true }),
+          ...(explicitTarget || !sameAsCurrent ? { explicitTarget: true } : {}),
         },
       }],
     };
@@ -288,14 +307,14 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
     const itemIllustration = sameAsCurrent ? illustration : (illustration === 'generate' ? 'generate' : 'off');
     const noteText = textWithoutUrl || '';
     return {
-      text: noteText ? `请整理 P${part} 的视频笔记。用户要求：${noteText}` : VIDEO_NOTES_DEFAULT_TEXT,
+      text: noteText ? queueItemQuestion(part, noteText) : VIDEO_NOTES_DEFAULT_TEXT,
       displayContent: `整理 P${part} 视频笔记${noteText ? ` · ${noteText}` : ''}`,
       pageCommand: {
         kind: 'video-notes',
         version: 1,
         target: buildTarget(baseTarget, parsedVideo, part, sameAsCurrent),
         illustration: itemIllustration,
-        ...(sameAsCurrent ? {} : { explicitTarget: true }),
+        ...(explicitTarget || !sameAsCurrent ? { explicitTarget: true } : {}),
       },
     };
   });

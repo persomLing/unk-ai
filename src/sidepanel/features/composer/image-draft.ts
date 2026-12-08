@@ -11,9 +11,9 @@ export function createImageDraft<T extends DraftEditor>(draft: T) {
     get enabled() { return enabled; },
     getValue() { return enabled ? IMAGE_DRAFT_PREFIX + draft.getValue() : draft.getValue(); },
     getPrompt: draft.getValue,
-    setValue(value: unknown) {
+    setValue(value: unknown, { detectImageMode = true } = {}) {
       const text = String(value ?? '');
-      enabled = text.startsWith(IMAGE_DRAFT_PREFIX) || text === IMAGE_DRAFT_PREFIX.trimEnd();
+      enabled = detectImageMode && (text.startsWith(IMAGE_DRAFT_PREFIX) || text === IMAGE_DRAFT_PREFIX.trimEnd());
       draft.setValue(enabled ? text.slice(IMAGE_DRAFT_PREFIX.length) : text);
     },
     setImageMode(next: boolean) {

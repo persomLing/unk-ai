@@ -39,7 +39,10 @@ export function rewoundCommandForDraft(state: DraftState, text = state.draft, op
 export function rewoundCommandHint(record: RewoundCommand | null | undefined, hasTranscript?: boolean): string {
   if (!record) return '';
   const request = record.pageCommand;
+  if (request.rejectionReason) return '视频笔记 · 原请求未能执行';
+  const video = parseVideoUrl(request.target?.url);
+  if (!video) return '视频笔记 · 原视频地址不可用';
   const mode = { off: '', frame: ' · 截帧', generate: ' · 生图' }[request.illustration as 'off' | 'frame' | 'generate'];
   const evidence = request.frameFallback ? (hasTranscript ? '使用已识别画面' : '未保存画面识别资料') : (hasTranscript ? '使用原视频字幕' : '读取原视频字幕');
-  return `视频笔记 · P${parseVideoUrl(request.target!.url)!.part}${mode || ''} · ${evidence}`;
+  return `视频笔记 · P${video.part}${mode || ''} · ${evidence}`;
 }

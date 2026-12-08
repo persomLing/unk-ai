@@ -13,7 +13,7 @@ import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.ts';
 import { VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
-export type VideoDraft = { target: ReadableTab | null; illustration: VideoIllustrationMode };
+export type VideoDraft = { target: ReadableTab | null; illustration: VideoIllustrationMode; explicitTarget?: true; splitQueueItem?: true };
 type RejectedVideoDraft = Extract<ReturnType<typeof parseVideoDraftIntent>, { ok: false }>;
 type ComposerSubmissionState = ConversationState & { videoDraft?: VideoDraft | null };
 type ComposerSubmissionPorts = {
@@ -82,7 +82,12 @@ export function createComposerSubmission({ state, pastedText, summarizePage, get
     state.draft = pastedText.getValue();
     if (!options.fromQueue && !options.pageCommand && state.videoDraft) {
       const draftVideo = state.videoDraft;
-      const plan = parseVideoDraftIntent(text, { baseTarget: draftVideo.target, illustration: draftVideo.illustration });
+      const plan = parseVideoDraftIntent(text, { baseTarget: draftVideo.target, illustration: draftVideo.illustration,
+        explicitTarget: draftVideo.explicitTarget, splitQueueItem: draftVideo.splitQueueItem });
+      if (plan.ok && state.disablePageContext && plan.items.some(item => !item.pageCommand.explicitTarget)) {
+        toast('请先选中原视频页面并开启页面读取，再使用视频笔记。');
+        return;
+      }
       state.videoDraft = null;
       pastedText.setValue('');
       state.draft = '';

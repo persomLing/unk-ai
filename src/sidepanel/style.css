@@ -3755,7 +3755,7 @@ button.generated-image-badge.is-frame-seek:active {
   color: var(--muted);
 }
 
-.composer-mode-hint { color: var(--muted); font-size: 11px; line-height: 1.6; padding: 0 2px 7px; }
+.composer-mode-hint { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; line-height: 1.6; padding: 0 2px 7px; }
 .composer-mode-hint[hidden] { display: none; }
 
 .composer-image-mode {
