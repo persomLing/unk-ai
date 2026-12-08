@@ -52,12 +52,6 @@ const MULTI_SUBTITLE_PROMPT = PROMPT
   + '本轮输入包含多个分 P 的字幕资料（编号格式为 pN_cM，N 为分 P 号）。请按知识脉络把这些分 P 的内容合并整理为一篇连贯、去重、结构清晰的综合知识笔记；仅在回看明显有价值时标注 [[p69_c1]] 这种完整编号（把 69 和 c1 替换为实际分 P 号与原句编号）。代码块后另起一行标注来源：逐字抄录可核对的字幕代码时标「> 代码来源：视频字幕原文 [[p69_c1]]」，根据口述复原写「> 代码来源：根据讲解复原」并引用依据，自拟教学代码写「> 代码来源：补充示例」并明确假设。';
 const FRAME_PROMPT = PROMPT + '本轮证据来自采样画面识别。明确区分可见硬字幕、画面描述和屏显文字。与讲解有关的按钮、参数值、板书和操作步骤注明来自屏幕。按可见资料整理，不推断对白或未采到的时段。画面识别代码注明「屏幕识别」，教学代码注明「补充示例」。';
 
-function outlineReasoningEffort(profile: RequestProfile) {
-  if (profile.reasoningEnabled !== true) return undefined;
-  const offered = profile.reasoningEfforts?.length ? profile.reasoningEfforts : [profile.reasoningEffort];
-  return ['minimal', 'low'].find(level => offered.includes(level)) || 'default';
-}
-
 function sameEvidence(request: VideoRequest, result: VideoTranscript) {
   assertPageTarget(request.target, result.target);
   if (isMultiVideoTranscript(result)) {
@@ -256,7 +250,7 @@ async function transcriptCacheKey(transcript: VideoTranscript, { ref, contextWin
   signal?.throwIfAborted();
   try {
     const input = new TextEncoder().encode(JSON.stringify([
-      ref.conversationId, ref.userId, profile?.id, profile?.endpointUrl, profile?.model, profile?.reasoningEffort,
+      ref.conversationId, ref.userId, profile?.id, profile?.endpointUrl, profile?.model,
       contextWindow, maxTokens, estimateMessagesTokens(messages), transcript,
     ]));
     const digest = await awaitWithTimeout(globalThis.crypto.subtle.digest('SHA-256', input), { signal, timeoutMs: 1500 });
@@ -310,8 +304,7 @@ export function videoReplyPolicy(user: Message | null | undefined, { cache, now 
         return { videoContext: cached.block };
       }
       const startedAt = now();
-      const prepared = await prepareVideoContext(transcript!, { ...options, auto: Boolean(request),
-        reasoning: Boolean(request && options.profile?.reasoningEffort) });
+      const prepared = await prepareVideoContext(transcript!, { ...options, auto: Boolean(request) });
       options.assertCurrent();
       evidenceLimited = prepared.evidenceLimited === true;
       structured = prepared.structured;
@@ -324,7 +317,7 @@ export function videoReplyPolicy(user: Message | null | undefined, { cache, now 
     } };
   if (!request) return policy;
   const multi = isMultiVideoTranscript(transcript);
-  return { ...policy, isolated: true, outlineReasoningEffortFor: outlineReasoningEffort,
+  return { ...policy, isolated: true,
     formatContent: content => formatVideoAnswer(transcript!, content, { structured: true, codeSources: multi || transcript!.track.kind !== 'visual' }),
     sources: [videoSource(transcript!)], assistantFields: { videoNotesVersion: 1 },
     completionFields({ answerMs }) {

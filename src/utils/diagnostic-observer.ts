@@ -53,6 +53,8 @@ export function diagnosticFailure(error: DiagnosticFailureInput | null | undefin
     VIDEO_SCAN_HOST_LOST: 'page-changed', VIDEO_STILL_TIMEOUT: 'timeout', VIDEO_SCAN_INVALID: 'invalid-data',
     VIDEO_DECODE_UNSUPPORTED: 'unsupported', VIDEO_STREAM_UNAVAILABLE: 'unavailable',
     VIDEO_MEDIA_INACCESSIBLE: 'capture-blocked', VIDEO_SCAN_ACCESS_DENIED: 'permission-denied',
+    VIDEO_OUTLINE_INVALID: 'invalid-data', VIDEO_OUTLINE_EMPTY: 'empty', VIDEO_OUTLINE_UNAVAILABLE: 'unavailable',
+    VIDEO_CONTEXT_BUDGET: 'overflow', VIDEO_SUMMARY_INVALID: 'invalid-data', VIDEO_DATA_INVALID: 'invalid-data',
     READING_BODY_REQUIRED: 'empty', READING_TIMEOUT: 'timeout', BODY_READ_TIMEOUT: 'timeout', DIRECTORY_READ_TIMEOUT: 'timeout',
     ADAPTIVE_READING_TIMEOUT: 'timeout', READING_DECISION_TIMEOUT: 'timeout',
     DEEP_READING_UNSUPPORTED: 'unavailable', DEEP_READING_UNAVAILABLE: 'unavailable', DEEP_READING_PERMISSION_DENIED: 'permission-denied',

@@ -7,7 +7,7 @@ type SummaryItem = [cueId: string, time: string, text: string] | VideoSummaryNot
 type SummaryOperation = 'map' | 'reduce';
 type OutlineRequest = { requestId: string; messages: readonly TokenMessage[]; maxTokens: number; signal?: AbortSignal; retried?: boolean };
 type RequestText = (request: OutlineRequest) => Promise<string>;
-type OutlineFailure = { status: number; networkFailure?: boolean; retryAfterMs?: number };
+type OutlineFailure = Error & { code?: string; status?: number; networkFailure?: boolean; retryAfterMs?: number };
 type VideoProgress = { completed: number; total: number; label: string };
 type VideoContextOptions = {
   messages?: readonly TokenMessage[];
@@ -19,9 +19,8 @@ type VideoContextOptions = {
   structured?: boolean;
   auto?: boolean;
   onProgress?(progress: VideoProgress): void;
-  reasoning?: boolean;
 };
-type StructuredOptions = Pick<VideoContextOptions, 'signal' | 'requestText' | 'onProgress' | 'reasoning'> & {
+type StructuredOptions = Pick<VideoContextOptions, 'signal' | 'requestText' | 'onProgress'> & {
   contextWindow: number; maxTokens: number; assertCurrent(): void; size(block: ContextBlock): number; fullCuesFit: boolean };
 type PreparedVideoContext = { block: ContextBlock; structured: boolean; fullCues?: boolean; evidenceLimited?: boolean; summarized?: boolean };
 
@@ -126,8 +125,9 @@ async function requestOutlineBatch(requestText: RequestText, request: OutlineReq
   catch (error) {
     assertCurrent();
     signal.throwIfAborted();
-    if (!OUTLINE_RETRY_STATUSES.has((error as OutlineFailure)?.status) && (error as OutlineFailure)?.networkFailure !== true) throw error;
-    const retryDelay = Math.max(1000, (error as OutlineFailure).status === 429 ? (error as OutlineFailure).retryAfterMs ?? 0 : 0);
+    const failure = error as OutlineFailure | null | undefined;
+    if (!failure || (!OUTLINE_RETRY_STATUSES.has(failure.status ?? 0) && failure.networkFailure !== true)) throw error;
+    const retryDelay = Math.max(1000, failure.status === 429 ? failure.retryAfterMs ?? 0 : 0);
     if (retryDelay > OUTLINE_MAX_RETRY_DELAY_MS) throw error;
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
     try { await awaitWithAbort(new Promise<void>(resolve => { waitTimer = setTimeout(resolve, retryDelay); }), signal); }
@@ -136,15 +136,20 @@ async function requestOutlineBatch(requestText: RequestText, request: OutlineReq
   }
 }
 
+function isOutlineFormatFailure(error: unknown): boolean {
+  const failure = error as OutlineFailure | null | undefined;
+  if (!failure || failure.name === 'AbortError' || failure.name === 'TimeoutError' || failure.status !== undefined) return false;
+  // The non-streaming transport uses this message for both empty and reasoning-only completions.
+  return failure.code === 'VIDEO_OUTLINE_INVALID' || failure.message === '模型没有返回可用文本。';
+}
+
 async function prepareStructuredVideoContext(transcript: ReadyVideo, { contextWindow, maxTokens, signal: parentSignal,
-  assertCurrent: assertOwner, requestText, size, onProgress, reasoning, fullCuesFit }: StructuredOptions): Promise<PreparedVideoContext> {
+  assertCurrent: assertOwner, requestText, size, onProgress, fullCuesFit }: StructuredOptions): Promise<PreparedVideoContext> {
   if (size(videoContextBlock(transcript, null, emptyVideoOutline())) >= 1) throw budgetError();
   if (typeof requestText !== 'function') throw videoError('VIDEO_OUTLINE_UNAVAILABLE', '视频笔记预读不可用，请重新打开侧栏。');
   const availableOutput = Math.min(maxTokens > 0 ? maxTokens : Infinity, Math.floor(contextWindow / 4));
   const outlineMaxTokens = Math.max(1, Math.min(2048, availableOutput));
-  // Providers may count hidden reasoning against the same output limit as JSON.
-  const requestMaxTokens = reasoning ? Math.max(1, Math.min(4096, availableOutput)) : outlineMaxTokens;
-  const outlineBudget = inputTokenBudget(contextWindow, requestMaxTokens);
+  const outlineBudget = inputTokenBudget(contextWindow, outlineMaxTokens);
   const deadline = new AbortController();
   const signal = parentSignal ? AbortSignal.any([parentSignal, deadline.signal]) : deadline.signal;
   const deadlineAt = Date.now() + OUTLINE_TIMEOUT_MS;
@@ -161,7 +166,7 @@ async function prepareStructuredVideoContext(transcript: ReadyVideo, { contextWi
       messagesFor: batch => videoOutlineMessages(transcript, batch, outlineMaxTokens, VIDEO_OUTLINE_TOPIC_RESERVE, VIDEO_OUTLINE_CONTEXT_RESERVE),
     });
     const visual = transcript.track.kind === 'visual';
-    const batchConcurrency = visual ? 1 : 2;
+    const batchConcurrency = 2;
     const progress = (completed: number) => onProgress?.({ completed, total: batches.length, label: visual ? '预读画面资料' : '预读字幕' });
     let lastTopic = '';
     const topics: ReturnType<typeof parseVideoTopics> = [];
@@ -171,15 +176,42 @@ async function prepareStructuredVideoContext(transcript: ReadyVideo, { contextWi
       const wave = batches.slice(offset, offset + batchConcurrency);
       const waveController = new AbortController();
       const waveSignal = AbortSignal.any([signal, waveController.signal]);
+      const assertWaveCurrent = () => {
+        assertCurrent();
+        waveSignal.throwIfAborted();
+      };
+      const readBatch = async (batch: typeof wave[number], requestId: string, previousTopic: string,
+        neighbors: ReturnType<typeof videoOutlineNeighbors>, retried = false) => {
+        assertWaveCurrent();
+        const messages = videoOutlineMessages(transcript, batch, outlineMaxTokens, previousTopic, neighbors);
+        if (estimateMessagesTokens(messages) > outlineBudget) throw budgetError();
+        const raw = await requestOutlineBatch(requestText, { requestId, messages, maxTokens: outlineMaxTokens, signal: waveSignal, retried }, assertCurrent);
+        assertWaveCurrent();
+        return parseVideoTopics(raw, batch, outlineMaxTokens);
+      };
+      const readWithFormatRetry = async (batch: typeof wave[number], requestId: string, previousTopic: string,
+        neighbors: ReturnType<typeof videoOutlineNeighbors>, splitChild = false): Promise<ReturnType<typeof parseVideoTopics>> => {
+        try { return await readBatch(batch, requestId, previousTopic, neighbors, splitChild); }
+        catch (error) {
+          assertWaveCurrent();
+          if (!isOutlineFormatFailure(error)) throw error;
+          if (batch.length === 1) return readBatch(batch, `${requestId}:retry-format`, previousTopic, neighbors, true);
+          if (splitChild) throw error;
+        }
+        const middle = Math.floor(batch.length / 2);
+        const first = batch.slice(0, middle), second = batch.slice(middle);
+        const halves = [first, second];
+        // Each half retains its original segment IDs and one slot in the wave.
+        const before = await readWithFormatRetry(first, `${requestId}:split-1`, previousTopic,
+          { ...neighbors, ...videoOutlineNeighbors(halves, 0) }, true);
+        const after = await readWithFormatRetry(second, `${requestId}:split-2`, before.at(-1)?.topic ?? previousTopic,
+          { ...neighbors, ...videoOutlineNeighbors(halves, 1) }, true);
+        return [...before, ...after];
+      };
       const results = await Promise.allSettled(wave.map(async (batch, index) => {
+        const batchIndex = offset + index;
         try {
-          const messages = videoOutlineMessages(transcript, batch, outlineMaxTokens, lastTopic, videoOutlineNeighbors(batches, offset + index));
-          if (estimateMessagesTokens(messages) > outlineBudget) throw budgetError();
-          const raw = await requestOutlineBatch(requestText, { requestId: `video-outline:${offset + index + 1}`,
-            messages, maxTokens: requestMaxTokens, signal: waveSignal }, assertCurrent);
-          assertCurrent();
-          waveSignal.throwIfAborted();
-          return parseVideoTopics(raw, batch, outlineMaxTokens);
+          return await readWithFormatRetry(batch, `video-outline:${batchIndex + 1}`, lastTopic, videoOutlineNeighbors(batches, batchIndex));
         } catch (error) {
           waveController.abort(error);
           throw error;
@@ -223,7 +255,7 @@ const DIRECT_BUDGET_SHARE = 0.65;
 /** Auxiliary preparation under the original run. All accepted cues are visited;
  * only the final ChatService request owns answer output and terminal state. */
 export async function prepareVideoContext(transcript: VideoTranscript, { messages, contextWindow, maxTokens = 0,
-  signal, assertCurrent: assertOwner = () => {}, requestText, structured = false, auto = false, onProgress, reasoning = false }: VideoContextOptions = {}): Promise<PreparedVideoContext> {
+  signal, assertCurrent: assertOwner = () => {}, requestText, structured = false, auto = false, onProgress }: VideoContextOptions = {}): Promise<PreparedVideoContext> {
   const assertCurrent = () => { signal?.throwIfAborted(); assertOwner(); };
   assertCurrent();
   const window = Number(contextWindow) || DEFAULT_CONTEXT_WINDOW;
@@ -288,7 +320,7 @@ export async function prepareVideoContext(transcript: VideoTranscript, { message
       return { block: direct!, summarized: false, structured: false, fullCues: true };
     }
     return prepareStructuredVideoContext(transcript, { contextWindow: window, maxTokens, signal, assertCurrent, requestText, size,
-      onProgress, reasoning, fullCuesFit: directSize <= 1 });
+      onProgress, fullCuesFit: directSize <= 1 });
   }
   const raw = videoContextBlock(transcript);
   if (raw.content.length <= VIDEO_CONTEXT_MAX_CHARS && size(raw) <= 1) return { block: raw, summarized: false, structured: false };
