@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="870" height="974" viewBox="0 0 870 974" role="img" aria-labelledby="title desc">
-  <title id="title">图 15：单独追问窗口的状态与保留规则</title>
-  <desc id="desc">单独追问可以展开提问、收起后继续思考和回答、完成后显示未读点，再展开查看清除未读点。关闭会停止本地等待，已发送内容留在历史，空窗口不保存。同一主对话的新选区复用追问，切换主对话后旧窗口解除跟踪并可独立续聊。</desc>
+  <title id="title">图 22：单独追问窗口的状态与保留规则</title>
+  <desc id="desc">单独追问可以展开提问、收起后继续思考和回答、完成后显示未读点，再展开查看清除未读点。关闭会停止本地等待，已发送内容留在历史，空窗口不保存。同一主对话的新选区复用追问。切换主对话时隐藏原窗口和气泡，回答继续并保存；切回时恢复展开或收起状态。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 Z" fill="#20685d"/></marker>
   </defs>
@@ -74,16 +74,16 @@
     <rect x="35" y="724" width="380" height="177" rx="14" fill="#fff" stroke="#cfded5"/>
     <text x="57" y="763" font-size="21" fill="#243e33" font-weight="650">同一主对话，再选一段</text>
     <text x="57" y="801" font-size="18" fill="#64776e">
-      <tspan x="57">复用正在跟踪的追问窗口，</tspan>
+      <tspan x="57">复用本对话的追问窗口，</tspan>
       <tspan x="57" dy="28">新选区用于下一次发送。</tspan>
       <tspan x="57" dy="28">当前回合保留提交时的原引用。</tspan>
     </text>
     <rect x="445" y="724" width="390" height="177" rx="14" fill="#fff" stroke="#cfded5"/>
     <text x="467" y="763" font-size="21" fill="#243e33" font-weight="650">切换主对话之后</text>
     <text x="467" y="801" font-size="18" fill="#64776e">
-      <tspan x="467">旧窗口解除跟踪，仍可独立续聊。</tspan>
-      <tspan x="467" dy="28">新选区另开追问；返回原主对话</tspan>
-      <tspan x="467" dy="28">也不会重新附着旧窗口。</tspan>
+      <tspan x="467">隐藏原窗口和气泡，回答继续。</tspan>
+      <tspan x="467" dy="28">切回原主对话时，恢复原来的</tspan>
+      <tspan x="467" dy="28">展开窗口或收起气泡。</tspan>
     </text>
     <text x="435" y="943" text-anchor="middle" font-size="18" fill="#64776e">成功且有正文才出现未读点；停止、失败或仅思考不会亮点。</text>
   </g>

@@ -6,6 +6,7 @@ type DockOptions = {
   element?: HTMLElement | null; document?: Document; geometry?: Pick<ReturnType<typeof createFloatingWindow>, 'rect' | 'restoreRect'>;
   iconMarkup?: string; onCollapse?(): void; onExpand?(): void; getBusy?(): boolean;
   getDetachedLabel?(): string | boolean; getActivity?(): string; getUnread?(): boolean;
+  onHostHiddenChange?(hidden: boolean): void;
 };
 type LauncherPointer = { pointerId: number; startX: number; startY: number; startTop: number; dragging: boolean };
 type TransitionSpec = [HTMLElement, Keyframe[]];
@@ -21,7 +22,7 @@ const LAUNCHER_DRAG_THRESHOLD = 4;
 /** Collapse one floating view without changing its conversation or execution. */
 export function createFloatingChatDock({ element, document = element?.ownerDocument, geometry,
   iconMarkup = '', onCollapse, onExpand, getBusy = () => false, getDetachedLabel = () => '',
-  getActivity = () => 'answering', getUnread = () => false }: DockOptions = {}) {
+  getActivity = () => 'answering', getUnread = () => false, onHostHiddenChange }: DockOptions = {}) {
   if (!document?.body || !element || !geometry?.rect || !geometry?.restoreRect) {
     throw new TypeError('追问收起需要浮窗、尺寸控制和文档。');
   }
@@ -40,6 +41,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   document.body.appendChild(launcher);
 
   let state: DockState = 'expanded';
+  let hostHidden = false;
   let savedRect: WindowRect | null = null;
   let savedFocus: (HTMLElement & { disabled?: boolean }) | null = null;
   let disposed = false;
@@ -110,7 +112,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   }
   function sync() {
     if (disposed) return;
-    if (state === 'docked' && !launcherPointer) positionLauncher();
+    if (!hostHidden && state === 'docked' && !launcherPointer) positionLauncher();
     const busy = Boolean(getBusy());
     const phase = getActivity();
     const activity: DockActivity = busy ? ['thinking', 'answering', 'preparing'].includes(phase) ? phase as DockActivity : 'preparing' : 'idle';
@@ -178,7 +180,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
     ];
   }
   function collapse() {
-    if (disposed || state === 'docked' || state === 'collapsing') return false;
+    if (disposed || hostHidden || state === 'docked' || state === 'collapsing') return false;
     const reversing = state === 'expanding';
     cancelTransition();
     if (!reversing || !savedRect) savedRect = { ...geometry!.rect() };
@@ -200,7 +202,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
     return true;
   }
   function expand() {
-    if (disposed || state === 'expanded' || state === 'expanding') return false;
+    if (disposed || hostHidden || state === 'expanded' || state === 'expanding') return false;
     endLauncherDrag();
     cancelTransition();
     element!.hidden = false;
@@ -216,17 +218,18 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
       [launcher, [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.6)' }]],
     ], () => {
       launcher.hidden = true;
-      element!.inert = initialInert;
       setState('expanded');
+      if (hostHidden) return;
+      element!.inert = initialInert;
       onExpand?.();
-      if (disposed) return;
+      if (disposed || hostHidden) return;
       const focus = element!.contains(savedFocus) ? savedFocus : element!.querySelector('textarea');
       if (!focus?.disabled) focus?.focus?.({ preventScroll: true });
     });
     return true;
   }
   function handleDragEnd({ rect, deltaX }: { rect?: WindowRect & { right?: number }; deltaX?: number } = {}) {
-    if (disposed || state !== 'expanded' || !rect || !Number.isFinite(deltaX) || deltaX! < DRAG_DISTANCE) return false;
+    if (disposed || hostHidden || state !== 'expanded' || !rect || !Number.isFinite(deltaX) || deltaX! < DRAG_DISTANCE) return false;
     const width = finite(view?.innerWidth, document!.documentElement?.clientWidth || 1);
     const right = finite(rect.right, rect.left + rect.width);
     if (!Number.isFinite(right) || width - right > EDGE_DISTANCE) return false;
@@ -241,7 +244,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
     if (pendingLauncherTop === null) return;
     const targetTop = pendingLauncherTop;
     pendingLauncherTop = null;
-    if (apply && !disposed && state === 'docked') {
+    if (apply && !disposed && !hostHidden && state === 'docked') {
       launcherTop = positionLauncher(savedRect, targetTop).top;
     }
   }
@@ -258,7 +261,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   }
 
   function startLauncherDrag(event: PointerEvent) {
-    if (state !== 'docked' || launcherPointer || event.isPrimary === false || event.button !== 0) return;
+    if (hostHidden || state !== 'docked' || launcherPointer || event.isPrimary === false || event.button !== 0) return;
     if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
     draggedPointerId = null;
     launcherPointer = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
@@ -293,11 +296,34 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   }
 
   function moveLauncherByKey(event: KeyboardEvent) {
-    if (state !== 'docked' || launcherPointer || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    if (hostHidden || state !== 'docked' || launcherPointer || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     const delta = event.key === 'ArrowUp' ? -20 : 20;
     launcherTop = positionLauncher(savedRect, parseFloat(launcher.style.top) + delta).top;
     event.preventDefault();
     event.stopPropagation();
+  }
+
+  function setHostHidden(hidden: boolean) {
+    if (disposed || hostHidden === hidden) return false;
+    endLauncherDrag();
+    hostHidden = hidden;
+    if (hidden) {
+      finishCurrent?.();
+      if (state === 'expanded') {
+        savedRect = { ...geometry!.rect() };
+        // Settle any window drag or resize while the visible rectangle is available.
+        geometry!.restoreRect(savedRect);
+      }
+    }
+    const docked = state === 'docked';
+    element!.hidden = hidden || docked;
+    element!.inert = hidden || docked || initialInert;
+    launcher.hidden = hidden || !docked;
+    element!.dataset.hostHidden = launcher.dataset.hostHidden = String(hidden);
+    if (!hidden && !docked) geometry!.restoreRect(savedRect);
+    sync();
+    onHostHiddenChange?.(hidden);
+    return true;
   }
 
   const click = (event: MouseEvent) => {
@@ -319,6 +345,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   view?.addEventListener('blur', () => endLauncherDrag(), { signal });
   view?.addEventListener('resize', () => {
     endLauncherDrag();
+    if (hostHidden) return;
     if (state !== 'expanded') positionLauncher();
     finishCurrent?.();
   }, { signal });
@@ -326,7 +353,7 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
   setState('expanded');
   sync();
 
-  return Object.freeze({ launcher, handleDragEnd, collapse, expand,
+  return Object.freeze({ launcher, handleDragEnd, collapse, expand, setHostHidden, isHostHidden: () => hostHidden,
     isDocked: () => state === 'docked' || state === 'collapsing', sync,
     dispose() {
       if (disposed) return;
@@ -336,8 +363,8 @@ export function createFloatingChatDock({ element, document = element?.ownerDocum
       disposed = true;
       listeners.abort();
       launcher.remove();
-      element!.hidden = false;
-      element!.inert = initialInert;
+      element!.hidden = hostHidden;
+      element!.inert = hostHidden || initialInert;
       setState('expanded');
       savedFocus = null;
     },

@@ -9,6 +9,7 @@ interface SelectionChatViewOptions {
   getReplaceBlockReason?: () => string;
   onReplace: (runtime: SelectionChatRuntime, options: { signal: AbortSignal; isCurrent(): boolean }) => unknown;
   onClose?: () => void;
+  onHostBlocked?: (message: string) => void;
   fallbackFocus?: () => HTMLElement | null;
   textPreview?: Pick<ReturnType<typeof createTextPreview>, 'open' | 'refresh'> | null;
 }
@@ -30,7 +31,8 @@ import { handleSvgAction, isSvgAction } from './svg-blocks.ts';
 
 /** A separate presenter for the existing conversation runtime. */
 export function createSelectionChatView({ document = globalThis.document, runtime, selection, anchorRect,
-  getReplaceBlockReason = () => '', onReplace, onClose = () => {}, fallbackFocus = () => null, textPreview = null }: SelectionChatViewOptions) {
+  getReplaceBlockReason = () => '', onReplace, onClose = () => {}, onHostBlocked,
+  fallbackFocus = () => null, textPreview = null }: SelectionChatViewOptions) {
   const view = document.defaultView!;
   const element = document.createElement('section');
   element.className = 'selection-chat-window';
@@ -66,7 +68,6 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   const send = element.querySelector<HTMLButtonElement>('.selection-chat-send')!;
   const replace = element.querySelector<HTMLButtonElement>('.selection-chat-replace')!;
   const feedback = element.querySelector<HTMLElement>('.selection-chat-feedback')!;
-  const scope = element.querySelector<HTMLElement>('.selection-chat-scope')!;
   const reference = element.querySelector<HTMLDetailsElement>('.selection-chat-reference')!;
   let dock: ReturnType<typeof createFloatingChatDock>;
   const geometry = createFloatingWindow({ element, dragHandle: element.querySelector('header')!,
@@ -77,8 +78,8 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   let closed = false;
   let frame: number | null = null;
   let replacing: AbortController | null = null;
-  let detachedLabel = '';
-  const isVisible = () => ['expanded', 'expanding'].includes(element.dataset.dockState!)
+  let hostVisible = true;
+  const isVisible = () => hostVisible && ['expanded', 'expanding'].includes(element.dataset.dockState!)
     && document.visibilityState !== 'hidden';
   const replyClock = createReplyClock({ root: messages, getConversation: () => runtime.state.conversation,
     getRun: runtime.application.runner.active, isVisible });
@@ -86,13 +87,17 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     getMessage: id => runtime.state.conversation?.messages.find(message => message.id === id),
     isVisible });
   dock = createFloatingChatDock({ element, document, geometry, iconMarkup: icon('message'),
-    getBusy: () => runtime.isBusy(), getDetachedLabel: () => detachedLabel,
+    getBusy: () => runtime.isBusy(),
     getActivity: () => activity.snapshot().activity, getUnread: () => activity.snapshot().unread,
     onCollapse: replyClock.stop, onExpand: () => {
       if (isVisible()) activity.acknowledge();
       replyClock.sync();
       dock.sync();
       bringToFront();
+    }, onHostHiddenChange: hidden => {
+      if (hidden) { replyClock.stop(); return; }
+      if (isVisible()) activity.acknowledge();
+      paint();
     } });
   const listen = <Name extends keyof (HTMLElementEventMap & DocumentEventMap)>(node: HTMLElement | Document, type: Name, handler: (event: (HTMLElementEventMap & DocumentEventMap)[Name]) => unknown, options?: boolean | AddEventListenerOptions) => {
     node.addEventListener(type, handler as EventListener, options);
@@ -136,9 +141,10 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     reference.open = true;
   }
   function acceptSelection(value: Parameters<SelectionChatRuntime["setSelection"]>[0]) {
-    if (closed || replacing || detachedLabel) return { accepted: false, reason: closed ? 'closed' : replacing ? 'transferring' : 'detached' };
+    if (closed || replacing) return { accepted: false, reason: closed ? 'closed' : 'transferring' };
     const result = runtime.setSelection(value);
     if (!result.accepted) return result;
+    setHostVisible(true);
     updateReference(result.selection);
     dock.expand();
     bringToFront();
@@ -148,13 +154,14 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     sync();
     return result;
   }
-  function setTracking(tracking: boolean, reason = '已切换主对话；新的选区将另开追问。') {
-    if (closed || tracking || detachedLabel) return;
-    detachedLabel = reason;
-    element.dataset.detached = 'true';
-    scope.textContent = `${reason}这里仍可独立续聊。`;
-    scope.title = scope.textContent;
-    dock.sync();
+  function setHostVisible(visible: boolean) {
+    if (closed || hostVisible === visible) return;
+    hostVisible = visible;
+    const focused = document.activeElement;
+    if (!visible && focused instanceof view.HTMLElement && (element.contains(focused) || dock.launcher.contains(focused))) {
+      focused.blur();
+    }
+    dock.setHostHidden(!visible);
   }
   function paint() {
     if (closed) return;
@@ -191,7 +198,11 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   }
   function schedule() {
     if (closed || frame !== null) return;
-    frame = view.requestAnimationFrame(() => { frame = null; paint(); });
+    frame = view.requestAnimationFrame(() => {
+      frame = null;
+      if (hostVisible) paint();
+      else sync();
+    });
   }
   const unsubscribe = runtime.subscribe(event => {
     if (closed) return;
@@ -263,8 +274,9 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     if (closed || replacing || !runtime.state.conversation?.messages.length) return false;
     const blocked = getReplaceBlockReason();
     if (runtime.isBusy() || blocked) {
-      dock.expand();
-      notice(blocked || '请等待追问回答完成，或先停止生成后打开到主聊天区。');
+      const message = blocked || '请等待追问回答完成，或先停止生成后打开到主聊天区。';
+      if (hostVisible) { dock.expand(); notice(message); }
+      else onHostBlocked?.(`请先切回原对话处理追问。${message}`);
       return false;
     }
     const operation = new AbortController();
@@ -279,7 +291,11 @@ export function createSelectionChatView({ document = globalThis.document, runtim
       }
       return false;
     } catch (error) {
-      if (!closed && !operation.signal.aborted) { dock.expand(); notice((error as Error).message); }
+      if (!closed && !operation.signal.aborted) {
+        const message = (error as Error).message || '无法将追问打开到主聊天区，请重试。';
+        if (hostVisible) { dock.expand(); notice(message); }
+        else onHostBlocked?.(message);
+      }
       return false;
     } finally {
       if (replacing === operation) { replacing = null; sync(); }
@@ -316,6 +332,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   paint();
   input.focus({ preventScroll: true });
   return Object.freeze({ element, launcher: dock.launcher, conversationId: runtime.state.conversation.id,
-    sync, close, openInMain, acceptSelection, setTracking, collapse: dock.collapse,
+    originConversationId: selection.conversationId, isBusy: () => runtime.isBusy(),
+    sync, close, openInMain, acceptSelection, setHostVisible, isHostVisible: () => !closed && hostVisible, collapse: dock.collapse,
     expand: dock.expand, isDocked: dock.isDocked });
 }

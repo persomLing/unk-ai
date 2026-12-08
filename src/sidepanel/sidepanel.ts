@@ -326,6 +326,7 @@ let historyRefreshVersion = 0;
 let historyOrganization: Awaited<ReturnType<typeof conversationOrganization.read>> | null = null;
 let deletedActiveConversationId: string | null = null;
 let previousConversationSwitch: PreviousConversation | null = null;
+const selectionChats = new Set<SelectionChatView>();
 let selectionChatSessions: ReturnType<typeof createSelectionChatSessions<SelectionChatView>> | null = null;
 let contextUsageRefreshTimer: Timer | null = null;
 let configRevision = 0;
@@ -1858,6 +1859,7 @@ const conversationSaver = createConversationSaver({
 function updateHistoryMutationBusy() {
   historyMutationBusy = historySidebarBusy || historyNavigationBusy;
   updateComposer();
+  for (const chat of selectionChats) if (chat.isHostVisible()) chat.sync();
 }
 
 const historyNavigation = createHistoryNavigation({
@@ -1903,6 +1905,9 @@ historySidebar = createHistorySidebar({
     const currentReason = historyDeletionBlocked(ids); if (currentReason) throw new Error(currentReason);
     const result = await trashSavedConversations(ids);
     const trashedIds = [...result.deletedIds, ...result.pendingIds];
+    for (const chat of [...selectionChats]) {
+      if (trashedIds.includes(chat.originConversationId) && !chat.isBusy()) chat.close({ restoreFocus: false });
+    }
     if (previousConversationSwitch?.id && trashedIds.includes(previousConversationSwitch.id)) {
       previousConversationSwitch = null;
       renderPreviousChatButton();
@@ -2350,7 +2355,6 @@ composerAddMenu = createComposerAddMenu({
   onApplySkill: applySkill, onOpenSkills: options => { void skillLibraryView.open(options); },
   onNotice: (message, kind) => toast(message, kind),
 });
-const selectionChats = new Set<SelectionChatView>();
 let selectionChatsDisposed = false;
 selectionChatSessions = createSelectionChatSessions({ getConversationId: () => state.conversation?.id,
   createChat: (selection, anchorRect) => {
@@ -2363,6 +2367,7 @@ selectionChatSessions = createSelectionChatSessions({ getConversationId: () => s
     try {
       chat = createSelectionChatView({ document, runtime, selection, anchorRect, textPreview,
         getReplaceBlockReason: selectionChatReplaceBlockReason, onReplace: replaceWithSelectionChat,
+        onHostBlocked: message => toast(message),
         fallbackFocus: () => input, onClose: () => {
           selectionChats.delete(chat);
           selectionChatSessions!.forget(chat);

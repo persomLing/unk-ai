@@ -29,6 +29,12 @@ type NavigationState<Storage> = {
   messageQueue: readonly { conversationId?: string | null }[];
 };
 type DirectoryInfo = { granted?: boolean; configured?: boolean };
+type FollowUpWindow = {
+  conversationId: string;
+  originConversationId?: string;
+  isBusy?(): boolean;
+  openInMain(): Promise<boolean>;
+};
 
 interface HistoryEntryOptions<Storage extends DirectoryInfo> {
   state: NavigationState<Storage>;
@@ -37,7 +43,7 @@ interface HistoryEntryOptions<Storage extends DirectoryInfo> {
   getApplication(): NavigationApplication;
   getAgentSlot(): BasicAgent | null | undefined;
   getAgentTurnCallbacks(): { reconcile(conversation: Conversation): unknown };
-  getSelectionChats(): Iterable<{ conversationId: string; openInMain(): Promise<boolean> }> | undefined;
+  getSelectionChats(): Iterable<FollowUpWindow> | undefined;
   getModelSelectionSave(): Promise<unknown> | null;
   getHistoryOrganization(): ConversationOrganization | null;
   setHistoryOrganization(snapshot: ConversationOrganization): void;
@@ -177,9 +183,12 @@ export function createHistoryEntry<Storage extends DirectoryInfo>({
       return '所选对话仍有后台任务正在运行，请先打开并停止后再删除。';
     }
     if (state.generatingId || state.isSubmitting || state.compressing || getAgentSlot()?.isBusy()) return '请先停止当前任务，再删除对话。';
-    const selectionChats = getSelectionChats();
-    if (typeof selectionChats !== 'undefined' && [...selectionChats].some(chat => ids.includes(chat.conversationId))) {
+    const selectionChats = [...(getSelectionChats() ?? [])];
+    if (selectionChats.some(chat => ids.includes(chat.conversationId))) {
       return '请先关闭所选对话的追问窗口，再删除对话。';
+    }
+    if (selectionChats.some(chat => chat.originConversationId && ids.includes(chat.originConversationId) && chat.isBusy?.())) {
+      return '所选主对话还有单独追问正在运行，请先切回原对话并停止追问，再删除。';
     }
     if (state.messageQueue.some(item => ids.includes(item.conversationId!))) return '所选对话还有排队问题，请先发送或撤回排队内容。';
     return '';
