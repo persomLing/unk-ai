@@ -50,6 +50,19 @@ export function pageTargetFields(value: PageIdentity = {}): PageTarget {
   };
 }
 
+/** Bind both tab and full URL before handing a submitted task to an execution owner. */
+export function requireBoundPageTarget(value: PageIdentity | null | undefined) {
+  const { tabId, expectedUrl, documentId } = pageTargetFields(value ?? {});
+  if (tabId === undefined || !expectedUrl
+    || (value?.id !== undefined && value.id !== tabId)
+    || (value?.tabId !== undefined && value.tabId !== tabId)
+    || (value?.url !== undefined && value.url !== expectedUrl)
+    || (value?.expectedUrl !== undefined && value.expectedUrl !== expectedUrl)) {
+    throw new Error('页面目标不完整或不一致，请重新选择后再试。');
+  }
+  return { tabId, url: expectedUrl, ...(documentId ? { documentId } : {}) };
+}
+
 export function assertPageTarget<T extends PageIdentity = PageIdentity>(expected: PageIdentity = {}, actual: T = {} as T): T {
   const target = pageTargetFields(expected);
   const observed = pageTargetFields(actual);

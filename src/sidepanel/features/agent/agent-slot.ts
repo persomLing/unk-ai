@@ -25,6 +25,7 @@ import {
 import { createModelGateway } from '../../../app/model-gateway.ts';
 import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
 import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../../../utils/agent-reference-images.ts';
+import { assertPageTarget, requireBoundPageTarget } from '../../../utils/page-target.ts';
 import { estimateMessagesTokens } from '../../../utils/context.ts';
 import { mergeRegionReadings, summarizeRegionReadings, regionReadingSources } from '../../../utils/agent-region-data.ts';
 import { agentReadingSources, boundedPageReadings, observationFeedback, assessChapterCompletion } from '../../../utils/agent-evidence.ts';
@@ -50,6 +51,7 @@ import {
 
 
 import type { Message, PageTarget, RequestProfile } from '../../../types/domain.ts';
+import type { AgentStartTarget } from '../../../types/slots.ts';
 import type { ModelGateway, ModelRun } from '../../../app/model-gateway.ts';
 import type { AgentActionArguments, AgentActionName } from '../../../utils/agent-schema.ts';
 import type { AgentSettings } from '../../../utils/agent-permissions.ts';
@@ -1970,22 +1972,24 @@ export function createAgentSlot({
     }
   }
 
-  async function start(goal: string, { target = null, referenceImages = [], profile: submittedProfile = null }: { target?: LatePage | null; referenceImages?: ReferenceImageInput[]; profile?: AgentProfile | null } = {}): Promise<boolean> {
+  async function start(goal: string, { target: submittedTarget = null, referenceImages = [], profile: submittedProfile = null }: { target?: AgentStartTarget | null; referenceImages?: ReferenceImageInput[]; profile?: AgentProfile | null } = {}): Promise<boolean> {
     assertActive();
     const content = String(goal || '').trim();
     if (!content || taskBusy()) return false;
     if (!getPageModeEnabled()) { toast(PAGE_MODE_REQUIRED); return false; }
     const profile = structuredClone(submittedProfile || getProfile?.());
     if (!profile) { toast('请先配置并启用一个模型。'); return false; }
+    let target;
     let images;
     try {
+      target = submittedTarget ? requireBoundPageTarget(submittedTarget) : null;
       images = normalizeAgentReferenceImages(referenceImages);
       assertAgentVision(images, profile);
       if (target) assertAgentReferenceTarget(images, target);
     } catch (error) { toast((error as Error).message, 'error'); return false; }
     clearInteraction(true);
     const task: AgentTask = {
-      id: makeId('task'), goal: content, tabId: target?.id ?? null, currentUrl: target?.url || '', startDocumentId: target?.documentId || '', origin: '', currentOrigin: '',
+      id: makeId('task'), goal: content, tabId: target?.tabId ?? null, currentUrl: target?.url || '', startDocumentId: target?.documentId || '', origin: '', currentOrigin: '',
       status: 'preparing', phase: 'locate', phaseStartedAt: Date.now(), step: 0, maxSteps: 20,
       startedAt: nowIso(), deadline: Date.now() + 5 * 60000,
       steps: [], recent: [], visitedUrls: [], facts: [], pageReadings: [], errorCount: 0, settings: null,
@@ -2008,11 +2012,13 @@ export function createAgentSlot({
     try {
       const tab = await waitTask(task, () => queryActiveTab(), { phase: 'locate' });
       if (!tab?.id) throw new Error('没有找到可操作的当前标签页。');
-      if (target && (tab.id !== target.id || tab.url !== target.url)) throw new Error('当前标签页已变化，任务未开始。请回到原页面后重试。');
+      if (target && (tab.id !== target.tabId || tab.url !== target.url)) throw new Error('当前标签页已变化，任务未开始。请回到原页面后重试。');
       if (images.some(image => image.capture)) {
         const identity = await waitTask(task, () => sendMessage({ type: 'CAPTURE_PAGE_TARGET', tabId: tab.id, expectedUrl: tab.url }), { phase: 'locate' });
         if (identity?.error) throw new Error(identity.message || '无法核对截图页面，请重新截图。');
-        assertAgentReferenceTarget(images, { ...identity, id: tab.id } as LatePage);
+        const captured = { ...identity, id: tab.id };
+        if (target) assertPageTarget(target, captured);
+        assertAgentReferenceTarget(images, captured);
         if (identity?.documentId) task.startDocumentId = identity.documentId;
       }
       const pageError = agentPageError(tab.url);

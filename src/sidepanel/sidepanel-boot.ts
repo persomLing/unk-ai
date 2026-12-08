@@ -1,11 +1,13 @@
 import type { Conversation, Message, ProviderConfig } from '../types/domain.ts';
 import type { AccountSession, syncAccountProfile as syncProfile } from '../utils/account-auth.ts';
 import type { listSavedConversations as listHistory } from '../utils/conversation-store.ts';
+import type { WelcomeTopic } from './features/welcome/topic-preferences.ts';
 
 import { awaitWithTimeout } from '../utils/abortable.ts';
 import { PAGE_SELECTION_ACTION_KEY } from '../utils/selection.ts';
 import { applyAppearance } from '../ui/appearance-control.ts';
 import { LAST_ACTIVE_CONVERSATION_KEY, preferredStartupConversationId, startupConversationTarget } from './features/history/history-navigation.ts';
+import { loadWelcomeTopics } from './features/welcome/topic-preferences.ts';
 
 type Awaitable<Value> = Value | PromiseLike<Value>;
 type ReadArea = { get(keys: string | string[]): Awaitable<Record<string, unknown>> };
@@ -16,6 +18,8 @@ type BootDirectory = { configured?: boolean; granted?: boolean };
 type SyncedAccount = Awaited<ReturnType<typeof syncProfile>>['session'];
 
 interface BootState {
+  welcomeTopics: readonly WelcomeTopic[];
+  welcomeTopicsChanged: boolean;
   ready: boolean;
   pageContextPreference: boolean;
   disablePageContext: boolean;
@@ -90,6 +94,13 @@ export async function initializeSidepanel({
   selectionExplainAction, startSelectionSync, watchSelectionInteractions, refreshHistory, normalizeDuplicateRetryTurns,
   scheduleSave, agentSlot, pruneUnusedImages, normalizeProviderConfig, toast, syncAccountProfile, application,
 }: BootOptions): Promise<void> {
+  if (storage?.local && !signal.aborted) {
+    void loadWelcomeTopics(storage.local, signal).then(topics => {
+      if (signal.aborted || state.welcomeTopicsChanged) return;
+      state.welcomeTopics = topics;
+      if (state.ready) renderWelcomePrompts();
+    }).catch(() => {}); // Unavailable preferences leave the default cards usable.
+  }
   const deadline = Date.now() + 30000;
   const waitStartup = <Value>(pending: Value, label: string) => awaitWithTimeout(pending, {
     signal: signal, timeoutMs: Math.max(1, deadline - Date.now()), message: `${label}超时，请重新打开侧栏。`,

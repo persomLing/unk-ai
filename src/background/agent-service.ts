@@ -2,15 +2,9 @@ import type { AgentActionArguments } from '../utils/agent-schema.ts';
 import type { AgentSettings } from '../utils/agent-permissions.ts';
 import type { ReferenceImageInput } from '../utils/agent-reference-images.ts';
 import type {
-  ActionArguments, ActionGuard, AgentActionResult, AgentPageGlobal, ElementMetadata, InjectedDocument,
+  ActionArguments, ActionGuard, AgentActionResult, AgentPageGlobal, ElementMetadata,
   InjectedResult, PageGeometry, PageReadGuard, RegionReadGuard, ScanObservation, ScanOptions, UploadGuard,
 } from './agent-page-types.ts';
-
-// These identifiers are used only by functions serialized into Chrome's page world.
-declare const document: InjectedDocument;
-declare const innerWidth: number;
-declare const innerHeight: number;
-declare const scrollY: number;
 
 type Lease = NonNullable<Parameters<ReturnType<typeof createAgentRuntime>['check']>[0]>;
 type Identity = Pick<AgentMessage, 'tabId' | 'taskId'>;
@@ -1048,7 +1042,10 @@ async function captureAgentPage({ tabId, taskId, expectedUrl, documentId, snapsh
     if (active?.id !== tabId) return agentError('ERR_TAB_NOT_ACTIVE', '当前页面不在前台，无法截图证据。');
     if (pinnedDocumentId) {
       const entries = await boundary.wait(() => chrome.scripting.executeScript({ target: { tabId, frameIds: [0] },
-        func: () => ({ url: location.href, viewport: { width: innerWidth, height: innerHeight }, scrollY }) }), lease);
+        func: () => {
+          const { innerWidth, innerHeight, scrollY } = globalThis as AgentPageGlobal;
+          return { url: location.href, viewport: { width: innerWidth, height: innerHeight }, scrollY };
+        } }), lease);
       boundary.check(lease);
       const geometry = entries?.[0]?.result;
       if (entries?.[0]?.documentId !== pinnedDocumentId || (expectedUrl && geometry?.url !== expectedUrl)) {
@@ -1131,7 +1128,7 @@ async function readAgentPageEvidence({ tabId, taskId }: Identity = {} as Identit
     const [result] = await chrome.scripting.executeScript({
       target: { tabId },
       func: () => {
-        const extractor = (globalThis as AgentPageGlobal).__unkAiExtractor;
+        const { document, __unkAiExtractor: extractor } = globalThis as AgentPageGlobal;
         if (!extractor?.extractPageContent) {
           return { error: 'ERR_EXTRACTOR_MISSING' };
         }
@@ -1234,7 +1231,7 @@ function readPageInjected(expected: PageReadGuard, readText = false): InjectedRe
   if (after) return after;
   return {
     url: location.href,
-    title: String(page.title || document.title || ''),
+    title: String(page.title || (globalThis as AgentPageGlobal).document.title || ''),
     text,
     truncated: page.truncated === true || start > 0 || text.length < fullText.length,
     capturedAt: new Date().toISOString(),

@@ -1,10 +1,9 @@
 export interface WelcomeTopic { id: string; title: string; subtitle: string; prompt: string }
 type TopicInput = Partial<Record<keyof WelcomeTopic, unknown>>;
-type TopicData = { version?: number; topics?: TopicInput[] };
-type TopicStorage = {
-  get(key: string): Promise<Record<string, unknown>>;
+export interface TopicStorage {
+  get(key: string): PromiseLike<Record<string, unknown>> | Record<string, unknown>;
   set(values: Record<string, { version: 1; topics: WelcomeTopic[] }>): Promise<void>;
-};
+}
 type SaveTopicOptions = { storage: TopicStorage; previous?: WelcomeTopic | null; next?: TopicInput | null; signal?: AbortSignal; locks?: LockManager };
 
 import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
@@ -48,19 +47,19 @@ export function normalizeWelcomeTopic(value: TopicInput | null | undefined): Wel
   };
 }
 
-export function decodeWelcomeTopics(value: TopicData | null | undefined): WelcomeTopic[] {
+export function decodeWelcomeTopics(value: unknown): WelcomeTopic[] {
   if (value === undefined) return DEFAULT_WELCOME_TOPICS.map(topic => ({ ...topic }));
-  if (value?.version !== 1) throw new Error('话题灵感的设置版本无法读取。');
-  if (!Array.isArray(value.topics) || value.topics.length > TOPIC_LIMITS.count) throw new Error('话题灵感的列表格式无效。');
+  if (!value || typeof value !== 'object' || !('version' in value) || value.version !== 1) throw new Error('话题灵感的设置版本无法读取。');
+  if (!('topics' in value) || !Array.isArray(value.topics) || value.topics.length > TOPIC_LIMITS.count) throw new Error('话题灵感的列表格式无效。');
   const topics = value.topics.map(normalizeWelcomeTopic);
   if (new Set(topics.map(topic => topic.id)).size !== topics.length) throw new Error('列表中有重复的话题编号。');
   return topics;
 }
 
-export async function loadWelcomeTopics(storage: TopicStorage, signal?: AbortSignal): Promise<WelcomeTopic[]> {
+export async function loadWelcomeTopics(storage: Pick<TopicStorage, 'get'>, signal?: AbortSignal): Promise<WelcomeTopic[]> {
   const value = await awaitWithTimeout(storage.get(WELCOME_TOPICS_KEY), { signal, timeoutMs: 3000, message: '读取话题灵感超时。' });
   if (!value || typeof value !== 'object') throw new Error('浏览器未返回话题设置。');
-  return decodeWelcomeTopics(value[WELCOME_TOPICS_KEY] as TopicData | null | undefined);
+  return decodeWelcomeTopics(value[WELCOME_TOPICS_KEY]);
 }
 
 export function saveWelcomeTopic({ storage, previous, next, signal, locks = globalThis.navigator?.locks }: SaveTopicOptions): Promise<WelcomeTopic[]> {

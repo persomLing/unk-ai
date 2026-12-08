@@ -14,6 +14,11 @@ type ContractImplementations<T extends MethodLists> = {
   [Name in keyof T]: Record<T[Name][number], (...args: never[]) => unknown>;
 };
 
+// Use the implementation's signature when available. A list of method names alone
+// can only describe the shape checked by validate().
+type CustomSlots<Contracts extends MethodLists, Slots> =
+  Required<Slots> & Omit<ContractImplementations<Contracts>, keyof Slots>;
+
 export interface SlotRegistry<Slots> {
   register<Name extends keyof Slots & string, Instance extends Slots[Name]>(name: Name, implementation: Instance): Instance;
   replace<Name extends keyof Slots & string, Instance extends Slots[Name]>(name: Name, implementation: Instance): Instance;
@@ -60,7 +65,13 @@ type CompleteContracts = AssertNoMissingMethods<{
  * This is a trusted in-process module boundary, not a plugin sandbox.
  */
 export function createSlotRegistry(initial?: Partial<SidepanelSlots>, options?: { contracts?: undefined }): Readonly<SlotRegistry<SidepanelSlots>>;
-export function createSlotRegistry<const Contracts extends MethodLists>(initial: Partial<ContractImplementations<Contracts>>, options: { contracts: Contracts }): Readonly<SlotRegistry<ContractImplementations<Contracts>>>;
+export function createSlotRegistry<
+  const Contracts extends MethodLists,
+  Slots extends Partial<ContractImplementations<Contracts>> = ContractImplementations<Contracts>,
+>(
+  initial: Partial<Slots> & Record<Exclude<keyof Slots, keyof Contracts>, never>,
+  options: { contracts: Contracts },
+): Readonly<SlotRegistry<CustomSlots<Contracts, Slots>>>;
 export function createSlotRegistry(initial: object = {}, { contracts = SLOT_CONTRACTS }: { contracts?: MethodLists } = {}): object {
   const requiredMethods = new Map(Object.entries(contracts).map(([name, methods]) => {
     if (!name.trim() || name !== name.trim() || !Array.isArray(methods) || !methods.length

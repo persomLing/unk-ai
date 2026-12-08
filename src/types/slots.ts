@@ -61,8 +61,12 @@ export interface VisualSlot {
   resolve(question: string, page: PageContext | null | undefined, options?: VisualOptions): Promise<ImageAttachment[]>;
 }
 
+export type AgentStartTarget = PageTarget & { id?: number }
+  & ({ id: number } | { tabId: number })
+  & ({ url: string } | { expectedUrl: string });
+
 interface AgentStartOptions extends InvocationOptions {
-  target?: (PageTarget & { id?: number }) | null;
+  target?: AgentStartTarget | null;
   referenceImages?: ImageAttachment[];
   profile?: RequestProfile | null;
 }
@@ -105,6 +109,9 @@ interface ContextInput {
   videoContext?: ContextBlock;
 }
 
+type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
+export type ContextProviderInput = DeepReadonly<ContextInput>;
+
 interface ContextProviderRun {
   readonly conversationId: string;
   readonly turnId: string;
@@ -123,7 +130,7 @@ interface CapabilityLifetime {
   readonly onCleanup: (cleanup: () => Awaitable<void>) => void;
 }
 
-type CollectContext = (input: Readonly<ContextInput>, run: ContextProviderRun) => Awaitable<ContextBlock[]>;
+type CollectContext = (input: ContextProviderInput, run: ContextProviderRun) => Awaitable<ContextBlock[]>;
 
 interface ContextProviderPolicy {
   id: string;

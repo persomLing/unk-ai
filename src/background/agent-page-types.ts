@@ -85,7 +85,7 @@ interface InspectedPageElement {
   getBoundingClientRect(): { top: number };
 }
 
-export interface InjectedDocument {
+interface InjectedDocument {
   title?: string;
   querySelectorAll(selector: string): ArrayLike<InspectedPageElement>;
 }
@@ -108,6 +108,10 @@ interface PageScanner {
 }
 
 export type AgentPageGlobal = typeof globalThis & {
+  document: InjectedDocument;
+  innerWidth: number;
+  innerHeight: number;
+  scrollY: number;
   top?: unknown;
   __unkAiAgentScanner?: PageScanner;
   __unkAiAgentSnapshots?: Map<string, PageSnapshot>;

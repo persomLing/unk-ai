@@ -14,7 +14,7 @@ import { settleInterruptedReply } from '../sidepanel/features/messages/reply-sta
 import { contextWindowFor } from '../utils/context.ts';
 import { normalizeDraftSource } from '../sidepanel/features/welcome/draft-source.ts';
 import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../utils/agent-reference-images.ts';
-import { assertPageTarget } from '../utils/page-target.ts';
+import { assertPageTarget, requireBoundPageTarget } from '../utils/page-target.ts';
 import { captureReadingHistory, readingOptionsAtSubmission } from '../utils/reading-options.ts';
 import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.ts';
 import { selectedSkill } from '../sidepanel/features/skills/skill-context.ts';
@@ -768,10 +768,11 @@ export function createConversationService(deps: ConversationDependencies) {
       if (!agentTask && webSelection?.visuals?.length) assertPageTarget(webSelection, intendedTab || {});
       if (agentTask) {
         if (!content) { restoreDraft(); toast('请描述要根据图片完成的页面操作。', 'error'); return; }
+        const target = { ...intendedTab, ...requireBoundPageTarget(intendedTab) };
         const referenceImages = normalizeAgentReferenceImages(attachments as ReferenceImageInput[]);
         const profile = profiles.get(submissionOwner.runId);
         assertAgentVision(referenceImages, profile);
-        assertAgentReferenceTarget(referenceImages, intendedTab);
+        assertAgentReferenceTarget(referenceImages, target);
         const conversation = await waitForPreparation(ensureConversation(submissionController.signal));
         assertSubmission();
         if (!conversation) {
@@ -788,7 +789,7 @@ export function createConversationService(deps: ConversationDependencies) {
           agentTask: true,
           readingPolicy,
           pageContextEnabled: false,
-          pageSource: intendedTab?.url ? pageSourceFor({ ...intendedTab, tabId: intendedTab.id }) : null,
+          pageSource: pageSourceFor(target),
           ...(referenceImages.length ? { attachments: referenceImages, includeVisual: true } : {}),
         };
         conversation.messages.push(userMessage);
@@ -798,7 +799,7 @@ export function createConversationService(deps: ConversationDependencies) {
         renderConversation({ scroll: true });
         await waitForPreparation((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), '保存消息超时，尚未开始任务，请重试。');
         assertSubmission();
-        if (await agentSlot!.start(content, { target: intendedTab, referenceImages, profile })) {
+        if (await agentSlot!.start(content, { target, referenceImages, profile })) {
           updateComposer();
           return true;
         }

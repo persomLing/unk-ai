@@ -1,6 +1,9 @@
 import type { BackgroundAssistantSnapshot, Conversation, Message, MessageStatus, TurnRef } from '../types/domain.ts';
 
-export type AssistantPatch = Omit<BackgroundAssistantSnapshot, 'id' | 'role' | 'createdAt' | 'status' | 'turnId' | 'runId' | 'runRevision' | 'terminalRunId'>;
+type AnswerFields = Omit<BackgroundAssistantSnapshot, 'id' | 'role' | 'createdAt' | 'status' | 'turnId' | 'runId' | 'runRevision' | 'terminalRunId'>;
+type MutableField = typeof MUTABLE_FIELDS[number];
+export type AssistantPatch = Pick<AnswerFields, MutableField>;
+type PatchEntry = { [K in MutableField]: [K, AssistantPatch[K]] }[MutableField];
 export type TerminalMessageStatus = Exclude<MessageStatus, 'streaming'>;
 
 export interface TurnPair {
@@ -23,7 +26,6 @@ export interface BeginTurnOptions {
 type RetryTurnOptions = Omit<BeginTurnOptions, 'user' | 'assistant' | 'turnId' | 'mutationBaseIds'> & { assistant?: Partial<Message> };
 type Decoration = Pick<AssistantPatch, 'attachments' | 'suggestions' | 'illustration' | 'videoIllustration'>;
 type TurnChange = TurnPair & { ref: TurnRef; kind: 'begin' | 'update' | 'finish' | 'decorate' };
-type MutableRecord = Record<string, unknown>;
 
 interface Ownership {
   ref: TurnRef;
@@ -54,22 +56,37 @@ interface RepositoryDependencies {
 import { messagesForRetry } from '../sidepanel/features/messages/retry-flow.ts';
 
 const TERMINAL_STATUSES = new Set(['complete', 'error', 'stopped']);
-const MUTABLE_FIELDS = new Set([
+const MUTABLE_FIELDS = [
   'content', 'reasoning', 'reasoningStartedAt', 'reasoningFinishedAt', 'reasoningSeconds',
   'requestPhase', 'requestPhaseDetail', 'phaseStartedAt', 'replyTiming', 'model', 'modelId', 'reasoningEffort',
   'sources', 'pageSource', 'suggestions', 'selectionUsed', 'includeVisual',
   'errorMessage', 'errorDetail', 'errorCode', 'contextIssues', 'tokenUsage',
   'videoNotesVersion', 'videoNotesOutcome', 'videoNotesContext', 'videoFrameOffer', 'attachments', 'illustration', 'videoIllustration',
   'fundMode', 'fundSkillId', 'fundSources', 'fundCharts',
-]);
+] as const satisfies readonly (keyof AnswerFields)[];
+const mutableFieldNames: ReadonlySet<string> = new Set(MUTABLE_FIELDS);
+const RECONCILED_FIELDS = [...MUTABLE_FIELDS, 'turnId', 'runId', 'runRevision', 'terminalRunId', 'status'] as const;
 const keyFor = (conversationId: string, assistantId: string) => JSON.stringify([conversationId, assistantId]);
 const clone = <T>(value: T): T => structuredClone(value);
 
+function applyPatchEntry<K extends MutableField>(message: AssistantPatch, [key, value]: [K, AssistantPatch[K]]): void {
+  if (value === undefined) delete message[key];
+  else message[key] = clone(value);
+}
+
 function applyFields(message: Message, patch?: AssistantPatch): void {
-  for (const [key, value] of Object.entries(patch || {})) {
-    if (!MUTABLE_FIELDS.has(key)) continue;
-    if (value === undefined) delete (message as unknown as MutableRecord)[key];
-    else (message as unknown as MutableRecord)[key] = clone(value);
+  // Object.entries snapshots the patch before the first write. Keep its declared
+  // key/value pairs and discard extra enumerable keys supplied by JS callers.
+  const entries = Object.entries<unknown>(patch || {}).filter((entry): entry is PatchEntry => mutableFieldNames.has(entry[0]));
+  for (const entry of entries) applyPatchEntry(message, entry);
+}
+
+function restoreOwnField<K extends typeof RECONCILED_FIELDS[number]>(target: Message, source: Message, field: K): void {
+  if (Object.hasOwn(source, field)) {
+    const value = source[field];
+    target[field] = mutableFieldNames.has(field) ? clone(value) : value;
+  } else {
+    delete target[field];
   }
 }
 
@@ -120,14 +137,7 @@ export function createConversationRepository({
     const older = !assistant.runId || (assistant.runRevision || 0) < known.runRevision!;
     const missingFinal = known.terminalRunId === owner.ref.runId && assistant.terminalRunId !== owner.ref.runId;
     if (older || missingFinal) {
-      for (const field of MUTABLE_FIELDS) {
-        if (Object.hasOwn(known, field)) (assistant as unknown as MutableRecord)[field] = clone((known as unknown as MutableRecord)[field]);
-        else delete (assistant as unknown as MutableRecord)[field];
-      }
-      for (const field of ['turnId', 'runId', 'runRevision', 'terminalRunId', 'status']) {
-        if (Object.hasOwn(known, field)) (assistant as unknown as MutableRecord)[field] = (known as unknown as MutableRecord)[field];
-        else delete (assistant as unknown as MutableRecord)[field];
-      }
+      for (const field of RECONCILED_FIELDS) restoreOwnField(assistant, known, field);
     }
     owner.conversation = conversation;
     return pair;
@@ -207,7 +217,7 @@ export function createConversationRepository({
     if (!sameRun) {
       if (pair.assistant.runId) {
         for (const field of MUTABLE_FIELDS) {
-          if (!['model', 'modelId', 'reasoningEffort', 'selectionUsed'].includes(field)) delete (pair.assistant as unknown as MutableRecord)[field];
+          if (!['model', 'modelId', 'reasoningEffort', 'selectionUsed'].includes(field)) delete pair.assistant[field];
         }
         pair.assistant.content = '';
       }
@@ -291,7 +301,7 @@ export function createConversationRepository({
     }
     if (!Object.keys(patch).length) return false;
     if (Object.entries(patch).every(([key, value]) => JSON.stringify(pair.assistant[key as keyof Decoration] ?? null) === JSON.stringify(value))) return false;
-    for (const [key, value] of Object.entries(patch)) (pair.assistant as unknown as MutableRecord)[key] = clone(value);
+    applyFields(pair.assistant, patch);
     pair.assistant.runRevision! += 1;
     changed(ref, pair, 'decorate');
     return true;

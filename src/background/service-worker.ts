@@ -91,7 +91,7 @@ type SelectionResponse = { selection?: SelectionData | null } & Record<string, u
 type CaptureScreenshotOptions = { format: string; fromSurface: boolean; quality: number; captureBeyondViewport?: boolean;
   clip?: { x: number; y: number; width: number; height: number; scale: number } };
 
-// These globals are read only by callbacks Chrome serializes into a document.
+// Page APIs are available inside callbacks that Chrome serializes into a document.
 interface InjectedElement {
   id: string;
   tagName?: string;
@@ -117,7 +117,19 @@ interface InjectedWindow {
   getSelection(): { rangeCount: number; getRangeAt(index: number): { startContainer: InjectedElement }; toString(): string } | null;
   scrollTo(options: { left: number; top: number; behavior: 'instant' }): void;
 }
-interface InjectedSurface {
+type InjectedSurface = typeof globalThis & {
+  window: InjectedWindow;
+  document: {
+    title: string;
+    scrollingElement: InjectedElement | null;
+    documentElement: InjectedElement;
+    body: InjectedElement | null;
+    querySelectorAll(selector: string): ArrayLike<InjectedElement>;
+    querySelector(selector: string): InjectedElement | null;
+  };
+  innerWidth: number;
+  innerHeight: number;
+  getComputedStyle(element: InjectedElement): { position: string; overflowY: string; overflow: string };
   __unkAiExtractor?: {
     extractPageContent(options: ExtractOptions): ExtractedPage;
     materializeLazyContent(options: LazyOptions): Promise<{ steps: number; positions: number[]; restored: boolean }>;
@@ -127,19 +139,7 @@ interface InjectedSurface {
     suppressSelection(): string | null;
     restoreSelection(token: string): unknown;
   };
-}
-declare const window: InjectedWindow;
-declare const document: {
-  title: string;
-  scrollingElement: InjectedElement | null;
-  documentElement: InjectedElement;
-  body: InjectedElement | null;
-  querySelectorAll(selector: string): ArrayLike<InjectedElement>;
-  querySelector(selector: string): InjectedElement | null;
 };
-declare const innerWidth: number;
-declare const innerHeight: number;
-declare function getComputedStyle(element: InjectedElement): { position: string; overflowY: string; overflow: string };
 
 const PICKER_FILE = 'content/figure-picker.js';
 const CONTENT_FILES = ['content/aria-snapshot-bundle.js', 'content/extractor.js', 'content/content.js', 'content/page-selection.js', PICKER_FILE];
@@ -259,10 +259,12 @@ function captureVisible(windowId: number, quality: number): Promise<string> {
 }
 
 function readPageCaptureMetrics() {
+  const surface = globalThis as InjectedSurface;
+  const { document, window, innerHeight, innerWidth } = surface;
   function geometry(element: InjectedElement | null) {
     if (!element) return null;
     const value = element.getBoundingClientRect();
-    const position = getComputedStyle(element).position;
+    const position = surface.getComputedStyle(element).position;
     return {
       x: value.x,
       y: value.y,
@@ -290,7 +292,7 @@ function readPageCaptureMetrics() {
     const candidates = Array.from(document.querySelectorAll('main, [role="main"], article, section, div'))
       .slice(0, 250);
     container = candidates.find((element) => {
-      const style = getComputedStyle(element);
+      const style = surface.getComputedStyle(element);
       const overflow = `${style.overflowY} ${style.overflow}`;
       return element.scrollHeight > element.clientHeight + 20
         && element.clientHeight >= innerHeight * 0.45
@@ -360,6 +362,7 @@ async function scrollPage(tabId: number, x: number, y: number, selector: string 
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId ? { documentIds: [documentId] } : {}) },
     func: (scrollX: number, scrollY: number, containerSelector: string | null) => {
+      const { window, document } = globalThis as InjectedSurface;
       let container: InjectedElement | null = null;
       try {
         container = containerSelector ? document.querySelector(containerSelector) : null;
@@ -699,6 +702,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const [result] = await chrome.scripting.executeScript({
       target: { tabId: tab.id, frameIds: info.frameId === undefined ? undefined : [info.frameId] },
       func: () => {
+        const { window, document } = globalThis as InjectedSurface;
         const selection = window.getSelection();
         if (!selection || !selection.rangeCount) return { text: '', context: '' };
         let node: InjectedElement | null = selection.getRangeAt(0).startContainer;
@@ -884,9 +888,10 @@ async function extractActivePage(options: ExtractRequest = {}): Promise<Readable
       injectImmediately: true,
     }), 5000, '主页面正文提取器加载超时。');
     const extractFrame = async (extractOptions: ExtractOptions): Promise<(ExtractedPage | { error: string }) | null> => {
-      if (extractOptions.skipTop && window === window.top) return null;
+      const surface = globalThis as InjectedSurface;
+      if (extractOptions.skipTop && surface.window === surface.window.top) return null;
       if (extractOptions.deadlineAt && Date.now() >= extractOptions.deadlineAt) return null;
-      const extractor = (globalThis as typeof globalThis & InjectedSurface).__unkAiExtractor;
+      const extractor = surface.__unkAiExtractor;
       if (!extractor?.extractPageContent) return null;
       let lazyMaterialization: Awaited<ReturnType<NonNullable<InjectedSurface['__unkAiExtractor']>['materializeLazyContent']>> | { error: string } | null = null;
       if (extractOptions.materializeLazy) {
@@ -903,7 +908,7 @@ async function extractActivePage(options: ExtractRequest = {}): Promise<Readable
       }
       try {
         const page = extractor.extractPageContent(extractOptions);
-        return { ...page, lazyMaterialization: lazyMaterialization as ExtractedPage['lazyMaterialization'], hasFrames: Boolean(document.querySelector('iframe,frame')) };
+        return { ...page, lazyMaterialization: lazyMaterialization as ExtractedPage['lazyMaterialization'], hasFrames: Boolean(surface.document.querySelector('iframe,frame')) };
       } catch (error) {
         return { error: (error as Error)?.message || String(error) };
       }
@@ -1221,7 +1226,7 @@ async function captureSelectionVisualContext(message: SelectionRequest, sender: 
     await verifyDocument();
     const results = await wait(() => chrome.scripting.executeScript({
       target: { tabId: identity.tabId, documentIds: [identity.documentId] }, injectImmediately: true,
-      func: (expected: SelectionData, readPixels: boolean) => (globalThis as typeof globalThis & InjectedSurface).__unkAiSelectionVisuals?.capture(expected, readPixels),
+      func: (expected: SelectionData, readPixels: boolean) => (globalThis as InjectedSurface).__unkAiSelectionVisuals?.capture(expected, readPixels),
       args: [message.selection!, pixels],
     }));
     const entry = results?.find(result => result.frameId === 0);
@@ -1268,7 +1273,7 @@ async function captureSelectionVisualContext(message: SelectionRequest, sender: 
           try {
             const styles = await wait(() => chrome.scripting.executeScript({
               target: { tabId: identity.tabId, documentIds: [identity.documentId] },
-              func: () => (globalThis as typeof globalThis & InjectedSurface).__unkAiSelectionVisuals?.suppressSelection(),
+              func: () => (globalThis as InjectedSurface).__unkAiSelectionVisuals?.suppressSelection(),
             }));
             styleToken = styles?.[0]?.result;
             await check();
@@ -1281,7 +1286,7 @@ async function captureSelectionVisualContext(message: SelectionRequest, sender: 
           } finally {
             if (styleToken) await withTimeout(chrome.scripting.executeScript({
               target: { tabId: identity.tabId, documentIds: [identity.documentId] },
-              func: (token: string) => (globalThis as typeof globalThis & InjectedSurface).__unkAiSelectionVisuals?.restoreSelection(token), args: [styleToken],
+              func: (token: string) => (globalThis as InjectedSurface).__unkAiSelectionVisuals?.restoreSelection(token), args: [styleToken],
             }), 1500, '恢复网页选区样式超时。').catch(() => {});
           }
         }, { chrome, signal: controller.signal, timeoutMs: 20000 }));

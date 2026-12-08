@@ -1,5 +1,5 @@
 import type { Attachment } from '../../../types/domain.ts';
-import type { ContextBlock } from '../../../types/slots.ts';
+import type { ContextBlock, ContextProviderInput } from '../../../types/slots.ts';
 
 type SkillAttachment = Extract<Attachment, { type: 'skill' }>;
 export type SkillAttachmentInput = { id?: string; raw?: string; sourceFileName?: string; importedAt?: string; builtin?: boolean };
@@ -24,7 +24,7 @@ export function hasSelectedSkill(attachments: readonly Attachment[] | null | und
   return Array.isArray(attachments) && attachments.some(item => item?.type === 'skill');
 }
 
-export function selectedSkill(attachments: readonly Attachment[] | null | undefined, { agentTask = false } = {}) {
+export function selectedSkill(attachments: ContextProviderInput['attachments'] | null | undefined, { agentTask = false } = {}) {
   const selected = (Array.isArray(attachments) ? attachments : []).filter((item): item is SkillAttachment => item?.type === 'skill');
   if (!selected.length) return null;
   if (agentTask) throw failure('Skill 当前仅支持普通问答，请退出页面操作模式，或移除本次 Skill。');
@@ -40,7 +40,7 @@ export function selectedSkill(attachments: readonly Attachment[] | null | undefi
 export function createSkillContextProvider() {
   return { id: SKILL_PROVIDER_ID, trust: 'configured-skill' as const, required: false,
     timeoutMs: 1000, maxChars: 60000, maxBlocks: 1,
-    collect(input: { attachments: readonly Attachment[] }, run: { mode: 'chat' | 'agent'; signal?: AbortSignal }): ContextBlock[] {
+    collect(input: Pick<ContextProviderInput, 'attachments'>, run: { mode: 'chat' | 'agent'; signal?: AbortSignal }): ContextBlock[] {
       run.signal?.throwIfAborted();
       const skill = selectedSkill(input.attachments, { agentTask: run.mode === 'agent' });
       if (!skill) return [];

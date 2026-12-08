@@ -1,4 +1,5 @@
 import type { Attachment, PageCommandRequest, PageTarget } from '../../../types/domain.ts';
+import type { ContextProviderInput } from '../../../types/slots.ts';
 
 export type VideoIllustrationMode = 'off' | 'frame' | 'generate';
 export type VideoUnavailableReason = 'no-subtitles' | 'empty-subtitles' | 'non-speech';
@@ -286,7 +287,7 @@ export function hasVideoTranscript(attachments: readonly Attachment[] | null | u
   return Array.isArray(attachments) && attachments.some(item => item?.type === 'video-transcript');
 }
 
-export function selectedVideoTranscript(attachments: readonly Attachment[] | null | undefined, { agentTask = false } = {}): VideoTranscript | null {
+export function selectedVideoTranscript(attachments: ContextProviderInput['attachments'] | null | undefined, { agentTask = false } = {}): VideoTranscript | null {
   const values = (Array.isArray(attachments) ? attachments : []).filter(item => item?.type === 'video-transcript');
   if (!values.length) return null;
   if (agentTask) throw videoError('VIDEO_AGENT_UNSUPPORTED', '视频字幕当前仅支持普通问答，请退出页面操作模式，或移除字幕附件。');

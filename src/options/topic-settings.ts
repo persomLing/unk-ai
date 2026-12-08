@@ -1,7 +1,7 @@
-import type { WelcomeTopic } from '../sidepanel/features/welcome/topic-preferences.ts';
+import type { TopicStorage, WelcomeTopic } from '../sidepanel/features/welcome/topic-preferences.ts';
 interface TopicSettingsOptions {
   root: HTMLElement;
-  storage: Parameters<typeof loadWelcomeTopics>[0];
+  storage: TopicStorage;
   storageChanges: Pick<typeof chrome.storage.onChanged, 'addListener' | 'removeListener'>;
 }
 type TopicEditor = HTMLFormElement & { elements: HTMLFormControlsCollection & { title: HTMLInputElement; subtitle: HTMLInputElement; prompt: HTMLTextAreaElement } };
@@ -109,7 +109,7 @@ export function installTopicSettings({ root, storage, storageChanges }: TopicSet
   function onStorageChanged(changes: Record<string, chrome.storage.StorageChange>, area: string) {
     if (area !== 'local' || !Object.hasOwn(changes, WELCOME_TOPICS_KEY) || signal.aborted) return;
     storageRevision += 1;
-    try { topics = decodeWelcomeTopics(changes[WELCOME_TOPICS_KEY]!.newValue as Parameters<typeof decodeWelcomeTopics>[0]); }
+    try { topics = decodeWelcomeTopics(changes[WELCOME_TOPICS_KEY]!.newValue); }
     catch (error) { topics = null; announce((error as Error).message, true); }
     render();
   }

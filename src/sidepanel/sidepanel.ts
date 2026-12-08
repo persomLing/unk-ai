@@ -1,6 +1,6 @@
 import { createRequestedPageReader } from './features/page-reading/requested-page-reader.ts';
 import type { Attachment, Conversation, ImageAttachment, ProviderConfig, TurnRef } from '../types/domain.ts';
-import type { ConversationState } from '../app/conversation-service.ts';
+import type { ConversationState, SubmissionOptions } from '../app/conversation-service.ts';
 import type { ModelEvent } from '../app/model-gateway.ts';
 import type { AccountSession } from '../utils/account-auth.ts';
 import type { Selection } from '../utils/selection.ts';
@@ -167,7 +167,7 @@ import './features/onboarding/onboarding.css';
 import { createAccountLoginModal } from '../ui/account-login-modal.ts';
 import '../ui/account-login-modal.css';
 import { normalizeDraftSource } from './features/welcome/draft-source.ts';
-import { decodeWelcomeTopics, DEFAULT_WELCOME_TOPICS, loadWelcomeTopics, WELCOME_TOPICS_KEY } from './features/welcome/topic-preferences.ts';
+import { decodeWelcomeTopics, DEFAULT_WELCOME_TOPICS, WELCOME_TOPICS_KEY } from './features/welcome/topic-preferences.ts';
 import { createAgentTurnCallbacks } from './features/agent/agent-turn-callbacks.ts';
 import { createConversationSaver } from './features/storage/conversation-save.ts';
 import { createConversationOrganizationStore } from '../utils/conversation-organization.ts';
@@ -274,6 +274,8 @@ type SelectionChatView = ReturnType<typeof createSelectionChatView>;
 type ConversationSave = ReturnType<ReturnType<typeof createConversationSaver>['save']>;
 type ConfiguredState = Required<Omit<ConversationState, 'replyOwner' | 'config' | 'storageInfo'>>;
 interface SidepanelState extends ConfiguredState {
+  welcomeTopics: readonly WelcomeTopic[];
+  welcomeTopicsChanged: boolean;
   config: ProviderConfig | null;
   storageInfo: SidepanelDirectory | null;
   accountSession: AccountSession | null;
@@ -338,6 +340,8 @@ const conversationOrganization = createConversationOrganizationStore();
 let selectionExplainActionReady = false;
 
 const state: SidepanelState = {
+  welcomeTopics: DEFAULT_WELCOME_TOPICS,
+  welcomeTopicsChanged: false,
   conversation: null,
   conversations: [],
   config: null,
@@ -888,10 +892,8 @@ function syncOnboardingCard() {
     hasConversation: Boolean(state.conversation?.messages?.length),
   });
 }
-let welcomeTopics: readonly WelcomeTopic[] = DEFAULT_WELCOME_TOPICS;
-let welcomeTopicsChanged = false;
 function renderWelcomePrompts() {
-  welcomeView.render(welcomePromptsFor(state.activePageSignal || {}, { topics: welcomeTopics }));
+  welcomeView.render(welcomePromptsFor(state.activePageSignal || {}, { topics: state.welcomeTopics }));
 }
 
 function setPageSelection(value: Parameters<ReturnType<typeof createPageSelectionControls>['setPageSelection']>[0]) { return pageSelectionControls.setPageSelection(value); }
@@ -2575,7 +2577,7 @@ async function compressContext(...[conversation, beforeAssistantId, options]: Pa
   return application.contextService.compress(conversation, beforeAssistantId, options);
 }
 
-async function sendMessage(text = pastedText.getValue(), options = {}) { return composerSubmission.sendMessage(text, options); }
+async function sendMessage(text = pastedText.getValue(), options: SubmissionOptions = {}) { return composerSubmission.sendMessage(text, options); }
 
 function stopActiveReply() { return application.conversations.stopActiveReply(); }
 
@@ -3178,7 +3180,7 @@ document.addEventListener('click', (event) => {
 
 $('#welcome')?.addEventListener('click', createWelcomeAction({
   state, input, pastedText, summarizePage, getComposer: () => $('#composer'),
-  getWelcomeTopics: () => welcomeTopics, getAgentSlot: () => agentSlot,
+  getWelcomeTopics: () => state.welcomeTopics, getAgentSlot: () => agentSlot,
   clearPageSelection, resizeInput, updateComposer,
 }));
 
@@ -3580,9 +3582,9 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area === 'local' && changes.interfacePreferences) {
     applyAppearance(document, changes.interfacePreferences.newValue);
   }
-  if (area === 'local' && changes[WELCOME_TOPICS_KEY]) {
-    welcomeTopicsChanged = true;
-    try { welcomeTopics = decodeWelcomeTopics(changes[WELCOME_TOPICS_KEY]!.newValue as Parameters<typeof decodeWelcomeTopics>[0]); renderWelcomePrompts(); } catch {}
+  if (area === 'local' && changes[WELCOME_TOPICS_KEY] && !startupController.signal.aborted) {
+    state.welcomeTopicsChanged = true;
+    try { state.welcomeTopics = decodeWelcomeTopics(changes[WELCOME_TOPICS_KEY].newValue); renderWelcomePrompts(); } catch {}
   }
   if (area === 'local' && changes.storageDirectoryMeta) {
     getDirectoryInfo().then((info) => {
