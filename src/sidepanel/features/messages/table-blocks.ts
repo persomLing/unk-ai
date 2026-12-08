@@ -10,7 +10,11 @@ import { showCopied } from './copy-feedback.ts';
 const TALL_ROW_THRESHOLD = 8;
 const WIDE_COL_THRESHOLD = 4;
 const CELL_CLAMP_MIN_CHARS = 22;
+const COMPACT_HEADER_MAX_CHARS = 6;
+const COMPACT_CELL_MAX_CHARS = 8;
 const BR_TOKEN_RE = /<br\s*\/?>/gi;
+const INDEX_HEADER_RE = /^(?:#|no\.?|id|序号|编号|排名|顺位|名次)$/i;
+const COMPACT_NUMERIC_CELL_RE = /^[#+-]?\d+(?:[.,:/-]\d+)*%?$/;
 
 function convertLiteralBreaksInNode(doc: Document, root: Node) {
   const NodeFilterApi = doc.defaultView?.NodeFilter || globalThis.NodeFilter || { SHOW_TEXT: 4 };
@@ -54,6 +58,67 @@ function enhanceTableCells(doc: Document, table: HTMLTableElement) {
   }
 }
 
+function hasSpanAttr(cell: Element) {
+  const colspan = Number(cell.getAttribute?.('colspan') || 1);
+  const rowspan = Number(cell.getAttribute?.('rowspan') || 1);
+  return colspan > 1 || rowspan > 1;
+}
+
+function markCompactTableColumns(table: HTMLTableElement, { streaming = false } = {}) {
+  const headerRow = table.querySelector('thead tr');
+  if (!headerRow) return;
+  const headerCells = [...headerRow.children].filter((el) => el.tagName === 'TH' || el.tagName === 'TD');
+  const colCount = headerCells.length;
+  if (colCount < 2 || headerCells.some(hasSpanAttr)) return;
+
+  const bodyRows = [...table.querySelectorAll('tbody tr')];
+  const rowCellsList: Element[][] = [];
+  for (const tr of bodyRows) {
+    const cells = [...tr.children].filter((el) => el.tagName === 'TD' || el.tagName === 'TH');
+    if (cells.length !== colCount || cells.some(hasSpanAttr)) return;
+    rowCellsList.push(cells);
+  }
+
+  for (let col = 0; col < colCount; col++) {
+    const headerCell = headerCells[col];
+    if (!headerCell) continue;
+    const headerText = (headerCell.textContent || '').trim();
+    const isExplicitIndex = INDEX_HEADER_RE.test(headerText);
+    if (!isExplicitIndex && (streaming || !headerText || headerText.length > COMPACT_HEADER_MAX_CHARS || rowCellsList.length < 2)) {
+      continue;
+    }
+
+    let nonEmptyCount = 0;
+    let allCompact = true;
+    for (const cells of rowCellsList) {
+      const cell = cells[col];
+      if (!cell || cell.querySelector('.md-cell-clip, br')) {
+        allCompact = false;
+        break;
+      }
+      const text = (cell.textContent || '').trim();
+      if (!text) continue;
+      nonEmptyCount++;
+      if (text.length > COMPACT_CELL_MAX_CHARS) {
+        allCompact = false;
+        break;
+      }
+      if (!isExplicitIndex && !COMPACT_NUMERIC_CELL_RE.test(text)) {
+        allCompact = false;
+        break;
+      }
+    }
+
+    if (!allCompact) continue;
+    if (!isExplicitIndex && nonEmptyCount < 2) continue;
+
+    headerCell.classList.add('md-col-compact');
+    for (const cells of rowCellsList) {
+      cells[col]?.classList.add('md-col-compact');
+    }
+  }
+}
+
 /** Restore Markdown's escaped line breaks only in table cells, preserving code literals. */
 export function restoreTableLineBreaks(root: ParentNode) {
   for (const cell of root.querySelectorAll('td, th')) convertLiteralBreaksInNode(cell.ownerDocument, cell);
@@ -76,6 +141,7 @@ export function decorateTableBlocks(fragment: Element | DocumentFragment | null,
     const doc = scroller.ownerDocument;
     restoreTableLineBreaks(table);
     enhanceTableCells(doc, table);
+    markCompactTableColumns(table, { streaming });
 
     const bodyRows = table.querySelectorAll('tbody tr').length;
     const colCount = table.querySelectorAll('thead th').length

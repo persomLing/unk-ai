@@ -2744,7 +2744,18 @@ button.generated-image-badge.is-frame-seek:active {
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
   color: var(--ink);
+  overflow-wrap: break-word;
   transition: background-color 120ms ease;
+}
+
+.message-content th.md-col-compact,
+.message-content td.md-col-compact {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-table-scroll:not([data-table-wide="true"]) .md-col-compact {
+  width: 1%;
 }
 
 .message-content tbody tr:last-child td {
@@ -2767,7 +2778,6 @@ button.generated-image-badge.is-frame-seek:active {
 
 .md-table-scroll[data-table-wide="true"] td {
   white-space: nowrap;
-  max-width: 240px;
 }
 
 .md-table-scroll[data-table-wide="true"] td:has(.md-cell-clip) {
