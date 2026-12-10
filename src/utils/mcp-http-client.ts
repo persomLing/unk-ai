@@ -56,6 +56,17 @@ interface McpClientOptions extends McpEndpointOptions {
   defaultTimeoutMs?: number;
 }
 
+interface McpRequestScope {
+  signal: AbortSignal;
+  remaining: () => number;
+}
+
+interface McpSession {
+  id: string;
+  serverInfo: McpServerInfo | null;
+  handshake: { controller: AbortController; promise: Promise<void>; waiters: number; timeoutMs: number } | null;
+}
+
 export class McpClientError extends Error {
   declare code: string;
   declare status: number;
@@ -67,6 +78,49 @@ export class McpClientError extends Error {
     this.code = code;
     this.status = status;
     this.retryable = retryable;
+  }
+}
+
+class McpSessionLostError extends McpClientError {
+  constructor(status = 0) {
+    super('MCP 会话已失效，请重试。', { code: 'MCP_SESSION_LOST', status });
+  }
+}
+
+function mcpAbortError() {
+  return new DOMException('已取消 MCP 请求。', 'AbortError');
+}
+
+function mcpTimeoutError() {
+  return new McpClientError('MCP 服务请求超时，请稍后重试。', { code: 'MCP_TIMEOUT', retryable: true });
+}
+
+async function withinMcpDeadline<T>(signal: AbortSignal | undefined, timeoutMs: number, operation: (scope: McpRequestScope) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const deadline = Number.isFinite(timeoutMs) && timeoutMs > 0 ? performance.now() + timeoutMs : null;
+  const onAbort = () => controller.abort(signal?.reason instanceof McpClientError && signal.reason.code === 'MCP_TIMEOUT'
+    ? signal.reason : mcpAbortError());
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+  const timer = deadline === null ? null : setTimeout(() => controller.abort(mcpTimeoutError()), timeoutMs);
+  const remaining = () => {
+    controller.signal.throwIfAborted();
+    if (deadline === null) return timeoutMs;
+    const budget = Math.ceil(deadline - performance.now());
+    if (budget <= 0) {
+      controller.abort(mcpTimeoutError());
+      controller.signal.throwIfAborted();
+    }
+    return budget;
+  };
+  try {
+    remaining();
+    const result = await operation({ signal: controller.signal, remaining });
+    remaining();
+    return result;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -182,6 +236,43 @@ function classifyRpcError(rpcError: McpRpcError): McpClientError {
     return new McpClientError(`MCP 鉴权失败：${message}`, { code: 'MCP_AUTH_ERROR' });
   }
   return new McpClientError(message, { code: 'MCP_RPC_ERROR' });
+}
+
+function isExplicitSessionLoss(rpcError: McpRpcError): boolean {
+  const message = typeof rpcError.message === 'string' ? rpcError.message : '';
+  const explicitCode = /^(?:mcp[_-])?(?:session[_-](?:expired|invalid)|(?:expired|invalid)[_-]session)(?:[_-]id)?$/i;
+  return explicitCode.test(String(rpcError.code)) || explicitCode.test(message.trim())
+    || /\bsession(?:[\s_-]+(?:id|identifier))?\s+(?:(?:is|has)\s+)?(?:expired|invalid)\b/i.test(message)
+    || /\b(?:expired|invalid)[\s_-]+(?:mcp[\s_-]+)?session\b(?![\s_-]+(?:token|credential)\b)/i.test(message)
+    || /会话\s*(?:ID\s*)?(?:已(?:经)?\s*)?(?:过期|失效|无效)/i.test(message);
+}
+
+function readRpcResult<Result>(response: McpTransportResponse, id: number, hasAssignedSession: boolean): Result {
+  const missingSession = response.status === 404 && hasAssignedSession;
+  if (!response.ok && response.status !== 400 && response.status !== 404) {
+    throw classifyHttpError(response.status, response.body);
+  }
+
+  let parsed: McpRpcEnvelope | null = null;
+  try {
+    parsed = parseStreamableHttpBody(response.body, response.contentType, id);
+  } catch (error) {
+    if (response.ok) throw error;
+  }
+  const rpcError = parsed?.error ? classifyRpcError(parsed.error) : null;
+  if (parsed?.error && parsed.id === id && !Object.hasOwn(parsed, 'result')) {
+    if (rpcError?.code === 'MCP_AUTH_ERROR' || rpcError?.code === 'MCP_RATE_LIMIT') throw rpcError;
+    if (isExplicitSessionLoss(parsed.error)) throw new McpSessionLostError(response.ok ? 0 : response.status);
+  }
+  if (!response.ok) {
+    if (missingSession) throw new McpSessionLostError(response.status);
+    throw classifyHttpError(response.status, response.body);
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new McpClientError('MCP 服务返回了空响应。', { code: 'MCP_PROTOCOL_ERROR' });
+  }
+  if (rpcError) throw rpcError;
+  return parsed.result as Result;
 }
 
 export function extractQuotaFromHeaders(headers: Pick<Headers, 'get'> | null | undefined): McpQuota | null {
@@ -379,111 +470,150 @@ export function createMcpHttpClient({
 }: McpClientOptions = {}) {
   const url = sanitizeMcpEndpoint(endpoint, { allowedAccountServerUrl });
   let nextId = 1;
-  let sessionId = '';
-  let initialized = false;
-  let serverInfo: McpServerInfo | null = null;
+  let currentSession: McpSession | null = null;
   let lastQuota: McpQuota | null = null;
-  let initializingPromise: Promise<{ serverInfo: McpServerInfo | null; sessionId: string }> | null = null;
+  const requestHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+    ...Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'mcp-session-id')),
+  };
 
-  function buildHeaders() {
-    const merged: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      ...headers,
-    };
-    if (sessionId) merged['Mcp-Session-Id'] = sessionId;
-    return merged;
-  }
-
-  async function rpc<Result>(method: string, params: Record<string, unknown> | undefined, { signal, timeoutMs = defaultTimeoutMs, notification = false }: McpCallOptions & { notification?: boolean } = {}): Promise<Result | null> {
-    const id = notification ? undefined : nextId++;
-    const payload = notification
-      ? { jsonrpc: '2.0', method, ...(params !== undefined ? { params } : {}) }
-      : { jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) };
-
-    const response = await transport({
+  async function rpc<Result>(session: McpSession, scope: McpRequestScope, method: string, params?: Record<string, unknown>): Promise<Result | null> {
+    const id = method === 'notifications/initialized' ? undefined : nextId++;
+    const body = JSON.stringify({ jsonrpc: '2.0', id, method, params });
+    const timeoutMs = scope.remaining();
+    if (currentSession !== session) throw new McpSessionLostError();
+    const response = await awaitWithAbort(transport({
       url,
       method: 'POST',
-      headers: buildHeaders(),
-      body: JSON.stringify(payload),
+      headers: session.id ? { ...requestHeaders, 'Mcp-Session-Id': session.id } : { ...requestHeaders },
+      body,
       timeoutMs,
-      signal,
-    });
+      signal: scope.signal,
+    }), scope.signal);
+    scope.remaining();
 
-    if (response.sessionId) sessionId = response.sessionId;
-    if (response.quota && typeof response.quota === 'object') lastQuota = response.quota;
-    if (notification) {
-      // Notifications may return 202 Accepted / 204 No Content / 200 OK.
-      return null;
+    if (currentSession === session && response.quota && typeof response.quota === 'object') {
+      lastQuota = response.quota;
     }
-    if (!response.ok) {
-      throw classifyHttpError(response.status, response.body);
+    if (id === undefined) return null;
+    const result = readRpcResult<Result>(response, id, Boolean(session.id));
+    if (method === 'initialize' && currentSession === session && response.sessionId) {
+      session.id = response.sessionId;
     }
-    const parsed = parseStreamableHttpBody(response.body, response.contentType, id);
-    if (!parsed || typeof parsed !== 'object') {
-      throw new McpClientError('MCP 服务返回了空响应。', { code: 'MCP_PROTOCOL_ERROR' });
+    return result;
+  }
+
+  function resetSession() {
+    const handshake = currentSession?.handshake;
+    currentSession = null;
+    handshake?.controller.abort(mcpAbortError());
+  }
+
+  function startSession(timeoutMs: number): McpSession {
+    const controller = new AbortController();
+    const session: McpSession = { id: '', serverInfo: null, handshake: null };
+    currentSession = session;
+    const initializeSession = async (scope: McpRequestScope) => {
+      const result = await rpc<{ serverInfo?: McpServerInfo }>(session, scope, 'initialize', {
+        protocolVersion, capabilities: {}, clientInfo,
+      });
+      const notificationTimeout = Math.min(scope.remaining(), 5000);
+      try {
+        await withinMcpDeadline(scope.signal, notificationTimeout, notificationScope =>
+          rpc(session, notificationScope, 'notifications/initialized'));
+      } catch {
+        // Some Streamable HTTP gateways do not acknowledge this notification.
+      }
+      scope.remaining();
+      return result?.serverInfo || null;
+    };
+    const promise = Promise.resolve()
+      .then(() => withinMcpDeadline(controller.signal, session.handshake?.timeoutMs ?? timeoutMs, initializeSession))
+      .then(serverInfo => {
+        session.serverInfo = serverInfo;
+        session.handshake = null;
+      }, (error: unknown) => {
+        if (currentSession === session) currentSession = null;
+        throw error;
+      });
+    session.handshake = { controller, promise, waiters: 0, timeoutMs };
+    return session;
+  }
+
+  async function getSession(scope: McpRequestScope): Promise<McpSession> {
+    const timeoutMs = scope.remaining();
+    const session = currentSession ?? startSession(timeoutMs);
+    const handshake = session.handshake;
+    if (handshake) {
+      handshake.waiters++;
+      // Co-scheduled callers can share the longest budget available before the handshake starts.
+      if (handshake.timeoutMs > 0) {
+        handshake.timeoutMs = timeoutMs > 0 ? Math.max(handshake.timeoutMs, timeoutMs) : timeoutMs;
+      }
+      try {
+        await awaitWithAbort(handshake.promise, scope.signal);
+      } finally {
+        handshake.waiters--;
+        if (!handshake.waiters && currentSession === session && session.handshake === handshake) resetSession();
+      }
     }
-    if (parsed.error) {
-      throw classifyRpcError(parsed.error);
-    }
-    return parsed.result as Result;
+    return session;
   }
 
   async function initialize({ signal, timeoutMs = defaultTimeoutMs }: McpCallOptions = {}): Promise<{ serverInfo: McpServerInfo | null; sessionId: string }> {
-    if (initialized) return { serverInfo, sessionId };
-    if (initializingPromise) return initializingPromise;
-    initializingPromise = (async () => {
-      const result = await rpc<{ serverInfo?: McpServerInfo }>('initialize', {
-        protocolVersion,
-        capabilities: {},
-        clientInfo,
-      }, { signal, timeoutMs });
-      serverInfo = result?.serverInfo || null;
-      initialized = true;
+    return withinMcpDeadline(signal, timeoutMs, async scope => {
+      const session = await getSession(scope);
+      return { serverInfo: session.serverInfo, sessionId: session.id };
+    });
+  }
+
+  async function withSessionRecovery<Result>(scope: McpRequestScope, read: (session: McpSession) => Promise<Result>): Promise<Result> {
+    let recovered = false;
+    for (;;) {
+      const session = await getSession(scope);
       try {
-        await rpc('notifications/initialized', undefined, { signal, timeoutMs: Math.min(timeoutMs, 5000), notification: true });
-      } catch {
-        // Some Streamable HTTP gateways do not require or acknowledge notifications/initialized.
+        return await read(session);
+      } catch (error) {
+        if (!(error instanceof McpSessionLostError)) throw error;
+        scope.remaining();
+        // Other reads may already have replaced this session while the request was in flight.
+        if (currentSession === session) resetSession();
+        if (recovered) throw error;
+        recovered = true;
       }
-      return { serverInfo, sessionId };
-    })();
-    try {
-      return await initializingPromise;
-    } finally {
-      initializingPromise = null;
     }
   }
 
   async function listTools({ signal, timeoutMs = defaultTimeoutMs }: McpCallOptions = {}): Promise<McpTool[]> {
-    await initialize({ signal, timeoutMs });
-    const tools: McpTool[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < MAX_LIST_PAGES; page++) {
-      const result = await rpc<{ tools?: McpTool[]; nextCursor?: string }>('tools/list', cursor ? { cursor } : {}, { signal, timeoutMs });
-      if (Array.isArray(result?.tools)) {
-        tools.push(...result.tools);
+    return withinMcpDeadline(signal, timeoutMs, scope => withSessionRecovery(scope, async session => {
+      // Cursors belong to one traversal of one session. A recovery starts again at page one.
+      const tools: McpTool[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+        const result = await rpc<{ tools?: McpTool[]; nextCursor?: string }>(session, scope, 'tools/list', cursor ? { cursor } : {});
+        if (Array.isArray(result?.tools)) tools.push(...result.tools);
+        cursor = typeof result?.nextCursor === 'string' ? result.nextCursor : undefined;
+        if (!cursor) break;
       }
-      cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : '';
-      if (!cursor) break;
-    }
-    return tools;
+      return tools;
+    }));
   }
 
   async function callTool(name: string, args: Record<string, unknown> = {}, { signal, timeoutMs = defaultTimeoutMs }: McpCallOptions = {}): Promise<ReturnType<typeof extractMcpToolResult>> {
     const toolName = String(name || '').trim();
     if (!toolName) throw new McpClientError('缺少要调用的 MCP 工具名称。', { code: 'MCP_INVALID_ARGS' });
-    await initialize({ signal, timeoutMs });
-    const result = await rpc<McpToolResult>('tools/call', {
-      name: toolName,
-      arguments: args && typeof args === 'object' ? args : {},
-    }, { signal, timeoutMs });
-    return extractMcpToolResult(result);
-  }
-
-  function resetSession() {
-    sessionId = '';
-    initialized = false;
-    serverInfo = null;
+    // The fund tool registry authorizes the read before it reaches this transport.
+    return withinMcpDeadline(signal, timeoutMs, scope => {
+      const params = JSON.parse(JSON.stringify({
+        name: toolName,
+        arguments: args && typeof args === 'object' ? args : {},
+      })) as Record<string, unknown>;
+      return withSessionRecovery(scope, async session => {
+        const result = await rpc<McpToolResult>(session, scope, 'tools/call', params);
+        return extractMcpToolResult(result);
+      });
+    });
   }
 
   return Object.freeze({
@@ -492,8 +622,8 @@ export function createMcpHttpClient({
     listTools,
     callTool,
     resetSession,
-    get sessionId() { return sessionId; },
-    get serverInfo() { return serverInfo; },
+    get sessionId() { return currentSession?.id ?? ''; },
+    get serverInfo() { return currentSession?.serverInfo ?? null; },
     get lastQuota() { return lastQuota; },
   });
 }

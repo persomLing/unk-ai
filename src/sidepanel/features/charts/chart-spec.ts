@@ -18,6 +18,14 @@ export type CategorySpec = ChartMetadata & SignedIndicators & {
   type: 'line' | 'bar'; unit: string; minVal: number; maxVal: number; labels: string[]; series: CategorySeries[];
   yLabel?: string; y2Label?: string; y2Unit?: string; stack?: boolean; items?: never;
 };
+type ComboSeries = CategorySeries & { kind: 'bar' | 'line'; colorBySign?: boolean };
+export type ComboSpec = Omit<CategorySpec, 'type' | 'series' | 'stack'> & { type: 'combo'; series: ComboSeries[] };
+type WaterfallItem = { label: string; value: number; kind: 'delta' | 'start' | 'total'; note: string };
+export type WaterfallSpec = ChartMetadata & { type: 'waterfall'; unit: string; items: WaterfallItem[] };
+type BoxplotItem = { label: string; min: number; q1: number; median: number; q3: number; max: number;
+  highlight?: number; highlightLabel: string; note: string };
+export type BoxplotSpec = ChartMetadata & { type: 'boxplot'; unit: string; yLabel: string; items: BoxplotItem[] };
+export type FunnelSpec = ChartMetadata & { type: 'funnel'; unit: string; items: Omit<ChartItem, 'tone'>[] };
 type NonCategorySpec = { labels?: never; series?: never; y2Unit?: never };
 export type ItemSpec = ChartMetadata & SignedIndicators & NonCategorySpec & {
   unit: string; items: ChartItem[]; pie?: boolean; centerLabel?: string; centerValue?: string;
@@ -43,7 +51,8 @@ export type SankeySpec = ChartMetadata & { type: 'sankey'; unit: string; nodes: 
   links: { source: string; target: string; value: number }[] };
 export type TreemapItem = { name: string; value: number; note?: string; children?: TreemapItem[] };
 export type TreemapSpec = ChartMetadata & { type: 'treemap'; unit: string; items: TreemapItem[] };
-export type ChartSpec = CategorySpec | ItemSpec | GaugeSpec | ScatterSpec | RadarSpec | HeatmapSpec | SankeySpec | TreemapSpec;
+export type ChartSpec = CategorySpec | ItemSpec | GaugeSpec | ScatterSpec | RadarSpec | HeatmapSpec | SankeySpec | TreemapSpec
+  | ComboSpec | WaterfallSpec | BoxplotSpec | FunnelSpec;
 type ChartType = ChartSpec['type'];
 
 type RawItem = Record<string, unknown> & { depth?: number; children?: RawItem[] };
@@ -70,6 +79,10 @@ export const CHART_TYPES = Object.freeze([
   'heatmap',
   'sankey',
   'treemap',
+  'combo',
+  'waterfall',
+  'boxplot',
+  'funnel',
 ] as const);
 
 const CHART_TYPE_SET = new Set<string>(CHART_TYPES);
@@ -94,6 +107,17 @@ const TYPE_ALIASES = Object.freeze({
   'calendar-matrix': 'heatmap',
   flow: 'sankey',
   hierarchy: 'treemap',
+  'bar-line': 'combo',
+  barline: 'combo',
+  mixed: 'combo',
+  'dual-axis': 'combo',
+  bridge: 'waterfall',
+  attribution: 'waterfall',
+  box: 'boxplot',
+  distribution: 'boxplot',
+  range: 'boxplot',
+  conversion: 'funnel',
+  screening: 'funnel',
 } as const);
 
 const CHART_KIND_LABELS = Object.freeze({
@@ -107,13 +131,20 @@ const CHART_KIND_LABELS = Object.freeze({
   heatmap: '热力图',
   sankey: '桑基图',
   treemap: '树图',
+  combo: '柱线图',
+  waterfall: '瀑布图',
+  boxplot: '箱线图',
+  funnel: '漏斗图',
 });
 
 const VALID_SCATTER_SHAPES = new Set(['circle', 'diamond', 'hollow', 'hollow-diamond', 'square']);
 const MAX_SERIES = 6;
-const MAX_POINTS = 60;
-const MAX_SCATTER_POINTS = 120;
+export const MAX_LINE_POINTS = 2500;
+export const MAX_CATEGORY_POINTS = 120;
+export const MAX_SCATTER_POINTS = 500;
 const MAX_ITEMS = 16;
+const MAX_BOXPLOT_ITEMS = 12;
+const MAX_FUNNEL_ITEMS = 10;
 const MAX_GAUGE_ITEMS = 4;
 const MAX_RADAR_INDICATORS = 10;
 const MAX_RADAR_SERIES = 5;
@@ -215,8 +246,8 @@ export function shouldEnableDataZoom(spec: ChartSpec | null | undefined, width =
   if (!spec || typeof spec !== 'object') return false;
   const safeW = Math.max(220, Number(width) || 560);
   const plotWidth = Math.max(160, safeW - 68);
-  if (spec.type === 'line' || spec.type === 'bar') {
-    const labels = Array.isArray(spec.labels) ? spec.labels : [];
+  if (spec.type === 'line' || spec.type === 'bar' || spec.type === 'combo' || spec.type === 'waterfall' || spec.type === 'boxplot') {
+    const labels = spec.type === 'waterfall' || spec.type === 'boxplot' ? spec.items.map(item => item.label) : spec.labels;
     if (labels.length <= 6) return false;
     let maxUnits = 0;
     for (const label of labels) {
@@ -224,7 +255,7 @@ export function shouldEnableDataZoom(spec: ChartSpec | null | undefined, width =
       for (const ch of String(label ?? '')) units += ch.charCodeAt(0) > 0x7f ? 2 : 1;
       if (units > maxUnits) maxUnits = units;
     }
-    const minSlot = spec.type === 'bar' ? 46 : 42;
+    const minSlot = spec.type === 'line' ? 42 : 46;
     const estSlot = Math.max(minSlot, Math.min(80, maxUnits * 4.4 + 14));
     return labels.length > 10 || labels.length * estSlot > plotWidth * 1.1;
   }
@@ -260,7 +291,9 @@ export function recommendedChartHeight(spec: ChartSpec | null | undefined, width
       return 300;
     case 'heatmap': {
       const rows = spec.yLabels?.length || 4;
-      return Math.max(230, Math.min(440, 108 + rows * 28)) + zoomPad;
+      if (rows === 1) return 148 + zoomPad;
+      if (rows === 2) return 176 + zoomPad;
+      return Math.max(210, Math.min(440, 108 + rows * 30)) + zoomPad;
     }
     case 'sankey': {
       const nodes = spec.nodes?.length || 6;
@@ -268,11 +301,18 @@ export function recommendedChartHeight(spec: ChartSpec | null | undefined, width
     }
     case 'treemap':
       return 296;
+    case 'waterfall':
+      return 278 + zoomPad;
+    case 'boxplot':
+      return (spec.yLabel ? 284 : 264) + zoomPad;
+    case 'funnel':
+      return Math.max(214, 60 + spec.items.length * 32);
+    case 'combo':
     case 'line':
     case 'bar':
     default: {
       const seriesCount = spec.series?.length || 1;
-      const axisNamePad = spec.type === 'line' && seriesCount > 1 && (spec.yLabel || spec.y2Label) ? 16 : 0;
+      const axisNamePad = spec.type !== 'bar' && seriesCount > 1 && (spec.yLabel || spec.y2Label) ? 16 : 0;
       return (seriesCount > 1 ? 268 : 244) + axisNamePad + zoomPad;
     }
   }
@@ -290,7 +330,7 @@ function parseDonutOrHbarSpec(type: ItemSpec['type'], rawType: string, parsed: R
   if (!Array.isArray(rawItems) || !rawItems.length) return null;
 
   const items = [];
-  for (const entry of rawItems.slice(0, MAX_ITEMS)) {
+  for (const entry of rawItems.slice(0, type === 'hbar' ? MAX_CATEGORY_POINTS : MAX_ITEMS)) {
     if (!entry || typeof entry !== 'object') continue;
     const label = clampString(entry.label ?? entry.name ?? entry.title, 36);
     const value = parseNumericValue(entry.value ?? entry.pct ?? entry.weight ?? entry.score);
@@ -529,20 +569,21 @@ function parseScatterSpec(parsed: RawChart, { title, subtitle, source }: ChartMe
 }
 
 function parseLineOrBarSpec(type: CategorySpec['type'], rawType: string, parsed: RawChart, { title, subtitle, source, unitExplicit, unit }: UnitMetadata): CategorySpec | null {
-  let labels = Array.isArray(parsed.labels) ? parsed.labels.map(v => clampString(v, 24)).slice(0, MAX_POINTS) : [];
+  const maxPoints = type === 'line' ? MAX_LINE_POINTS : MAX_CATEGORY_POINTS;
+  let labels = Array.isArray(parsed.labels) ? parsed.labels.slice(0, maxPoints).map(v => clampString(v, 24)) : [];
   let rawSeries = Array.isArray(parsed.series) ? parsed.series : null;
   if (!rawSeries && Array.isArray(parsed.items)) {
-    labels = parsed.items.map(item => clampString(item?.label ?? item?.name, 24)).slice(0, MAX_POINTS);
+    const items = parsed.items.slice(0, maxPoints);
+    labels = items.map(item => clampString(item?.label ?? item?.name, 24));
     rawSeries = [{
       name: clampString(parsed.seriesName || parsed.title || '数值', 32),
-      values: parsed.items.map(item => item?.value),
+      values: items.map(item => item?.value),
     }];
   }
   if (!labels.length || !Array.isArray(rawSeries) || !rawSeries.length) return null;
 
   const globalStack = type === 'bar' && (parsed.stack === true || rawType === 'stacked-bar' || rawType === 'stackedbar');
   const globalArea = type === 'line' && (parsed.area === true || rawType === 'area');
-  const globalSmooth = type === 'line' && parsed.smooth === true;
 
   const series: CategorySeries[] = [];
   for (const entry of rawSeries.slice(0, MAX_SERIES)) {
@@ -555,7 +596,7 @@ function parseLineOrBarSpec(type: CategorySpec['type'], rawType: string, parsed:
     if (type === 'line') {
       const yAxisIndex = (entry.yAxisIndex === 1 || entry.axis === 'right' || entry.yAxis === 'right') ? 1 : 0;
       const area = entry.area !== undefined ? Boolean(entry.area) : globalArea;
-      const smooth = entry.smooth !== undefined ? Boolean(entry.smooth) : globalSmooth;
+      const smooth = parsed.smooth !== false && entry.smooth !== false;
       series.push({
         name: clampString(entry.name || entry.label || `系列 ${series.length + 1}`, 32),
         values,
@@ -613,6 +654,130 @@ function parseLineOrBarSpec(type: CategorySpec['type'], rawType: string, parsed:
     labels,
     series,
   };
+}
+
+function comboKind(entry: RawSeries): ComboSeries['kind'] | undefined {
+  const kind = String(entry.kind ?? entry.chartType ?? entry.type ?? '').trim().toLowerCase();
+  return kind === 'bar' || kind === 'line' ? kind : undefined;
+}
+
+function parseComboSpec(parsed: RawChart, { title, subtitle, source, unit, unitExplicit }: UnitMetadata): ComboSpec | null {
+  if (!Array.isArray(parsed.labels) || !Array.isArray(parsed.series)) return null;
+  const entries = parsed.series.slice(0, MAX_SERIES).filter(entry => entry && typeof entry === 'object');
+  const cap = entries.some(entry => comboKind(entry) === 'line') ? MAX_LINE_POINTS : MAX_CATEGORY_POINTS;
+  const columns: { label: string; index: number }[] = [];
+  for (let index = 0; index < parsed.labels.length && columns.length < cap; index++) {
+    const label = clampString(parsed.labels[index], 24);
+    if (label) columns.push({ label, index });
+  }
+  if (columns.length < 2) return null;
+
+  const series: ComboSeries[] = [];
+  for (const entry of entries) {
+    const kind = comboKind(entry);
+    const rawValues = Array.isArray(entry.values) ? entry.values : entry.data;
+    if (!kind || !Array.isArray(rawValues)) continue;
+    const values = columns.map(({ index }) => parseNumericValue(rawValues[index]));
+    if (!values.some(value => value !== null)) continue;
+    const yAxisIndex = entry.yAxisIndex === 0 || entry.yAxisIndex === 1 ? entry.yAxisIndex : undefined;
+    const stack = kind === 'bar' && typeof entry.stack === 'string' ? clampString(entry.stack, 24) : '';
+    series.push({ kind, name: clampString(entry.name || entry.label || `系列 ${series.length + 1}`, 32), values, yAxisIndex,
+      ...(kind === 'line' ? { dashed: entry.dashed === true, area: entry.area === true,
+        smooth: parsed.smooth !== false && entry.smooth !== false } : {}),
+      ...(stack ? { stack } : {}),
+      ...(typeof entry.colorBySign === 'boolean' ? { colorBySign: entry.colorBySign } : {}),
+    });
+  }
+  if (!series.length) return null;
+
+  const inferredUnit = unitExplicit ? unit : inferPctUnit(title, subtitle);
+  const y2Unit = clampString(parsed.y2Unit, 12);
+  const y2Label = clampString(parsed.y2Label, 28);
+  const barCount = series.filter(entry => entry.kind === 'bar').length;
+  const autoRight = Boolean(y2Unit || y2Label) && (barCount > 0 && barCount < series.length || Boolean(y2Unit && y2Unit !== inferredUnit));
+  const allValues = series.flatMap(entry => entry.values).filter(value => value !== null);
+  const minVal = Math.min(...allValues);
+  const maxVal = Math.max(...allValues);
+  const colorBySign = parsed.colorBySign === true;
+  for (const entry of series) {
+    entry.yAxisIndex ??= autoRight && entry.kind === 'line' ? 1 : 0;
+    if (entry.kind === 'bar') entry.colorBySign ??= colorBySign || (parsed.colorBySign !== false && barCount === 1
+      && entry.values.some(value => value !== null && value < 0) && entry.values.some(value => value !== null && value > 0));
+  }
+
+  return { type: 'combo', title, subtitle, source, unit: inferredUnit, yLabel: clampString(parsed.yLabel, 28), y2Unit, y2Label,
+    labels: columns.map(entry => entry.label), series, minVal, maxVal, colorBySign, hasNegative: minVal < 0, hasPositive: maxVal > 0 };
+}
+
+export function waterfallSteps(items: readonly WaterfallItem[]) {
+  let total = 0;
+  return items.map(item => {
+    const base = item.kind === 'delta' ? total : 0;
+    total = base + item.value;
+    return { ...item, base, total };
+  });
+}
+
+function parseWaterfallSpec(parsed: RawChart, { title, subtitle, source, unitExplicit, unit }: UnitMetadata): WaterfallSpec | null {
+  if (!Array.isArray(parsed.items)) return null;
+  const items: WaterfallItem[] = [];
+  let total = 0;
+  for (const entry of parsed.items) {
+    if (!entry || typeof entry !== 'object') continue;
+    const label = clampString(entry.label ?? entry.name, 36);
+    const kind = entry.kind === 'start' || entry.kind === 'total' || entry.kind === 'delta' ? entry.kind
+      : entry.isStart === true ? 'start' : entry.isTotal === true ? 'total' : 'delta';
+    const value = kind === 'total' && entry.value == null ? total : parseNumericValue(entry.value);
+    if (!label || value === null) continue;
+    total = kind === 'delta' ? total + value : value;
+    if (!Number.isFinite(total)) return null;
+    items.push({ label, value, kind, note: clampString(entry.note, 80) });
+    if (items.length >= MAX_ITEMS) break;
+  }
+  return items.length < 2 ? null : { type: 'waterfall', title, subtitle, source, unit: unitExplicit ? unit : inferPctUnit(title, subtitle, parsed.items), items };
+}
+
+export function boxplotValues(item: BoxplotItem): [number, number, number, number, number] {
+  return [item.min, item.q1, item.median, item.q3, item.max];
+}
+export const BOXPLOT_STAT_LABELS = ['最小值', 'P25', '中位数', 'P75', '最大值'] as const;
+
+function parseBoxplotSpec(parsed: RawChart, { title, subtitle, source, unitExplicit, unit }: UnitMetadata): BoxplotSpec | null {
+  if (!Array.isArray(parsed.items)) return null;
+  const items: BoxplotItem[] = [];
+  for (const entry of parsed.items) {
+    if (!entry || typeof entry !== 'object') continue;
+    const label = clampString(entry.label ?? entry.name, 36);
+    const stats = Array.isArray(entry.values) ? entry.values : [entry.min, entry.q1, entry.median, entry.q3, entry.max];
+    if (!label || stats.length !== 5) continue;
+    const valid = Array.from(stats, parseNumericValue).filter(value => value !== null).sort((a, b) => a - b);
+    if (valid.length !== 5) continue;
+    const highlight = parseNumericValue(entry.highlight);
+    items.push({ label, min: valid[0]!, q1: valid[1]!, median: valid[2]!, q3: valid[3]!, max: valid[4]!,
+      ...(highlight !== null ? { highlight } : {}), highlightLabel: clampString(entry.highlightLabel, 24), note: clampString(entry.note, 80) });
+    if (items.length >= MAX_BOXPLOT_ITEMS) break;
+  }
+  return items.length ? { type: 'boxplot', title, subtitle, source, unit: unitExplicit ? unit : inferPctUnit(title, subtitle),
+    yLabel: clampString(parsed.yLabel, 28), items } : null;
+}
+
+export function funnelRetention(value: number, first: number): number | null {
+  const percent = first > 0 ? value / first * 100 : NaN;
+  return Number.isFinite(percent) ? percent : null;
+}
+
+function parseFunnelSpec(parsed: RawChart, { title, subtitle, source, unitExplicit, unit }: UnitMetadata): FunnelSpec | null {
+  if (!Array.isArray(parsed.items)) return null;
+  const items: FunnelSpec['items'] = [];
+  for (const entry of parsed.items) {
+    if (!entry || typeof entry !== 'object') continue;
+    const label = clampString(entry.label ?? entry.name, 36);
+    const value = parseNumericValue(entry.value);
+    if (!label || value === null || value < 0) continue;
+    items.push({ label, value, note: clampString(entry.note, 80) });
+    if (items.length >= MAX_FUNNEL_ITEMS) break;
+  }
+  return items.length < 2 ? null : { type: 'funnel', title, subtitle, source, unit: unitExplicit ? unit : inferPctUnit(title, subtitle, parsed.items), items };
 }
 
 function parseRadarSpec(parsed: RawChart, { title, subtitle, source, unitExplicit, unit }: UnitMetadata): RadarSpec | null {
@@ -912,8 +1077,16 @@ function axisObject(axis: RawAxis | RawAxis[] | undefined): RawAxis {
   return Array.isArray(axis) ? (axis[0] || {}) : (axis && typeof axis === 'object' ? axis : {});
 }
 
+function unitInAxisTemplate(axisObj: RawAxis | undefined): string | undefined {
+  const fmt = axisObj?.axisLabel?.formatter;
+  const match = typeof fmt === 'string' ? /^\s*\{value\}([^{}]*)$/.exec(fmt) : null;
+  return match ? clampString(match[1], 12) : undefined;
+}
+
 function unitFromAxis(axisObj: RawAxis | undefined): string {
   if (!axisObj || typeof axisObj !== 'object') return '';
+  const templateUnit = unitInAxisTemplate(axisObj);
+  if (templateUnit !== undefined) return templateUnit;
   const fmt = typeof axisObj.axisLabel?.formatter === 'string' ? axisObj.axisLabel.formatter : '';
   const name = typeof axisObj.name === 'string' ? axisObj.name : '';
   const combined = `${fmt} ${name}`;
@@ -923,10 +1096,35 @@ function unitFromAxis(axisObj: RawAxis | undefined): string {
 }
 
 function unwrapSeriesDatumValue(entry: RawItem | undefined): number | null {
-  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-    return parseNumericValue(entry.value ?? entry.y ?? entry.val);
+  const value = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry.value ?? entry.y ?? entry.val : entry;
+  return parseNumericValue(Array.isArray(value) ? value[1] : value);
+}
+
+function categoryLabel(value: unknown): string {
+  return clampString(value && typeof value === 'object' ? (value as RawItem).value : value, 24);
+}
+
+function nativeSeriesType(series: RawSeries): string {
+  return String(series.type || '').trim().toLowerCase();
+}
+
+function importBoxplot(boxes: RawSeries, series: RawSeries[], axis: RawAxis) {
+  const rows = Array.isArray(boxes.data) ? boxes.data.slice(0, MAX_BOXPLOT_ITEMS) : [];
+  const labels = rows.map((row, index) => categoryLabel(axis.data?.[index]) || clampString(row?.name, 36) || `第 ${index + 1} 组`);
+  const highlights = new Map<number, { highlight: number; highlightLabel?: string }>();
+  for (const entry of series.filter(candidate => nativeSeriesType(candidate) === 'scatter')) {
+    for (const point of Array.isArray(entry.data) ? entry.data : []) {
+      const pair = Array.isArray(point) ? point : point?.value;
+      if (!Array.isArray(pair)) continue;
+      const index = typeof pair[0] === 'number' && Number.isInteger(pair[0]) ? pair[0] : labels.indexOf(categoryLabel(pair[0]));
+      const highlight = parseNumericValue(pair[1]);
+      if (index >= 0 && index < rows.length && highlight !== null && !highlights.has(index)) {
+        highlights.set(index, { highlight, highlightLabel: Array.isArray(point) ? undefined : clampString(point.name, 24) });
+      }
+    }
   }
-  return parseNumericValue(entry);
+  return rows.map((row, index) => ({ label: labels[index], values: Array.isArray(row) ? row : row?.value,
+    note: row?.note, ...highlights.get(index) }));
 }
 
 /**
@@ -943,7 +1141,20 @@ export function parseEChartsOptionToSpec(rawOption: unknown, { fallbackTitle = '
   const title = clampString(titleObj.text || (typeof opt.title === 'string' ? opt.title : '') || fallbackTitle, 72);
   const subtitle = clampString(titleObj.subtext || opt.subtitle || '', 96);
 
-  const primaryType = String(rawSeries[0]!.type || '').trim().toLowerCase();
+  const primaryType = nativeSeriesType(rawSeries[0]!);
+  const firstBoxplot = rawSeries.find(entry => nativeSeriesType(entry) === 'boxplot');
+  if (firstBoxplot) {
+    const yAxis = axisObject(opt.yAxis);
+    return parseChartSpec({ type: 'boxplot', title, subtitle, yLabel: yAxis.name,
+      unit: unitInAxisTemplate(yAxis) ?? (unitFromAxis(yAxis) || inferPctUnit(title, subtitle)),
+      items: importBoxplot(firstBoxplot, rawSeries, axisObject(opt.xAxis)) });
+  }
+
+  if (primaryType === 'funnel') {
+    const first = rawSeries[0]!;
+    return parseChartSpec({ type: 'funnel', title, subtitle, items: first.data,
+      ...(typeof opt.unit === 'string' ? { unit: opt.unit } : {}) });
+  }
 
   if (primaryType === 'pie') {
     const first = rawSeries[0]!;
@@ -1076,13 +1287,28 @@ export function parseEChartsOptionToSpec(rawOption: unknown, { fallbackTitle = '
     const yAxes = Array.isArray(opt.yAxis) ? opt.yAxis : (opt.yAxis ? [opt.yAxis] : []);
     const xAxis = xAxes[0] || {};
     const yAxis = yAxes[0] || {};
-    const horizontalBar = primaryType === 'bar' && (Array.isArray(yAxis.data) || String(yAxis.type || '').toLowerCase() === 'category');
+    const cartesian = rawSeries.filter(s => nativeSeriesType(s) === 'bar' || nativeSeriesType(s) === 'line');
+    const mixed = cartesian.some(s => nativeSeriesType(s) === 'bar') && cartesian.some(s => nativeSeriesType(s) === 'line');
+    const combo = mixed || cartesian.some(s => typeof s.id === 'string' && /^unk-combo-\d+$/.test(s.id));
+    const horizontalBar = !combo && primaryType === 'bar' && (Array.isArray(yAxis.data) || String(yAxis.type || '').toLowerCase() === 'category');
     const catAxis = horizontalBar ? yAxis : xAxis;
     const valAxis = horizontalBar ? xAxis : yAxis;
-    const labels = Array.isArray(catAxis.data) ? catAxis.data.map(v => clampString(v, 24)) : [];
+    const labels = Array.isArray(catAxis.data) ? catAxis.data.map(categoryLabel) : [];
     if (!labels.length) return null;
-    const unit = unitFromAxis(valAxis) || unitFromAxis(yAxes[1]) || inferPctUnit(title, subtitle, []);
+    const unit = unitInAxisTemplate(valAxis) ?? (unitFromAxis(valAxis) || (!combo ? unitFromAxis(yAxes[1]) : '') || inferPctUnit(title, subtitle, []));
     const y2Unit = unitFromAxis(yAxes[1]);
+
+    if (!horizontalBar && cartesian.length === 2 && cartesian.every(s => s.stack === 'waterfall' && nativeSeriesType(s) === 'bar')) {
+      const baseline = cartesian.find(s => s.id === 'unk-waterfall-baseline' || s.silent === true && s.itemStyle
+        && typeof s.itemStyle === 'object' && ((s.itemStyle as RawItem).opacity === 0 || (s.itemStyle as RawItem).color === 'transparent'));
+      const visible = baseline && cartesian.find(s => s !== baseline);
+      if (visible && Array.isArray(visible.data)) {
+        return parseChartSpec({ type: 'waterfall', title, subtitle, unit, items: visible.data.map((entry, index) => ({
+          label: labels[index], value: unwrapSeriesDatumValue(entry), kind: entry?.kind, note: entry?.note,
+          isStart: entry?.isStart, isTotal: entry?.isTotal,
+        })) });
+      }
+    }
 
     if (horizontalBar && rawSeries.length === 1) {
       const rawVals = Array.isArray(rawSeries[0]!.data) ? rawSeries[0]!.data : [];
@@ -1102,34 +1328,38 @@ export function parseEChartsOptionToSpec(rawOption: unknown, { fallbackTitle = '
       }
     }
 
-    const mappedSeries = rawSeries.map((s, idx) => {
+    const maxPoints = cartesian.some(s => nativeSeriesType(s) === 'line') ? MAX_LINE_POINTS : MAX_CATEGORY_POINTS;
+    const safeLabels = labels.slice(0, maxPoints);
+    const mappedSeries = cartesian.map((s, idx) => {
+      const kind = nativeSeriesType(s);
       const rawVals = Array.isArray(s.data) ? s.data : [];
-      const values = labels.map((_, i) => unwrapSeriesDatumValue(rawVals[i]));
+      const values = safeLabels.map((_, i) => unwrapSeriesDatumValue(rawVals[i]));
       const dashed = String(s.lineStyle?.type || '').toLowerCase() === 'dashed' || s.dashed === true;
       return {
         name: clampString(s.name || `系列 ${idx + 1}`, 32),
         values,
-        ...(primaryType === 'line' ? {
+        ...(combo ? { kind, colorBySign: s.colorBySign } : {}),
+        ...(kind === 'line' ? {
           dashed,
           area: Boolean(s.areaStyle),
-          smooth: Boolean(s.smooth),
-          ...(s.yAxisIndex === 1 ? { yAxisIndex: 1 } : {}),
+          smooth: s.smooth === undefined ? undefined : Boolean(s.smooth),
         } : {}),
-        ...(primaryType === 'bar' && s.stack ? { stack: s.stack } : {}),
+        ...(s.yAxisIndex === 1 || s.yAxisIndex === 0 ? { yAxisIndex: s.yAxisIndex } : {}),
+        ...(kind === 'bar' && s.stack ? { stack: s.stack } : {}),
       };
     });
 
     return parseChartSpec({
-      type: primaryType,
+      type: combo ? 'combo' : primaryType,
       title,
       subtitle,
       unit,
-      ...(primaryType === 'line' ? {
+      ...(combo || primaryType === 'line' ? {
         yLabel: clampString(yAxis.name || '', 28),
         y2Label: clampString(yAxes[1]?.name || '', 28),
         ...(y2Unit ? { y2Unit } : {}),
       } : {}),
-      labels,
+      labels: safeLabels,
       series: mappedSeries,
     });
   }
@@ -1183,12 +1413,13 @@ export function serializeChartSpecForFence(spec: ChartSpec | null | undefined): 
   } else if (spec.type === 'sankey') {
     if (spec.unit) payload.unit = spec.unit;
     payload.links = spec.links;
-  } else if (spec.type === 'treemap') {
-    if (spec.unit) payload.unit = spec.unit;
+  } else if (spec.type === 'treemap' || spec.type === 'waterfall' || spec.type === 'boxplot' || spec.type === 'funnel') {
+    payload.unit = spec.unit;
     payload.items = spec.items;
+    if (spec.type === 'boxplot' && spec.yLabel) payload.yLabel = spec.yLabel;
   } else {
-    if (spec.unit) payload.unit = spec.unit;
-    if (spec.type === 'line') {
+    if (spec.unit || spec.type === 'combo') payload.unit = spec.unit;
+    if (spec.type === 'line' || spec.type === 'combo') {
       if (spec.yLabel) payload.yLabel = spec.yLabel;
       if (spec.y2Label) payload.y2Label = spec.y2Label;
       if (spec.y2Unit) payload.y2Unit = spec.y2Unit;
@@ -1203,7 +1434,7 @@ export function serializeChartSpecForFence(spec: ChartSpec | null | undefined): 
 }
 
 /**
- * Validate and normalize a `chart` or `fund-chart` JSON specification across all 10 types.
+ * Validate and normalize a `chart` or `fund-chart` JSON specification.
  * Falls back to `parseEChartsOptionToSpec` when given a standard ECharts `option` object.
  * Returns null if the JSON is malformed or missing minimum required data.
  */
@@ -1212,7 +1443,8 @@ export function parseChartSpec(rawText: unknown): ChartSpec | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
   const rawType = String(parsed.type || '').trim().toLowerCase();
-  const type = CHART_TYPE_SET.has(rawType) ? rawType as ChartType : TYPE_ALIASES[rawType as keyof typeof TYPE_ALIASES] || '';
+  const type = CHART_TYPE_SET.has(rawType) ? rawType as ChartType
+    : Object.hasOwn(TYPE_ALIASES, rawType) ? TYPE_ALIASES[rawType as keyof typeof TYPE_ALIASES] : '';
   if (!type) {
     if (Array.isArray(parsed.series)) return parseEChartsOptionToSpec(parsed);
     return null;
@@ -1233,6 +1465,10 @@ export function parseChartSpec(rawText: unknown): ChartSpec | null {
   if (type === 'heatmap') return parseHeatmapSpec(parsed, meta);
   if (type === 'sankey') return parseSankeySpec(parsed, meta);
   if (type === 'treemap') return parseTreemapSpec(parsed, meta);
+  if (type === 'combo') return parseComboSpec(parsed, meta);
+  if (type === 'waterfall') return parseWaterfallSpec(parsed, meta);
+  if (type === 'boxplot') return parseBoxplotSpec(parsed, meta);
+  if (type === 'funnel') return parseFunnelSpec(parsed, meta);
   return parseLineOrBarSpec(type, rawType, parsed, meta);
 }
 
@@ -1277,6 +1513,22 @@ export function formatChartSpecPlainText(spec: ChartSpec | null | undefined): st
       `${link.source} → ${link.target}：${formatChartValue(link.value, { unit: spec.unit })}`);
   } else if (spec.type === 'treemap') {
     rows = flattenTreemapLines(spec.items, spec.unit);
+  } else if (spec.type === 'waterfall') {
+    rows = waterfallSteps(spec.items).map(step =>
+      `${step.label}：${formatChartValue(step.value, { unit: spec.unit, signed: step.kind === 'delta' })}`
+      + `${step.kind === 'delta' ? `，累计 ${formatChartValue(step.total, { unit: spec.unit })}` : ''}${step.note ? `（${step.note}）` : ''}`);
+  } else if (spec.type === 'boxplot') {
+    rows = spec.items.map(item => {
+      const stats = boxplotValues(item).map((value, index) => `${BOXPLOT_STAT_LABELS[index]} ${formatChartValue(value, { unit: spec.unit })}`);
+      if (item.highlight !== undefined) stats.push(`${item.highlightLabel || '目标落点'} ${formatChartValue(item.highlight, { unit: spec.unit })}`);
+      return `${item.label}：${stats.join('，')}${item.note ? `（${item.note}）` : ''}`;
+    });
+  } else if (spec.type === 'funnel') {
+    rows = spec.items.map(item => {
+      const share = funnelRetention(item.value, spec.items[0]!.value);
+      return `${item.label}：${formatChartValue(item.value, { unit: spec.unit })}`
+        + `${share === null ? '' : `，留存 ${formatChartValue(share, { unit: '%', decimals: 1 })}`}${item.note ? `（${item.note}）` : ''}`;
+    });
   } else if (spec.items) {
     rows = spec.items.map(item =>
       `${item.label}：${formatChartValue(item.value, { unit: spec.unit, signed: Boolean(spec.colorBySign || spec.hasNegative) })}${item.note ? `（${item.note}）` : ''}`);
@@ -1401,7 +1653,7 @@ export function parseAsciiBarChartSpec(rawText: unknown, { fallbackTitle = '' } 
     .split(/\r?\n/)
     .map(line => line.trimEnd())
     .filter(line => line.trim().length > 0);
-  if (lines.length < 2 || lines.length > 60) return null;
+  if (lines.length < 2 || lines.length > MAX_CATEGORY_POINTS + 1) return null;
   const barLineCount = lines.filter(line => ASCII_BLOCK_CHAR_RE.test(line)).length;
   if (barLineCount < 2) return null;
 

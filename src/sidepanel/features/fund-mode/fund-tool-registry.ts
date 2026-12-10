@@ -1,4 +1,7 @@
 import type { FundMcpTool } from './fund-mode-config.ts';
+import { CHART_TYPES } from '../charts/chart-spec.ts';
+import { FUND_DATASET_METRICS, MAX_FUND_DATASET_BINDINGS } from './fund-dataset-store.ts';
+import { FUND_FEE_COMPARE_TOOL_NAME, FUND_METRICS_MATH_TOOL_NAME, PORTFOLIO_MATH_TOOL_NAME } from './fund-skills.ts';
 
 export type FundToolSchema = {
   type: 'function';
@@ -27,6 +30,19 @@ export function isLocalOverrideFundTool(name: unknown) {
 
 export const DISCOVER_TOOLS_NAME = 'discover_fund_tools';
 export const MAX_TOOL_RESULT_CHARS = 48000;
+
+export const LOCAL_FUND_TOOL_NAMES = [
+  DISCOVER_TOOLS_NAME,
+  PORTFOLIO_MATH_TOOL_NAME,
+  FUND_METRICS_MATH_TOOL_NAME,
+  FUND_FEE_COMPARE_TOOL_NAME,
+  LOCAL_RENDER_ECHART_TOOL,
+] as const;
+const RESERVED_TOOL_NAMES = new Set(LOCAL_FUND_TOOL_NAMES.map(name => name.toLowerCase()));
+
+export function isLocalFundTool(name: string) {
+  return isLocalOverrideFundTool(name) || LOCAL_FUND_TOOL_NAMES.some(localName => localName === name);
+}
 
 const SHORT_TTL_MS = 10 * 60 * 1000;
 const MEDIUM_TTL_MS = 30 * 60 * 1000;
@@ -142,12 +158,78 @@ export const FUND_TOOL_CATEGORIES = Object.freeze({
       'GetCurrentTime',
     ],
   },
+  other: {
+    label: '其他只读查询',
+    description: '工具目录中明确标注为只读且未归入上述分类的新工具',
+    tools: [],
+  },
 });
+
+const KNOWN_READ_ONLY_TOOLS = new Set([
+  ...CORE_FUND_TOOL_NAMES,
+  ...Object.values(FUND_TOOL_CATEGORIES).flatMap(category => category.tools),
+]);
+const MUTATING_TOOL_WORD = /\b(?:create|update|delete|write|mutate|insert|add|edit|modify|remove|clear|set|patch|replace|save|persist|submit|cancel|confirm|approve|revoke|execute|send|upload|transfer|place)\b/;
+const MUTATING_COMPACT_NAME = /^(?:create|update|delete|write|modify|submit|cancel|place|execute|buy|sell|trade|redeem|subscribe)(?:fund|portfolio|account|watchlist|record|position|trade|order|subscription|transaction)/;
+const TRANSACTION_WORD = /\b(?:trade|buy|sell|purchase|redeem|subscribe|follow|unsubscribe|unfollow)\b/;
+const READ_TOOL_PREFIX = /^(?:batch )?(?:get|list|query|search|read|lookup|filter|view|analyze|calculate|check|fetch|describe)\b/;
+const MUTATING_DESCRIPTION = new RegExp(String.raw`\b(?:` + [
+  String.raw`(?:creat|updat|delet|mutat|writ|remov|sav|plac|execut|purchas|subscrib|chang)(?:e|es|ing)`,
+  String.raw`(?:add|edit|send|clear|confirm|upload|buy|sell|redeem)(?:s|ing)?`,
+  String.raw`modif(?:y|ies|ying)|(?:set|submit)(?:s|ting)?|cancel(?:s|l?ing)?|transfer(?:s|ring)?`,
+].join('|') + String.raw`)(?:\s+[\w'-]+){0,4}\s+(?:orders?|trades?|transactions?|subscriptions?|funds?|shares?|portfolios?|positions?|holdings?|accounts?|records?|watchlists?|preferences?|baskets?|data|settings)\b`, 'gi');
+const MUTATING_DESCRIPTION_ZH = /(?:(?:交易|自动|直接|代为|实际|用于)下单|(?:提交|执行|撤销|取消|确认|发起|创建)(?:\s|买入|卖出|申购|赎回|基金|投资|交易)*(?:下单|订单|交易|申购|赎回)|(?:买入|卖出|申购|认购|赎回|交易|购买)(?:该|指定|选定|所选|这只)*(?:基金|份额)|(?:创建|新增|添加|更新|修改|删除|移除|保存|清空|调整)(?:用户|的|指定|所选|基金|持仓|自选|观察)*(?:组合|持仓|账户|自选|记录|数据|设置|列表|篮子)|加入自选|移出自选)/g;
+
+function hasMutatingToolName(name: string) {
+  const words = name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase();
+  return MUTATING_COMPACT_NAME.test(name.toLowerCase()) || MUTATING_TOOL_WORD.test(words) || TRANSACTION_WORD.test(words)
+    && (!READ_TOOL_PREFIX.test(words) || TRANSACTION_WORD.test(words.split(/\b(?:and|then|with)\b/).slice(1).join(' ')));
+}
+
+function hasMutatingDescription(description: string) {
+  const clauses = description.split(/[.!?;。！？；\n]|\b(?:but|however|then)\b|(?:然后|随后|并且|同时)/i);
+  return clauses.some(clause => {
+    for (const match of clause.matchAll(MUTATING_DESCRIPTION)) {
+      const before = clause.slice(0, match.index).split(/\b(?:and|also)\b/i).at(-1) ?? '';
+      if (!/\b(?:does not|doesn't|do not|don't|will not|won't|cannot|can't|without|never|no ability to|how to)\b/i.test(before)
+        && !/\b(?:get|list|query|review|read(?![- ]only)|check|display|describe|retrieve|return|search)(?:s|ing)?\b/i.test(before)) return true;
+    }
+    for (const match of clause.matchAll(MUTATING_DESCRIPTION_ZH)) {
+      const before = clause.slice(0, match.index);
+      if (!/(?:不|未|禁止|无法)(?:会|能|可|支持|允许|执行)?[^，,、并]*$/.test(before)
+        && !/(?:查询|查看|读取|获取|统计|分析|返回|规则|说明)[^，,、并]*$/.test(before)) return true;
+    }
+    return false;
+  });
+}
+
+/** The catalog and every activation path use the same checked read-only boundary. */
+export function filterAvailableFundTools(tools: readonly FundMcpTool[] = []) {
+  const available = new Map<string, FundMcpTool>();
+  const denied = new Set<string>();
+  for (const tool of tools) {
+    const name = tool?.name;
+    if (typeof name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) continue;
+    const annotations = tool.annotations;
+    const safe = !isBlockedFundTool(name) && !RESERVED_TOOL_NAMES.has(name.toLowerCase())
+      && annotations?.readOnlyHint !== false && annotations?.destructiveHint !== true
+      && (KNOWN_READ_ONLY_TOOLS.has(name) || annotations?.readOnlyHint === true)
+      && !hasMutatingToolName(name) && !hasMutatingDescription(String(tool.description || ''));
+    if (safe) {
+      if (!available.has(name)) available.set(name, tool);
+    } else {
+      denied.add(name);
+    }
+  }
+  return [...available.values()].filter(tool => !denied.has(tool.name));
+}
 
 const TOOL_LABELS = Object.freeze({
   [DISCOVER_TOOLS_NAME]: '加载专项基金分析工具',
   calculate_portfolio_math: '计算组合权重与 HHI 集中度',
   analyze_fund_metrics: '计算多基统计分位与异常偏离带',
+  [FUND_FEE_COMPARE_TOOL_NAME]: '测算 A/C 类费率与持有成本',
   GuessFundCode: '匹配基金代码',
   SearchFunds: '搜索筛选基金',
   GetPopularFund: '获取热门关注基金',
@@ -270,25 +352,43 @@ export function discoverToolsSchema(): FundToolSchema {
 }
 
 export function renderEchartLocalToolSchema(): FundToolSchema {
+  const bindings = {
+    type: 'array',
+    minItems: 1,
+    maxItems: MAX_FUND_DATASET_BINDINGS,
+    items: {
+      type: 'object',
+      properties: {
+        datasetId: { type: 'string', description: '本轮盈米工具返回的数据集编号，如 ds_1' },
+        label: { type: 'string', description: '图例显示名称，可省略' },
+        metric: { type: 'string', enum: [...FUND_DATASET_METRICS] },
+      },
+      required: ['datasetId', 'metric'],
+      additionalProperties: false,
+    },
+  };
   return {
     type: 'function',
     function: {
       name: LOCAL_RENDER_ECHART_TOOL,
-      description: '本地零额度渲染交互式 ECharts 图表（自动适配当前主题色、支持悬停、缩放与放大查看）。可传标准 ECharts option JSON（含 title/xAxis/yAxis/series 等），或传简明字段（type/title/unit/labels/series/items）。返回可直接插入正文的可视化图表占位符与代码块。',
+      description: '本地零额度渲染 ECharts。全年或多年走势图传 datasets，同一 datasetId 可同时绑 cumulative_return 与 drawdown，自动分左右轴，保留全量交易日和缺值，无需抽点。也接受标准 ECharts option 或简明字段。请将 placeholder 单独放在正文一行。',
       parameters: {
         type: 'object',
         properties: {
           option: {
             description: '标准 ECharts option 对象或 JSON 字符串（如 {title, xAxis, yAxis, series}）',
           },
+          datasets: bindings,
+          bindings: { ...bindings, description: 'datasets 的等价参数，仅传一个' },
           type: {
             type: 'string',
-            description: '简明图型：line / bar / hbar / donut / scatter / gauge / radar / heatmap / sankey / treemap',
+            description: `简明图型为 ${CHART_TYPES.join(' / ')}`,
           },
           title: {
             type: 'string',
             description: '图表标题',
           },
+          subtitle: { type: 'string', description: '图表副标题，可补充指标口径' },
         },
         additionalProperties: true,
       },
@@ -313,22 +413,22 @@ export function toOpenAiToolSchema(mcpTool: FundMcpTool): FundToolSchema {
   };
 }
 
-/** Select the initial core tool subset (plus fallback to first 20 tools if server naming differs). */
-export function selectCoreMcpTools(allTools: FundMcpTool[] = []) {
-  const safeTools = allTools.filter(tool => tool?.name && !isBlockedFundTool(tool.name) && !isLocalOverrideFundTool(tool.name));
+/** Select checked core tools. New tools are discovered on demand. */
+export function selectCoreMcpTools(allTools: readonly FundMcpTool[] = []) {
+  const safeTools = filterAvailableFundTools(allTools);
   const byName = new Map(safeTools.map(tool => [tool.name, tool]));
   const selected: FundMcpTool[] = [];
   for (const name of CORE_FUND_TOOL_NAMES) {
     if (byName.has(name)) selected.push(byName.get(name)!);
   }
   if (!selected.length) {
-    return safeTools.slice(0, 20);
+    return safeTools.filter(tool => KNOWN_READ_ONLY_TOOLS.has(tool.name)).slice(0, 20);
   }
   return selected;
 }
 
-export function selectCategoryMcpTools(allTools: FundMcpTool[] = [], categories: unknown = []) {
-  const safeTools = allTools.filter(tool => tool?.name && !isBlockedFundTool(tool.name) && !isLocalOverrideFundTool(tool.name));
+export function selectCategoryMcpTools(allTools: readonly FundMcpTool[] = [], categories: unknown = []) {
+  const safeTools = filterAvailableFundTools(allTools);
   const byName = new Map(safeTools.map(tool => [tool.name, tool]));
   const normalized = Array.isArray(categories)
     ? categories.map(raw => String(raw || '').trim()).filter(Boolean)
@@ -339,9 +439,11 @@ export function selectCategoryMcpTools(allTools: FundMcpTool[] = [], categories:
   const activated: FundMcpTool[] = [];
   const seen = new Set();
   for (const rawCategory of normalized) {
-    const meta = (FUND_TOOL_CATEGORIES as Readonly<Record<string, { tools: readonly string[] }>>)[rawCategory];
-    if (!meta) continue;
-    for (const name of meta.tools) {
+    if (!Object.hasOwn(FUND_TOOL_CATEGORIES, rawCategory)) continue;
+    const names = rawCategory === 'other'
+      ? safeTools.filter(tool => !KNOWN_READ_ONLY_TOOLS.has(tool.name)).map(tool => tool.name)
+      : FUND_TOOL_CATEGORIES[rawCategory as keyof typeof FUND_TOOL_CATEGORIES].tools;
+    for (const name of names) {
       if (byName.has(name) && !seen.has(name)) {
         seen.add(name);
         activated.push(byName.get(name)!);
@@ -353,7 +455,7 @@ export function selectCategoryMcpTools(allTools: FundMcpTool[] = [], categories:
 
 /** Safely trim an oversized MCP tool payload to fit within a character budget. */
 export function trimToolPayload(payload: unknown, maxChars = MAX_TOOL_RESULT_CHARS) {
-  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload) ?? '';
   if (serialized.length <= maxChars) {
     return { data: payload, truncated: false };
   }

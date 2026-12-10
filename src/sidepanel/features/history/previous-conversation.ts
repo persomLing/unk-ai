@@ -33,6 +33,13 @@ interface PreviousConversationOptions {
   syncConversationSkill(): void;
 }
 
+function conversationUsesFundMode(conversation: Conversation | null | undefined): boolean {
+  if (!conversation?.messages?.length) return false;
+  if (normalizeConversationSkill(conversation.activeSkill)) return false;
+  const lastTurn = [...conversation.messages].reverse().find(message => message?.role === 'user' || message?.role === 'assistant');
+  return lastTurn?.fundMode === true;
+}
+
 function summarizeConversationForReturn(conversation: Conversation | null | undefined) {
   if (!conversation?.id) return null;
   const msgs = Array.isArray(conversation.messages) ? conversation.messages : [];
@@ -91,6 +98,7 @@ export function createPreviousConversationView({
     const prevHasMessages = Boolean(prev?.messages?.length);
     const nextHasMessages = Boolean(conversation?.messages?.length);
     const switchingConversation = Boolean(prev?.id && conversation?.id && prev.id !== conversation.id);
+    const changingConversation = (prev?.id || '') !== (conversation?.id || '');
     if (switchingConversation) {
       if (prevHasMessages) {
         setPreviousConversation(summarizeConversationForReturn(prev));
@@ -102,15 +110,23 @@ export function createPreviousConversationView({
     toggleModelDropdown(false);
     state.conversation = conversation;
     state.videoDraft = null;
-    if (switchingConversation && normalizeConversationSkill(conversation?.activeSkill)) {
-      if (state.fundMode) getFundModeUi()?.setActive(false, { hasMessages: nextHasMessages });
-      const pastedText = getPastedText();
-      if (typeof pastedText !== 'undefined' && pastedText?.enabled) {
-        pastedText.setImageMode(false);
+    if (changingConversation && nextHasMessages) {
+      const targetHasSkill = Boolean(normalizeConversationSkill(conversation?.activeSkill));
+      const targetUsesFund = conversationUsesFundMode(conversation);
+      if (targetHasSkill || targetUsesFund) {
+        const pastedText = getPastedText();
+        if (typeof pastedText !== 'undefined' && pastedText?.enabled) {
+          pastedText.setImageMode(false);
+        }
+        const agentSlot = getAgentSlot();
+        if (typeof agentSlot !== 'undefined' && agentSlot?.isMode() && !agentSlot?.isBusy()) {
+          agentSlot.setMode(false, { silent: true });
+        }
       }
-      const agentSlot = getAgentSlot();
-      if (typeof agentSlot !== 'undefined' && agentSlot?.isMode() && !agentSlot?.isBusy()) {
-        agentSlot.setMode(false, { silent: true });
+      if (targetUsesFund) {
+        if (!state.fundMode) getFundModeUi()?.setActive(true, { hasMessages: nextHasMessages });
+      } else if (state.fundMode) {
+        getFundModeUi()?.setActive(false, { hasMessages: nextHasMessages });
       }
     }
     state.contextUsageScope = recentContextUsage()?.source === 'provider' ? 'request' : 'preview';

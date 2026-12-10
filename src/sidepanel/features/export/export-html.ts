@@ -614,13 +614,15 @@ export function assembleStandaloneHtml({
   styles = '',
   chartRuntimeScript = '',
   initialTheme = 'light',
+  staticDocument = false,
 } = {}) {
   const safeTitle = escapeHtml(String(title || '对话记录').trim() || '对话记录');
   const safeStyles = safeInlineCss(styles);
   const theme = initialTheme === 'dark' ? 'dark' : 'light';
-  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+  const nonce = staticDocument ? '' : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
     byte.toString(16).padStart(2, '0')).join('');
-  const runtimeBlock = chartRuntimeScript
+  const scriptPolicy = staticDocument ? "'none'" : `'nonce-${nonce}'`;
+  const runtimeBlock = !staticDocument && chartRuntimeScript
     ? `\n<script nonce="${nonce}">\n${safeInlineScript(chartRuntimeScript)}\n</script>`
     : '';
   return `<!doctype html>
@@ -628,7 +630,7 @@ export function assembleStandaloneHtml({
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src data:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src ${scriptPolicy}; font-src data:;">
 <link rel="icon" href="data:,">
 <title>${safeTitle} · UNK AI</title>
 <style>
@@ -636,19 +638,19 @@ ${safeStyles}
 </style>
 </head>
 <body>
-<main class="export-html-shell">
+<main class="export-html-shell">${staticDocument ? '' : `
 <div class="export-html-toolbar">
   <button type="button" class="export-theme-toggle" id="unk-export-theme-toggle" aria-label="切换亮暗主题" aria-pressed="${theme === 'dark'}">
     <span class="export-theme-icon" aria-hidden="true"></span>
     <span class="export-theme-label">${theme === 'dark' ? '浅色模式' : '深色模式'}</span>
   </button>
-</div>
+</div>`}
 ${bodyHtml}
-<footer class="export-html-footer">由 UNK AI 本地离线导出 · 支持亮暗主题切换、交互图表、文字复制与打印另存为 PDF</footer>
-</main>${runtimeBlock}
+${staticDocument ? '' : '<footer class="export-html-footer">由 UNK AI 本地离线导出 · 支持亮暗主题切换、交互图表、文字复制与打印另存为 PDF</footer>'}
+</main>${runtimeBlock}${staticDocument ? '' : `
 <script nonce="${nonce}">
 ${safeInlineScript(EXPORT_BOOT_SCRIPT)}
-</script>
+</script>`}
 </body>
 </html>
 `;

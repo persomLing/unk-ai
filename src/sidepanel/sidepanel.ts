@@ -136,6 +136,8 @@ import './features/composer/tab-mention.css';
 import { createMultiTabCompare, formatMultiTabDocument } from './features/page-reading/multi-tab-compare.ts';
 import './features/page-reading/multi-tab-compare.css';
 import { createFundModeController, FUND_WORKFLOW_ITEMS, MARKET_TEMP_PROMPT_SCENARIO } from './features/fund-mode/fund-mode-ui.ts';
+import { appendFundBasketCodes } from './features/fund-mode/fund-compare-basket.ts';
+import { createFundReportExporter } from './features/fund-mode/fund-report-export.ts';
 import './features/fund-mode/fund-mode.css';
 import { imageReplyLayout } from './features/illustration/illustration-layout.ts';
 import { directImageForMessage, IMAGE_DRAFT_PREFIX, IMAGE_MODEL_REQUIRED, imageReferenceForGeneration } from '../utils/image-generation-command.ts';
@@ -407,6 +409,7 @@ const state: SidepanelState = {
 };
 
 let composerAddMenu: ReturnType<typeof createComposerAddMenu> | null = null;
+let fundVerificationDraft: { conversation: typeof state.conversation; target: SidepanelTab } | null = null;
 let promptOptimizer: ReturnType<typeof createPromptOptimizer> | undefined;
 let videoNotesEntry: ReturnType<typeof createVideoNotesEntry> | null = null;
 let videoTimestampNavigation: ReturnType<typeof createVideoTimestampNavigation> | null = null;
@@ -639,6 +642,11 @@ async function exportConversationDiagnostics(conversationId: string, messageId: 
   finally { diagnosticExportBusy = false; }
 }
 const markdownDownloader = createExportDownloader({ download: options => chrome.downloads.download(options) });
+const exportFundReport = createFundReportExporter({
+  download: markdownDownloader,
+  openPrintView: () => window.open('about:blank', '_blank'),
+  notify: toast,
+});
 const conversationExportMenu = createConversationExportMenu({
   button: $<HTMLButtonElement>('#export-selected')!, menu: $('#conversation-export-menu')!,
   getState: () => ({ conversationId: state.conversation?.id, diagnosticBusy: diagnosticExportBusy,
@@ -1634,11 +1642,19 @@ function openSourcePage(options: Pick<PanelSourceTabOptions, 'url'> = {}) {
   });
 }
 
-function updatePageToolbar() { return pageControls.updatePageToolbar(); }
+let syncFundPageHint: (() => void) | undefined;
 
+function updatePageToolbar() {
+  const control = pageControls.updatePageToolbar();
+  syncFundPageHint?.();
+  return control;
+}
 
-
-function syncActivePageSignal(tab: PanelReadableTab | null | undefined = null): PanelReadableTab | null { return pageControls.syncActivePageSignal(tab); }
+function syncActivePageSignal(tab: PanelReadableTab | null | undefined = null): PanelReadableTab | null {
+  const target = pageControls.syncActivePageSignal(tab);
+  syncFundPageHint?.();
+  return target;
+}
 
 async function resolveCurrentPageSource(explicitPageRequest = false, forceRefresh = false) {
   let tab: chrome.tabs.Tab | null | undefined = null;
@@ -1734,6 +1750,7 @@ function updateComposer() {
     button.title = control.title;
   }
   const draftText = pastedText.getPrompt().trim();
+  if (!draftText || fundVerificationDraft?.conversation !== state.conversation) fundVerificationDraft = null;
   const imageMode = pastedText.enabled;
   const videoMode = Boolean(state.videoDraft);
   const hasDraft = Boolean(draftText || videoMode || (!imageMode && (state.attachments.length || state.pageSelection?.text || activeWebSelection()?.text)));
@@ -2718,6 +2735,17 @@ function submitConversationMessage(text: string, options: SubmissionOptions) {
 
 async function sendMessage(text = pastedText.getValue(), options: SubmissionOptions = {}) {
   promptOptimizer?.reset();
+  if (state.fundMode && fundVerificationDraft?.conversation === state.conversation && text.trim() && text === pastedText.getValue()
+    && !options.fromQueue && !options.pageCommand && !options.agentTask && !options.requirePage && !Object.hasOwn(options, 'pageContextEnabled')) {
+    if (state.disablePageContext) { toast('请先开启“基于当前页”。'); return; }
+    const pageTargetPromise = capturePageTarget({
+      queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
+      sendMessage: message => chrome.runtime.sendMessage(message),
+      expectedTarget: fundVerificationDraft.target,
+    });
+    pageTargetPromise.catch(() => {});
+    options = { ...options, pageTargetPromise, requirePage: true };
+  }
   return composerSubmission.sendMessage(text, options);
 }
 
@@ -2929,7 +2957,15 @@ $('#multi-tab-compare-button')?.addEventListener('click', () => {
   toggleAttachMenu(false);
   openMultiTabCompare();
 });
-type ComposerFundPrompt = Parameters<NonNullable<NonNullable<Parameters<typeof createFundModeController>[0]>["onQuickPrompt"]>>[0];
+type ComposerFundPrompt = Parameters<ReturnType<typeof createFundModeController>['fillQuickDraft']>[0];
+
+function focusFundDraft() {
+  state.draft = pastedText.getValue();
+  resizeInput();
+  updateComposer();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
 
 function applyFundScenario(scenario: ComposerFundPrompt | null | undefined) {
   if (!scenario) return;
@@ -2938,27 +2974,20 @@ function applyFundScenario(scenario: ComposerFundPrompt | null | undefined) {
     toast('当前页面没有可读取的正文。');
     return;
   }
-  if (scenario.skillId) fundModeUi?.setSkill?.(scenario.skillId);
-  pastedText.setValue(scenario.prompt || '');
-  state.draft = pastedText.getValue();
-  if (scenario.requirePage) setPageMode(true);
-  resizeInput();
-  updateComposer();
-  if (scenario.autoSend) {
-    const pageTargetPromise = scenario.requirePage ? capturePageTarget({
-      queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab),
-      sendMessage: message => chrome.runtime.sendMessage(message),
-      expectedTarget: page,
-    }) : null;
-    pageTargetPromise?.catch(() => {});
-    void sendMessage(scenario.prompt, {
-      ...(pageTargetPromise ? { pageTargetPromise, requirePage: true } : {}),
-      ...(scenario.skillId ? { fundSkillId: scenario.skillId } : {}),
-    });
-  } else {
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+  if (!state.fundMode) {
+    if (!state.ready || state.generatingId || state.isSubmitting || state.preparingAttachments || agentSlot?.isBusy()) {
+      toast('输入区正在准备或处理消息，请稍后再试。', 'info');
+      return;
+    }
+    const blocked = composerModeBlockReason('fund');
+    if (blocked) { toast(blocked, 'info'); return; }
+    fundModeUi.setActive(true, { hasMessages: Boolean(state.conversation?.messages.length), autoSyncMarket: false });
   }
+  fundModeUi.setSkill(scenario.skillId, scenario.id);
+  fundVerificationDraft = scenario.requirePage && page ? { conversation: state.conversation, target: { ...page } } : null;
+  if (fundVerificationDraft) state.draftSource = null;
+  pastedText.setValue(scenario.prompt);
+  focusFundDraft();
 }
 const fundModeUi = createFundModeController({
   appShell: $('#app'),
@@ -2969,8 +2998,16 @@ const fundModeUi = createFundModeController({
   attachMenuFundBtn: $('#fund-mode-toggle'),
   fundMenuSection: $('#fund-menu-section'),
   fundSkillChip: $('#fund-skill-chip'),
+  pageHint: $('#fund-page-hint'),
   onSkillChange: (skillId) => {
+    fundVerificationDraft = null;
     state.fundSkillId = skillId || '';
+  },
+  onInsertBasketCodes: (codes) => {
+    if (!state.fundMode || input.readOnly || input.disabled) return false;
+    const next = appendFundBasketCodes(input.value, codes, pastedText.getPrompt());
+    if (next !== input.value) pastedText.setValue(next, { detectImageMode: false });
+    focusFundDraft();
   },
   onOpenSettings: () => {
     toggleModelDropdown(false);
@@ -2980,7 +3017,10 @@ const fundModeUi = createFundModeController({
   },
   onModeChange: (active) => {
     state.fundMode = active;
-    if (!active) state.fundSkillId = '';
+    if (!active) {
+      state.fundSkillId = '';
+      fundVerificationDraft = null;
+    }
     if (active && agentSlot?.isMode?.()) {
       agentSlot.setMode(false);
     }
@@ -2989,6 +3029,16 @@ const fundModeUi = createFundModeController({
     updateComposer();
   },
   onQuickPrompt: applyFundScenario,
+});
+syncFundPageHint = () => fundModeUi.syncPageHint({
+  pageEnabled: !state.disablePageContext && !normalizeDraftSource(state.draftSource),
+  target: state.activePageSignal,
+});
+document.addEventListener('click', (event) => {
+  const chip = (event.target as Element | null)?.closest?.<HTMLButtonElement>('button.fund-code-chip[data-fund-code]');
+  if (chip?.dataset.fundCode && chip.closest('[data-fund-mode="true"]')) {
+    fundModeUi.openFundCodeMenu(chip, chip.dataset.fundCode);
+  }
 });
 function toggleFundMode() {
   if (state.generatingId || state.preparingAttachments || agentSlot?.isBusy()) return;
@@ -3012,7 +3062,7 @@ $('#fund-menu-section')?.addEventListener('click', (event) => {
   const scenario = id === MARKET_TEMP_PROMPT_SCENARIO.id
     ? MARKET_TEMP_PROMPT_SCENARIO
     : FUND_WORKFLOW_ITEMS.find(item => item.id === id);
-  if (scenario) applyFundScenario(scenario);
+  if (scenario) fundModeUi.fillQuickDraft(scenario);
 });
 const slashCommands = createSlashCommandPalette({
   input,
@@ -3062,7 +3112,8 @@ const slashCommands = createSlashCommandPalette({
     state.draft = '';
     resizeInput();
     updateComposer();
-    if ((item as { fundScenario?: typeof FUND_WORKFLOW_ITEMS[number] }).fundScenario) { applyFundScenario((item as { fundScenario?: typeof FUND_WORKFLOW_ITEMS[number] }).fundScenario); return; }
+    const fundScenario = (item as { fundScenario?: typeof FUND_WORKFLOW_ITEMS[number] }).fundScenario;
+    if (fundScenario) { fundModeUi.fillQuickDraft(fundScenario); return; }
     if (item.id === 'fund') { toggleFundMode(); return; }
     if (item.id === 'compare') { openMultiTabCompare(); return; }
     if (item.id === 'img') { activateImageDraft(); return; }
@@ -3660,6 +3711,14 @@ messagesElement.addEventListener('click', async (event) => {
     if (diagnosticExportBusy) return;
     button.disabled = true;
     try { await exportConversationDiagnostics(state.conversation!.id, id); }
+    finally { button.disabled = false; }
+    return;
+  }
+  if (button.dataset.action === 'export-fund-report-html' || button.dataset.action === 'print-fund-report') {
+    const current = state.conversation;
+    if (!current || message.role !== 'assistant' || !message.fundMode) return;
+    button.disabled = true;
+    try { await exportFundReport(current, id, button.dataset.action === 'print-fund-report' ? 'print' : 'html'); }
     finally { button.disabled = false; }
     return;
   }

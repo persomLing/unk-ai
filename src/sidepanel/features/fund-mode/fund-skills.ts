@@ -8,6 +8,12 @@
 
 import type { FundToolSchema } from './fund-tool-registry.ts';
 
+export {
+  computeFundFeeComparison,
+  FUND_FEE_COMPARE_TOOL_NAME,
+  fundFeeCompareToolSchema,
+} from './fund-fee-comparison.ts';
+
 export type FundSkillId = keyof typeof FUND_SKILLS;
 type HoldingInput = { fundCode?: unknown; code?: unknown; amount?: unknown; weight?: unknown };
 type MetricsInput = Partial<Record<'id' | 'fundCode' | 'code' | 'name' | 'fundName' | 'group' | 'navDate' | 'metrics', unknown>>;
@@ -58,7 +64,7 @@ export const FUND_SKILLS = Object.freeze({
       '   - QDII 查 getQdFundAreaAllocation；指数基金查 getFundBenchmarkInfo；货币基金只看 7 日年化/万份收益/规模流动性，不跑股票归因。',
       '4. 多基金对比时必调 GetFundsCorrelation 评估相关性与重仓重叠度。',
       '5. 口径防误读与四项质检：异常值先做「净值日新鲜度 / 成立时长样本完整度 / 接口降级或隐藏标记 / 净值与累计收益自洽性（排除分红拆分）」四项核查；managers[].periodReturn 是基金经理历史从业期回报，绝不能写成“本基金任职回报”；不编造无字段支撑的指标。缺少持仓穿透时，结论止步于“风险收益特征偏离”，不臆测具体操盘动作。',
-      '6. 研报节奏与可视化结构：按「`> **核心结论**` 与读图引导 → `fund-kpi` 核心指标卡 → `fund-chart`（多基横向对比优先配 `scatter` 散点象限图或 `bar` / `line` 走势图）→ 显式口径说明 → 关键指标对比表 → 持仓结构与归因（`hbar`）→ `fund-steps` 方法论总结（如适用）→ `> **风险提示**`、申赎费率与适配场景」组织。',
+      '6. 研报从 `> **核心结论**`、`fund-kpi` 与读图口径开始。全量累计收益和动态回撤用 `RenderEchart` 双轴绑定。单年月份明细加累计用 `combo`，归因贡献用 `waterfall`，多基风险收益用 `scatter`。再给比较表、必要的 `fund-steps` 和 `> **风险提示**`。',
     ].join('\n'),
   },
   'fund-screener': {
@@ -73,7 +79,7 @@ export const FUND_SKILLS = Object.freeze({
       '1. 候选池初筛：通用筛选用 SearchFunds（严禁同时传 keyword 与 category；page 从 0 开始；指数基金可按跟踪误差排序）；债基券种/信用硬条件用 filterBondFundByBondType / filterBondFundByCreditRating（assetType 必须用驼峰如 bondAsset/totalNetAsset）；换手率用 filterStockFundByStockTurnover；债基排雷用 getBondFundWithAlertRecord。',
       '2. 交集收敛与核验：多条件取交集收敛到 <=20 只，必须调 BatchGetFundsDetail 核对身份与申赎状态，再按需补 GetBatchFundPerformance、AnalyzeFundRisk、fund-recovery-ability、BatchGetFundTradeLimit。',
       '3. 硬约束红线与本地统计：若无完全匹配结果，先如实告知并列出瓶颈条件，严禁静默放宽硬约束。多只候选横向比对时，优先调用本地 `analyze_fund_metrics` 一次算出分位正常带（P25–P75）、Tukey 偏离阈值、离散度、相对基准超额及净值陈旧标记，严禁口算或估算。',
-      '4. 输出规范：先给结论与读图引导，再配 `fund-chart`（有两项以上连续指标如收益 vs 回撤/波动/Beta 时优先用 `scatter` 散点图，或用 `bar` 对比）与显式口径说明，随后给出精选 3–5 只候选基金结构化对比表及「正常/偏离对照表」，逐只写明「核心优势」与「需要接受的权衡/风险」；热门访问榜与跳水记录均不得直接作为买卖推荐。',
+      '4. 结论后用 `fund-chart` 和明确口径。逐层筛选有实测数量才用 `funnel`，风险收益分布用 `scatter`，同类五数与目标落点用 `boxplot`。给出 3–5 只候选对比与「正常/偏离对照表」，逐只列出优势与风险。热门访问榜和跳水记录不得直接作为买卖推荐。',
     ].join('\n'),
   },
   'portfolio-analysis': {
@@ -89,7 +95,7 @@ export const FUND_SKILLS = Object.freeze({
       '2. 完整体检调用链：DiagnoseFundPortfolio（综合诊断）→ GetFundAssetClassAnalysis / GetAssetAllocation（六大类资产穿透）→ GetFundsCorrelation（只传 [{fundCode}]，严禁传 amount/fundName）→ GetFundsBackTest（传 [{fundCode, amount}]，严禁传 fundName）→ AnalyzePortfolioRisk。',
       '3. 进阶情景（按需）：流动性查 BatchGetFundTradeLimit + BatchGetFundTradeRules；未来情景调 MonteCarloSimulate（必须齐全六大类键且合计为 1，未穿透出的类别严禁填 0；且不可用于模拟定投路径）。',
       '4. 避坑红线：GetPortfolioNavHistory 仅用于投顾组合 poCode，绝不能用于用户自建基金篮子。',
-      '5. 输出结构：`> **核心结论**` → `fund-kpi` 组合核心指标（集中度 HHI/预期回撤/收益）→ `fund-chart`（`donut` 六大类资产穿透 + `bar` 或 `line` 历史回测）→ 权重与相关性表 → 按「证据 → 问题 → 改善目标 → 可能代价 → 待确认条件」组织的优化建议与 `> **风险提示**`。',
+      '5. 从核心结论与组合指标入手。实际相关性矩阵用 `heatmap`，资产穿透用 `sankey` 或 `donut`，全量回测用 `RenderEchart`。附权重与相关性表，按证据、问题、改善目标、代价和待确认条件组织建议，结尾给风险提示。',
     ].join('\n'),
   },
   'strategy-analysis': {
@@ -104,7 +110,7 @@ export const FUND_SKILLS = Object.freeze({
       '1. 策略识别：先用 StrategySearchByKeyword 定位策略代码，或用 GetFundRelatedStrategies(fundCode) 反查重仓持有某基金的投顾策略。',
       '2. 全面拆解：调 GetStrategyDetails → BatchGetStrategyRiskInfo → GetStrategyAssetClassAnalysis → GetStrategyBenchmark → BatchGetStrategiesComposition（当前持仓截面）与 BatchGetPoTradeComposition（交易成分）→ GetStrategyAdjustments（历史调仓记录）→ GetAdvisorChargeFeeModel / GetPomodelTradeRule（费率与规则）。',
       '3. 避坑红线：区分「当前持仓截面」与「交易成分」；GetPortfolioNavHistory 仅能传接口核验返回的 poCode，严禁直接代入 strategyCode 或 assetPlanId。',
-      '4. 输出结构：策略定位与主理人 → 风险收益与基准对比 → 大类穿透与底层持仓 → 调仓纪律与风格变化 → 投顾费率模式与适配人群。',
+      '4. 输出结构：策略定位与主理人 → 风险收益与基准对比 → 大类穿透与底层持仓 → 调仓纪律与风格变化 → 投顾费率模式与适配人群。策略净值用 `RenderEchart` 绑定全量序列，已披露的大类权重可配 `donut`。',
     ].join('\n'),
   },
   'market-analysis': {
@@ -119,7 +125,7 @@ export const FUND_SKILLS = Object.freeze({
       '1. 时间与行情校准：必要时调 GetCurrentTime / GetTxnDayRange（beforeDays/afterDays 必传字符串）确认最近交易日，再调 GetLatestQuotations 获取收盘市场温度与核心宽基指数估值。',
       '2. 事实与观点分离：用 SearchFinancialNews 获取权威财经事实，searchRealtimeAiAnalysis 仅作次级线索（过滤其中主观买卖建议），叠加 SearchManagerViewpoint / searchInvestAdvisorContent 汇总具名观点；仅用户问平台热度时查 SearchHotTopic / GetPopularFund(size: 8)。',
       '3. 口径红线：GetLatestQuotations 为交易日收盘截面，非盘中实时价；区间涨跌幅禁止用首尾日涨跌幅相减；无结构化数据时严禁编造行业涨跌榜、两市成交额或北向资金数字。',
-      '4. 输出结构：`> **核心结论**` → `fund-chart`（`gauge` 市场温度仪表条）与核心宽基估值表 → 关键催化事件与逻辑拆解 → 基金经理/投顾观点对照 → 观察要点与 `> **风险提示**`。',
+      '4. 从核心结论、`gauge` 市场温度和估值表开始，有真实成组涨跌数据时配 `bar`。随后列出关键催化、具名观点及观察要点，结尾给风险提示。',
     ].join('\n'),
   },
   'wealth-planning': {
@@ -135,6 +141,7 @@ export const FUND_SKILLS = Object.freeze({
       '2. 家庭财务体检链：AnalyzeIncomeExpense → AnalyzeAssetLiability → AnalyzeFinancialIndicators（monthlyEssentialExpense 必须直接复用 AnalyzeIncomeExpense 返回的月必要性支出，严禁总支出/12 冒充）→ AnalyzeCashFlow。',
       '3. 分桶配置原则：严禁将 1 年内刚性用款与 5 年以上长期资金混为一桶；逐桶按期限（spare/oneYear/oneToThree/threeToFive/overFive）调用 GetAssetAllocationPlan，需要具体基金篮子时再用 GetCompositeModel(assetPlanId) 展开并做相关性/回测校验（严禁简单加权最大回撤）。',
       '4. 利率口径：AnalyzeInvestmentPerformance 的 4% 仅为技术缺省值，必须明确标出用户假设报酬率，未确认时可做 0% 本金压力测试。',
+      '5. 出图口径：有明确期初与收支项时用 `waterfall` 拆解净现金流，已确认的资产配置权重用 `donut`。',
     ].join('\n'),
   },
   'product-qa': {
@@ -148,7 +155,7 @@ export const FUND_SKILLS = Object.freeze({
       '【执行 Skill：advisor-product-communication（产品规则与费率答疑 SOP）】',
       '1. 身份与状态确认：先调 BatchGetFundsDetail 核对基金全称、A/C 份额差异与申购/认购/赎回状态（内部区分 canAllot 日常申购与 canSubscribe 募集期认购；已成立基金日常开放申购时 canSubscribe=false 属正常现象，输出表格时转成清晰中文如「开放申购」「非募集期」「开放赎回」，勿裸露英文字段名）。',
       '2. 规则核验链：调 BatchGetFundTradeLimit（起购/限额/定投限制）→ BatchGetFundTradeRules（申赎费率、确认与到账时间）→ GetTxnDayRange（查询具体交易日与确认日历，beforeDays/afterDays 传字符串）；按需补 BatchGetFundsDividendRecord / BatchGetFundsSplitHistory 或 GetAdvisorChargeFeeModel。',
-      '3. 输出结构：用清晰表格整理「申购/赎回费率阶梯（含 7 天惩罚性赎回费提醒）」「限额与状态」「T+N 确认与到账时间轴」，以及 A/C 份额持有期成本对比与常见误区提示。',
+      '3. 表格列出申购/赎回阶梯（含 7 天费率）、限额与状态、T+N 确认和到账。A/C 持有期成本用 `compute_fund_fee_comparison` 生成完整折线，费率跳变保留硬折角。',
     ].join('\n'),
   },
 });

@@ -1,12 +1,18 @@
 import type { FundMcpTool, FundModeConfig } from './fund-mode-config.ts';
 import type { FundSkillId } from './fund-skills.ts';
-import type { FundDailyFeed, FundFeedTab, FundTopic, FundUsage, MarketTemperatureSnapshot, PopularFund } from './fund-tool-cache.ts';
+import type { FundBondAlert, FundDailyFeed, FundFeedTab, FundTopic, FundUsage, MarketTemperatureSnapshot, PopularFund } from './fund-tool-cache.ts';
+import type { FundBasketChange, FundCompareBasketItem } from './fund-compare-basket.ts';
 
 type FundInput = HTMLInputElement | HTMLTextAreaElement;
+type FundModeClient = Pick<ReturnType<typeof createYingmiMcpClient>, 'endpoint' | 'lastQuota' | 'callTool' | 'listTools'>;
+interface FundPageHintTarget { url?: string; title?: string }
+interface FundPageHint { pageEnabled: boolean; target: FundPageHintTarget | null }
+type FundCodeAction = 'inspect' | 'fees' | 'basket' | 'remove';
 interface FundQuickPrompt {
+  id?: string;
   skillId: FundSkillId;
   prompt: string;
-  autoSend: boolean;
+  autoSend: false;
   requirePage?: boolean;
 }
 interface FundWorkflow extends FundQuickPrompt {
@@ -30,21 +36,27 @@ interface FundModeControllerOptions {
   attachMenuFundBtn?: HTMLElement | null;
   fundMenuSection?: HTMLElement | null;
   fundSkillChip?: HTMLElement | null;
+  basket?: HTMLElement | null;
+  pageHint?: HTMLElement | null;
   onQuickPrompt?(prompt: FundQuickPrompt): unknown;
+  onInsertBasketCodes?(codes: readonly string[]): boolean | void;
+  notify?(message: string, tone?: 'error'): void;
   onSkillChange?(skillId: string): unknown;
   onOpenSettings?(): unknown;
   onModeChange?(active: boolean): unknown;
-  storage?: chrome.storage.StorageArea;
+  storage?: Pick<chrome.storage.StorageArea, 'get' | 'set' | 'remove'>;
+  createClient?: (config: FundModeConfig) => FundModeClient;
   now?: () => number;
 }
 interface FeedState {
-  items: FundTopic[] | PopularFund[] | null;
+  items: FundTopic[] | PopularFund[] | FundBondAlert[] | null;
   loading: boolean;
   error: string;
   fetchedCycle: string;
+  unavailable?: boolean;
 }
 interface RefreshOptions { force?: boolean }
-interface ActivityOptions { hasMessages?: boolean; silent?: boolean }
+interface ActivityOptions { hasMessages?: boolean; silent?: boolean; autoSyncMarket?: boolean }
 interface FundToolFeedResult { text?: unknown; structured?: unknown }
 type MarketFields = Partial<Record<'updatedOn' | 'updateTime' | 'calDate' | 'tradeDate' | 'indexName' | 'name' | 'title'
   | 'shortName' | 'temperature' | 'temp' | 'marketTemperature' | 'score' | 'dailyChange' | 'changePercent'
@@ -56,18 +68,27 @@ type PopularFundFields = Partial<Record<'fundCode' | 'code' | 'fdCode' | 'produc
 interface FundSchemaProperty { default?: unknown; enum?: unknown[]; type?: string | string[]; minimum?: number; maximum?: number }
 
 import { icon } from '../../icons.ts';
-import { escapeHtml } from '../../core/dom.ts';
+import { escapeHtml, toast } from '../../core/dom.ts';
 import { createTopicCarousel } from '../welcome/topic-carousel.ts';
+import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { ACCOUNT_SESSION_KEY } from '../../../utils/account-auth.ts';
 import {
   createYingmiMcpClient,
+  FUND_MODE_STORAGE_KEY,
+  FUND_TOOLS_CACHE_KEY,
   hasFundModeApiKey,
   loadCachedMcpTools,
   loadFundModeConfig,
+  saveCachedMcpTools,
   syncFundModeWithAccount,
 } from './fund-mode-config.ts';
 import {
   beijingDateKey,
   beijingMorningCycleKey,
+  FUND_DAILY_FEED_STORAGE_KEY,
+  FUND_MARKET_TEMP_STORAGE_KEY,
+  FUND_REMOTE_QUOTA_STORAGE_KEY,
+  FUND_USAGE_STORAGE_KEY,
   incrementDailyFundUsage,
   loadDailyFundFeed,
   loadDailyFundUsage,
@@ -76,7 +97,60 @@ import {
   saveDailyMarketTemperature,
   saveRemoteFundQuota,
 } from './fund-tool-cache.ts';
+import {
+  createFundCompareBasket,
+  FUND_COMPARE_BASKET_STORAGE_KEY,
+  MAX_FUND_COMPARE_ITEMS,
+  MIN_FUND_COMPARE_ITEMS,
+  normalizeFundCode,
+  normalizeFundName,
+} from './fund-compare-basket.ts';
+import { FUND_BOND_ALERT_TOOL_NAME, parseBondAlertsList, restoreCachedBondAlerts } from './fund-market-feed.ts';
 import { getFundSkill, sanitizeFundToolArgs } from './fund-skills.ts';
+import { filterAvailableFundTools } from './fund-tool-registry.ts';
+
+export { parseBondAlertsList } from './fund-market-feed.ts';
+
+const FUND_PAGE_DOMAINS = ['eastmoney.com', 'xueqiu.com', 'qieman.com'];
+const FUND_PAGE_PATH = /\/(?:funds?|funding|fund[-_]?detail)(?:\/|$)/i;
+const FUND_CODE_IN_TITLE = /(?<![a-z\d])(\d{6})(?![a-z\d])/gi;
+
+/** Identify a likely fund code from the browser's existing page metadata. */
+export function extractFundPageCode(target: FundPageHintTarget | null): string | null {
+  if (!target?.url) return null;
+  let url: URL;
+  try { url = new URL(target.url); }
+  catch { return null; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  const host = url.hostname.replace(/\.$/, '');
+  const domain = FUND_PAGE_DOMAINS.find(value => host === value || host.endsWith(`.${value}`));
+  if (!domain) return null;
+
+  const isEastmoneyFund = /^(?:fund|fundf10)\.eastmoney\.com$/.test(host);
+  const path = url.pathname;
+  const isFundPath = FUND_PAGE_PATH.test(path);
+  const urlCode = path.match(/\/(?:funds?|funding|fund[-_]?detail)(?:\/detail)?\/(\d{6})(?:\.html?)?(?:\/|$)/i)?.[1]
+    ?? (isEastmoneyFund ? path.match(/^\/(?:[a-z]+_)?(\d{6})(?:\.html?)?\/?$/i)?.[1] : undefined)
+    ?? (domain === 'xueqiu.com' ? path.match(/^\/S\/F(\d{6})\/?$/i)?.[1] : undefined);
+  if (urlCode) return urlCode;
+
+  const params = new Set<string>();
+  url.searchParams.forEach((value, key) => {
+    if (/^(?:fund_?code|fdcode)$/i.test(key) || (isFundPath && /^code$/i.test(key))) {
+      const code = normalizeFundCode(value);
+      if (code) params.add(code);
+    }
+  });
+  if (params.size) return params.size === 1 ? [...params][0]! : null;
+
+  // Ignore the site name when deciding whether a title describes a fund.
+  const title = (target.title ?? '').normalize('NFKC').replace(/天天基金(?:网)?|雪球|且慢/g, '');
+  if (/\/manager(?:\/|$)|^\/S\/(?:SZ|SH|BJ|HK)\d+\/?$/i.test(path)) return null;
+  const hasFundTitle = /基金|混合|ETF|联接|LOF|QDII|纯债|短债|中长债|债券|货币型|\bfunds?\b/i.test(title);
+  if (!isFundPath && !hasFundTitle && !(isEastmoneyFund && /[\p{L}0-9]\s*\(\d{6}\)/u.test(title))) return null;
+  const codes = new Set([...title.matchAll(FUND_CODE_IN_TITLE)].map(match => match[1]));
+  return codes.size === 1 ? [...codes][0] ?? null : null;
+}
 
 export const FUND_WORKFLOW_ITEMS: readonly FundWorkflow[] = Object.freeze([
   {
@@ -184,11 +258,11 @@ export const FUND_WORKFLOW_ITEMS: readonly FundWorkflow[] = Object.freeze([
     icon: 'file-search',
     title: '核验当前网页基金',
     menuDesc: '读取当前页基金，用权威数据验真伪',
-    description: '仅在你点击时读取当前标签页，并用盈米 MCP 权威数据交叉核验',
+    description: '填入核验草稿，发送时读取所选页面，并用盈米数据交叉核验',
     tip: '在天天基金、雪球等页面看到基金拿不准时，点它用权威数据帮你验真伪、查风险。',
-    example: '打开任意基金详情页或文章后直接点击发送',
+    example: '在基金详情页打开「基于当前页」，填入草稿后可编辑再发送',
     prompt: '请读取当前网页中提到的基金信息，并用盈米 MCP 权威数据按基金研报标准交叉核验其业绩、估值、风险与申赎限制。',
-    autoSend: true,
+    autoSend: false,
     requirePage: true,
     wide: true,
     keywords: ['page', 'wangye', '网页', '核验', '当前页'],
@@ -203,9 +277,9 @@ export const MARKET_TEMP_PROMPT_SCENARIO: Readonly<FundWorkflow> = Object.freeze
   title: '今日市场温度与复盘',
   menuDesc: '看大盘冷热、宽基估值与行情复盘',
   tip: '看今天 A 股整体是便宜还是贵（温度越低越便宜），AI 用大白话帮你总结行情。',
-  example: '直接点击即可发送，无需额外输入',
+  example: '点击填入复盘草稿，可补充你关注的行业再发送',
   prompt: '请按市场洞察框架查询今日市场温度计、核心宽基指数估值与重要财经催化，用紧凑表格呈现并给出简明市场复盘。',
-  autoSend: true,
+  autoSend: false,
   keywords: ['temp', 'wendu', '温度', '宽基', '估值', '市场', '复盘'],
 });
 
@@ -441,11 +515,14 @@ export function parsePopularFundsList(raw: FundToolFeedResult | null | undefined
   const seen = new Set();
 
   const pushFund = (code: unknown, name: unknown) => {
-    const cleanCode = String(code || '').trim();
+    const cleanCode = normalizeFundCode(typeof code === 'number' && Number.isInteger(code) ? String(code).padStart(6, '0') : code);
     const cleanName = String(name || '').replace(/^[\d.\s、\-*]+/, '').replace(/[（(\[]?\d{6}[）)\]]?$/, '').trim();
-    if (!cleanCode || !cleanName || seen.has(cleanCode)) return;
-    seen.add(cleanCode);
-    items.push({ code: cleanCode, name: cleanName.slice(0, 28) });
+    if (!cleanCode || !cleanName) return false;
+    if (!seen.has(cleanCode)) {
+      seen.add(cleanCode);
+      items.push({ code: cleanCode, name: cleanName.slice(0, 28) });
+    }
+    return true;
   };
 
   const walk = (node: PopularFundFields | unknown[], depth = 0) => {
@@ -457,10 +534,7 @@ export function parsePopularFundsList(raw: FundToolFeedResult | null | undefined
     if (typeof node !== 'object') return;
     const code = node.fundCode ?? node.code ?? node.fdCode ?? node.productCode ?? node.secuCode ?? node.symbol ?? '';
     const name = node.fundName ?? node.shortName ?? node.fundAbbr ?? node.productName ?? node.name ?? node.title ?? '';
-    if (String(code).trim() && String(name).trim()) {
-      pushFund(code, name);
-      return;
-    }
+    if (pushFund(code, name)) return;
     for (const value of Object.values(node)) {
       if (value && typeof value === 'object') walk(value as PopularFundFields, depth + 1);
     }
@@ -486,13 +560,13 @@ function defaultArgsFromSchema(toolDef: FundMcpTool | null | undefined, now = Da
   const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   const args: Record<string, unknown> = {};
   for (const [key, prop] of Object.entries(schema.properties)) {
-    if (!required.has(key)) continue;
+    if (!required.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) continue;
     if (prop && prop.default !== undefined) { args[key] = prop.default; continue; }
     if (Array.isArray(prop?.enum) && prop.enum.length) { args[key] = prop.enum[0]; continue; }
     const type = Array.isArray(prop?.type) ? prop.type[0] : prop?.type;
     if (type === 'number' || type === 'integer') {
       if (/day|period|range/i.test(key)) args[key] = prop.minimum ?? 7;
-      else if (/page$/i.test(key)) args[key] = 1;
+      else if (/page$/i.test(key)) args[key] = prop.minimum ?? 1;
       else if (/size|limit|count|top|num/i.test(key)) args[key] = Math.min(prop.maximum ?? 10, Math.max(prop.minimum ?? 1, 6));
       else args[key] = prop.minimum ?? 1;
     } else if (type === 'boolean') {
@@ -516,6 +590,57 @@ function friendlyFeedError(raw: unknown) {
   return '暂未能自动拉取今日速览，你可以重试或直接让 AI 帮你查询。';
 }
 
+const FEED_TABS = ['topics', 'popular', 'bond-alerts'] as const satisfies readonly FundFeedTab[];
+const MARKET_FEEDS = {
+  topics: {
+    label: '财经热点', symbol: 'flame', tool: 'SearchHotTopic', parse: parseHotTopicsList, limit: 3,
+    empty: '今日财经热点暂时为空，可稍后重试或让 AI 直接汇总。',
+    skillId: 'market-analysis', prompt: '请帮我汇总今日财经热点话题榜单，并分析对相关行业板块基金的影响。',
+  },
+  popular: {
+    label: '热门关注基金', symbol: 'trending-up', tool: 'GetPopularFund', parse: parsePopularFundsList, limit: 6,
+    empty: '暂未能解析热门关注基金列表，可直接让 AI 帮你查询。',
+    skillId: 'fund-screener', prompt: '请帮我查询近期且慢热门关注基金列表，并简要对比它们的类型、阶段业绩与风险特征。',
+  },
+  'bond-alerts': {
+    label: '债基排雷', symbol: 'shield-check', tool: FUND_BOND_ALERT_TOOL_NAME, parse: parseBondAlertsList, limit: 8,
+    empty: '本期暂无可展示的债基异动记录。',
+    skillId: 'fund-screener', prompt: '请查询最近的债券基金净值异动，列出基金代码、异动日期及已披露的原因。',
+  },
+} as const;
+const emptyFeedState = (): FeedState => ({ items: null, loading: false, error: '', fetchedCycle: '' });
+
+const BASKET_WORKFLOWS = [
+  { action: 'compare', id: 'compare-funds', skillId: 'fund-analysis', label: '多基对比', minimum: MIN_FUND_COMPARE_ITEMS,
+    prompt: '请横向对比以下基金的阶段业绩、最大回撤、持仓相关性和费率限额，并给出对比图表与矩阵。' },
+  { action: 'portfolio', id: 'portfolio-diag', skillId: 'portfolio-analysis', label: '组合诊断回测', minimum: MIN_FUND_COMPARE_ITEMS,
+    prompt: '请用等权假设诊断并回测以下基金组成的组合，分析集中度、相关性和历史表现，注明「等权模拟」。' },
+  { action: 'fees', id: 'product-rules', skillId: 'product-qa', label: '费率对比', minimum: 1,
+    prompt: '请核验以下基金的申赎费率阶梯、申购折扣、交易限额与确认时间。若有多只，请列出用同一口径比较的结果。' },
+] as const;
+const BAR_POPOVERS = {
+  basket: { trigger: 'toggle-basket', panel: 'fund-basket-popover' },
+  overview: { trigger: 'toggle-popover', panel: 'fund-quick-popover' },
+} as const;
+type BarPopover = keyof typeof BAR_POPOVERS;
+type BasketUpdate = { items: FundCompareBasketItem[]; status?: FundBasketChange['status'] };
+
+function basketNotice(status: BasketUpdate['status'], count: number) {
+  const size = `（${count}/${MAX_FUND_COMPARE_ITEMS}）`;
+  if (status === 'added') return `已加入对比篮子${size}${count === 2 ? '，点顶部「对比」可发起对比' : ''}`;
+  if (status === 'removed') return `已移出对比篮子${size}`;
+  if (status === 'cleared') return '已清空对比篮子';
+  if (status === 'full') return `对比篮子已满 ${MAX_FUND_COMPARE_ITEMS} 只，请先点顶部「对比」移出后再添加`;
+  return '';
+}
+
+interface FundCodeMenu {
+  anchor: HTMLElement;
+  updateBasket(): void;
+  close(restoreFocus: boolean): void;
+}
+let nextFundCodeMenuId = 0;
+
 export function createFundModeController({
   appShell,
   welcome,
@@ -525,71 +650,334 @@ export function createFundModeController({
   attachMenuFundBtn,
   fundMenuSection,
   fundSkillChip,
+  basket,
+  pageHint,
   onQuickPrompt,
+  onInsertBasketCodes,
+  notify = typeof globalThis.document === 'undefined' ? undefined : toast,
   onSkillChange,
   onOpenSettings,
   onModeChange,
   storage = globalThis.chrome?.storage?.local,
+  createClient = createYingmiMcpClient,
   now = Date.now,
 }: FundModeControllerOptions = {}) {
+  const lifetime = new AbortController();
+  const doc = (fundBar ?? fundWelcome ?? basket ?? pageHint ?? appShell)?.ownerDocument ?? globalThis.document;
+  const basketStore = createFundCompareBasket({ storage, now, signal: lifetime.signal });
+  let basketItems: FundCompareBasketItem[] = [];
+  let basketFeedback = '';
+  let basketWork = Promise.resolve();
+  let basketPulseTimer: ReturnType<typeof setTimeout> | null = null;
+  let pageHintTarget: FundPageHintTarget | null = null;
+  let renderedPageCode: string | null = null;
+  let codeMenu: FundCodeMenu | null = null;
   let active = false;
   let activeSkillId = '';
+  let activeWorkflowId = '';
+  let basketHintDismissed = false;
+  let lastSkillHtml = '';
   let config: FundModeConfig | null = null;
+  let toolCount: number | null = null;
   let usage: Omit<FundUsage, 'remaining'> = { date: '', count: 0, limit: null, source: 'local' };
   let tempSnapshot: MarketTemperatureSnapshot | null = null;
   let tempError = '';
   let tempLoading = false;
-  let feedTab: FundFeedTab = 'topics'; // 'topics' | 'popular'
+  let feedTab: FundFeedTab = 'topics';
   const feedState: Record<FundFeedTab, FeedState> = {
-    topics: { items: null, loading: false, error: '', fetchedCycle: '' },
-    popular: { items: null, loading: false, error: '', fetchedCycle: '' },
+    topics: emptyFeedState(),
+    popular: emptyFeedState(),
+    'bond-alerts': emptyFeedState(),
   };
-  let popoverOpen = false;
+  let barPopover: BarPopover | null = null;
   let autoFetchedDate = '';
   let lastHasMessages = false;
   let lastBarHtml = '';
   let lastWelcomeHtml = '';
   let fundCarousel: ReturnType<typeof createTopicCarousel> | null = null;
   let disposed = false;
+  let stateRevision = 0;
   let tempController: AbortController | null = null;
-  const feedControllers: Record<FundFeedTab, AbortController | null> = { topics: null, popular: null };
+  const feedControllers = new Map<FundFeedTab, AbortController>();
   const defaultPlaceholder = input?.getAttribute?.('placeholder') || '输入消息…';
+  const waitForStorage = <T>(pending: T, signal = lifetime.signal) => awaitWithTimeout(pending, { signal, timeoutMs: 5000 });
 
-  function emptyFeedMessage(tab: FundFeedTab) {
-    return tab === 'topics'
-      ? '今日财经热点暂时为空，可稍后重试或让 AI 直接汇总。'
-      : '暂未能解析热门关注基金列表，可直接让 AI 帮你查询。';
+  function isInBasket(code: string) {
+    return basketItems.some(item => item.code === code);
+  }
+
+  function renderInlineFundActions(code: string, name?: string) {
+    const attributes = `data-fund-code="${escapeHtml(code)}"${name ? ` data-fund-name="${escapeHtml(name)}"` : ''}`;
+    return `<span class="fund-inline-actions">
+      <button type="button" class="fund-inline-action fund-inline-fees" data-fund-code-action="fees" ${attributes} aria-label="查询 ${escapeHtml(code)} 费率与限额" title="查询费率与限额">费率</button>
+      <button type="button" class="fund-inline-action fund-basket-toggle" data-fund-code-action="basket" data-fund-focus="inline-basket-${escapeHtml(code)}" ${attributes} aria-pressed="false" aria-label="${escapeHtml(code)} 对比篮子" title="加入对比篮子">
+        <span class="fund-basket-add">${icon('plus')}</span><span class="fund-basket-added">${icon('check')}</span>
+      </button>
+    </span>`;
+  }
+
+  function syncInlineBasketToggles(root: HTMLElement | null | undefined) {
+    root?.querySelectorAll<HTMLButtonElement>('[data-fund-code-action="basket"]').forEach(button => {
+      const inBasket = isInBasket(button.dataset.fundCode ?? '');
+      if (button.getAttribute('aria-pressed') !== String(inBasket)) button.setAttribute('aria-pressed', String(inBasket));
+      button.title = inBasket ? '移出对比篮子' : '加入对比篮子';
+    });
+  }
+
+  function syncBasketCount() {
+    const badge = fundBar?.querySelector<HTMLElement>('.fund-basket-count');
+    if (!badge) return;
+    const label = basketItems.length ? String(basketItems.length) : '';
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.hidden = !label;
+  }
+
+  function renderBasketPopover() {
+    if (barPopover !== 'basket') return '';
+    const count = basketItems.length;
+    const items = basketItems.map(({ code, name }) => {
+      const label = escapeHtml(name ? `${name}（${code}）` : code);
+      return `<li class="fund-basket-item">
+        <span class="fund-basket-code">${code}</span>
+        <span class="fund-basket-name">${escapeHtml(name)}</span>
+        <button type="button" class="fund-inline-action fund-basket-remove" data-fund-code-action="remove" data-fund-code="${code}" data-fund-focus="basket-remove-${code}" aria-label="将 ${label} 移出篮子" title="移出对比篮子">${icon('close')}</button>
+      </li>`;
+    }).join('');
+    return `<div id="fund-basket-popover" class="fund-basket-popover ui-popover" role="dialog" aria-labelledby="fund-basket-title">
+      <div class="fund-basket-header">
+        <strong id="fund-basket-title">对比篮子 <small>${count}/${MAX_FUND_COMPARE_ITEMS}</small></strong>
+        <div class="fund-basket-header-actions">
+          ${count ? '<button type="button" class="fund-inline-action" data-fund-action="clear-basket" data-fund-focus="clear-basket">清空</button>' : ''}
+          <button type="button" class="fund-inline-action fund-basket-close" data-fund-action="close-basket" data-fund-focus="close-basket" aria-label="关闭对比篮子" title="关闭对比篮子">${icon('close')}</button>
+        </div>
+      </div>
+      ${count ? `<ul class="fund-basket-items">${items}</ul>` : '<p class="fund-basket-empty">从研报、速览或当前页加入基金。</p>'}
+      <div class="fund-basket-actions">
+        ${BASKET_WORKFLOWS.map(workflow => `<button type="button" class="fund-inline-action" data-fund-basket-run="${workflow.action}" data-fund-focus="basket-${workflow.action}"${count < workflow.minimum ? ' disabled' : ''}>${workflow.label}</button>`).join('')}
+      </div>
+      <span class="fund-basket-feedback" role="status">${escapeHtml(basketFeedback)}</span>
+    </div>`;
+  }
+
+  function stopBasketPulse() {
+    if (basketPulseTimer !== null) clearTimeout(basketPulseTimer);
+    basketPulseTimer = null;
+    fundBar?.querySelector('[data-fund-action="toggle-basket"]')?.classList.remove('is-pulsing');
+  }
+
+  function pulseBasketButton() {
+    if (!active || doc?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const button = fundBar?.querySelector<HTMLButtonElement>('[data-fund-action="toggle-basket"]');
+    if (!button) return;
+    stopBasketPulse();
+    void button.offsetWidth;
+    button.classList.add('is-pulsing');
+    basketPulseTimer = setTimeout(stopBasketPulse, 450);
+  }
+
+  function queueBasketUpdate(operation: () => Promise<BasketUpdate>, interactive = false) {
+    basketWork = basketWork.then(async () => {
+      if (disposed) return;
+      let notice = '';
+      let failed = false;
+      try {
+        const { items, status } = await operation();
+        if (disposed) return;
+        basketItems = items;
+        notice = basketNotice(status, items.length);
+      } catch (error) {
+        if (disposed) return;
+        failed = true;
+        notice = error instanceof DOMException && error.name === 'TimeoutError'
+          ? '本机篮子操作超时，请核对当前列表。'
+          : '无法读取或保存本机对比篮子，请重试。';
+      }
+      if (interactive) basketFeedback = notice;
+      renderBar();
+      renderSkillChip();
+      for (const root of [fundBar, fundWelcome, pageHint]) syncInlineBasketToggles(root);
+      codeMenu?.updateBasket();
+      if (interactive && notice && barPopover !== 'basket') {
+        notify?.(notice, failed ? 'error' : undefined);
+        if (!failed) pulseBasketButton();
+      }
+    });
+  }
+
+  function refreshBasket() {
+    queueBasketUpdate(async () => ({ items: await basketStore.load() }));
+  }
+
+  function renderPageHint() {
+    if (!pageHint) return;
+    const code = active ? extractFundPageCode(pageHintTarget) : null;
+    pageHint.hidden = !code;
+    if (code === renderedPageCode) return;
+    renderedPageCode = code;
+    pageHint.innerHTML = code ? `<div class="fund-page-cue">
+      <span class="fund-page-label">${icon('globe')}当前页 <strong>${code}</strong></span>
+      <button type="button" class="fund-inline-action" data-fund-code-action="inspect" data-fund-code="${code}" aria-label="深度体检 ${code}">体检</button>
+      ${renderInlineFundActions(code)}
+    </div>` : '';
+    syncInlineBasketToggles(pageHint);
+  }
+
+  function syncPageHint({ pageEnabled, target }: FundPageHint) {
+    if (disposed) return;
+    pageHintTarget = pageEnabled ? target : null;
+    renderPageHint();
+  }
+
+  function runFundCodeAction(action: FundCodeAction, code: string, name?: string) {
+    if (disposed) return;
+    if (action === 'basket' || action === 'remove') {
+      queueBasketUpdate(() => action === 'remove' || isInBasket(code) ? basketStore.remove(code) : basketStore.add(code, name), true);
+    } else if (action === 'fees') {
+      fillQuickDraft({ skillId: 'product-qa', prompt: `请核验基金 ${code} 的申赎状态、费率阶梯、交易限额与确认时间。`, autoSend: false });
+    } else {
+      fillQuickDraft({ id: 'single-fund', skillId: 'fund-analysis', prompt: `请按标准基金研报框架深度体检基金 ${code}，包括阶段业绩、估值与持仓、最大回撤及申赎限额。`, autoSend: false });
+    }
+  }
+
+  function openFundCodeMenu(anchor: HTMLElement, rawCode: string, rawName?: string) {
+    const code = normalizeFundCode(rawCode);
+    const owner = anchor.ownerDocument;
+    const dialog = anchor.closest('dialog');
+    const mount = dialog ?? owner.body;
+    const isAnchorVisible = () => anchor.isConnected && !anchor.closest('[hidden], dialog:not([open])');
+    if (disposed || !code || !mount || !isAnchorVisible()) return false;
+    if (codeMenu?.anchor === anchor) { codeMenu.close(true); return false; }
+    codeMenu?.close(false);
+    closeBarPopover();
+    hideHoverTip();
+
+    const name = normalizeFundName(rawName) || basketItems.find(item => item.code === code)?.name;
+    const view = owner.defaultView;
+    const menu = owner.createElement('div');
+    menu.id = `fund-code-menu-${++nextFundCodeMenuId}`;
+    menu.className = 'fund-code-menu ui-popover';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', `${name ? `${name} ` : ''}${code} 的基金操作`);
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    const options: HTMLButtonElement[] = [];
+    const Observer = view?.MutationObserver;
+    const observer = Observer ? new Observer(() => {
+      if (!isAnchorVisible() || !menu.isConnected) close(false);
+    }) : null;
+
+    function close(restoreFocus: boolean) {
+      if (codeMenu !== entry) return;
+      codeMenu = null;
+      observer?.disconnect();
+      listeners.abort();
+      menu.remove();
+      anchor.setAttribute('aria-expanded', 'false');
+      anchor.removeAttribute('aria-controls');
+      if (restoreFocus && isAnchorVisible()) anchor.focus({ preventScroll: true });
+    }
+
+    const basketOption = owner.createElement('button');
+    const updateBasket = () => {
+      const inBasket = isInBasket(code);
+      basketOption.innerHTML = `${icon(inBasket ? 'close' : 'plus')}<span>${inBasket ? '移出对比篮子' : '加入对比篮子'}</span>`;
+    };
+    const entry: FundCodeMenu = { anchor, updateBasket, close };
+    for (const [action, symbol, label] of [
+      ['inspect', 'stethoscope', '单基深度体检'],
+      ['fees', 'shield-check', '查询费率与限额'],
+      ['basket', 'plus', '加入对比篮子'],
+    ] as const) {
+      const option = action === 'basket' ? basketOption : owner.createElement('button');
+      option.type = 'button';
+      option.dataset.fundCodeAction = action;
+      option.setAttribute('role', 'menuitem');
+      option.innerHTML = `${icon(symbol)}<span>${label}</span>`;
+      option.addEventListener('click', () => {
+        if (codeMenu !== entry || !isAnchorVisible()) return;
+        close(true);
+        runFundCodeAction(action, code, name);
+      }, { signal });
+      options.push(option);
+      menu.append(option);
+    }
+
+    function focusOption(index: number) {
+      options.forEach((option, i) => { option.tabIndex = i === index ? 0 : -1; });
+      options[index]?.focus({ preventScroll: true });
+    }
+    function position() {
+      if (!isAnchorVisible()) { close(false); return; }
+      const rect = anchor.getBoundingClientRect();
+      const size = menu.getBoundingClientRect();
+      const width = view?.innerWidth ?? owner.documentElement.clientWidth;
+      const height = view?.innerHeight ?? owner.documentElement.clientHeight;
+      const gap = 8;
+      const top = rect.bottom + gap + size.height <= height - gap ? rect.bottom + gap : rect.top - size.height - gap;
+      menu.style.left = `${Math.max(gap, Math.min(rect.left, width - size.width - gap))}px`;
+      menu.style.top = `${Math.max(gap, Math.min(top, height - size.height - gap))}px`;
+    }
+
+    const outside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!menu.contains(target) && !anchor.contains(target)) close(false);
+    };
+    owner.addEventListener('pointerdown', outside, { capture: true, signal });
+    owner.addEventListener('focusin', outside, { capture: true, signal });
+    owner.addEventListener('scroll', event => {
+      if (!menu.contains(event.target as Node | null)) close(true);
+    }, { capture: true, signal });
+    owner.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        close(true);
+      } else if (event.key === 'Tab') {
+        close(true);
+      } else if (menu.contains(event.target as Node | null) && ['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const index = Math.max(0, options.indexOf(owner.activeElement as HTMLButtonElement));
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+        focusOption(next);
+      }
+    }, { capture: true, signal });
+    view?.addEventListener('resize', position, { signal });
+    view?.addEventListener('blur', () => close(false), { signal });
+    dialog?.addEventListener('close', () => close(false), { signal });
+
+    codeMenu = entry;
+    anchor.setAttribute('aria-haspopup', 'menu');
+    anchor.setAttribute('aria-expanded', 'true');
+    anchor.setAttribute('aria-controls', menu.id);
+    mount.append(menu);
+    observer?.observe(owner.body, { childList: true, subtree: true });
+    position();
+    updateBasket();
+    focusOption(0);
+    return true;
   }
 
   function applyCachedFeed(cached: FundDailyFeed | null) {
     const currentCycle = beijingMorningCycleKey(now());
-    if (!cached) {
-      for (const tab of ['topics', 'popular'] as const) {
-        if (feedState[tab].fetchedCycle && feedState[tab].fetchedCycle !== currentCycle && !feedState[tab].loading) {
-          feedState[tab] = { items: null, loading: false, error: '', fetchedCycle: '' };
-        }
-      }
-      return;
-    }
-    const meta = cached.meta && typeof cached.meta === 'object' ? cached.meta : {};
-    const cycleKey = cached.cycleKey || currentCycle;
-    for (const tab of ['topics', 'popular'] as const) {
-      const tabMeta = meta[tab];
-      const hasItems = Array.isArray(cached[tab]);
-      if (!hasItems && !tabMeta) continue;
-      const items = hasItems ? cached[tab]! : [];
-      const tabCycle = tabMeta?.cycleKey || cycleKey;
-      if (items.length) {
-        feedState[tab] = { items, loading: feedState[tab].loading, error: '', fetchedCycle: tabCycle };
-      } else if (tabMeta?.empty || hasItems) {
-        feedState[tab] = { items: [], loading: feedState[tab].loading, error: emptyFeedMessage(tab), fetchedCycle: tabCycle };
+    for (const tab of FEED_TABS) {
+      if (feedState[tab].loading) continue;
+      if (feedState[tab].fetchedCycle !== currentCycle) feedState[tab] = emptyFeedState();
+      const tabMeta = cached?.meta?.[tab];
+      const items = cached?.[tab];
+      if ((tabMeta?.cycleKey ?? cached?.cycleKey) !== currentCycle) continue;
+      if (Array.isArray(items) || tabMeta?.empty) {
+        const list = !Array.isArray(items) ? [] : tab === 'bond-alerts' ? restoreCachedBondAlerts(items) : items;
+        feedState[tab] = {
+          items: list, loading: false, error: list.length ? '' : MARKET_FEEDS[tab].empty, fetchedCycle: currentCycle,
+        };
       }
     }
   }
 
   function renderQuickPopover(configured: boolean) {
-    if (!popoverOpen || !configured) return '';
-    const tempStrip = tempSnapshot?.hasData && tempSnapshot.gauges.length
+    if (barPopover !== 'overview') return '';
+    const tempStrip = configured && tempSnapshot?.hasData && tempSnapshot.gauges.length
       ? `<div class="fund-pop-temp">
           <div class="fund-pop-temp-list">${tempSnapshot.gauges.map(g => {
             const label = normalizeLevelLabel(g.level, temperatureRating(g.value).level);
@@ -599,9 +987,12 @@ export function createFundModeController({
         </div>`
       : '';
     return `
-      <div class="fund-quick-popover ui-popover" role="dialog" aria-label="今日市场速览">
+      <div id="fund-quick-popover" class="fund-quick-popover ui-popover" role="dialog" aria-label="今日市场速览">
         ${tempStrip}
-        ${renderFeedWidget(configured, { compact: true })}
+        ${configured ? renderFeedWidget(true, { compact: true }) : `<div class="fund-feed-cta">
+          <span>配置盈米 MCP 密钥后可查看今日速览。</span>
+          <button type="button" class="fund-feed-load-btn" data-fund-action="open-settings">配置密钥</button>
+        </div>`}
       </div>
     `;
   }
@@ -610,11 +1001,14 @@ export function createFundModeController({
     if (!fundBar) return;
     fundBar.hidden = !active;
     if (!active) {
-      popoverOpen = false;
+      barPopover = null;
       lastBarHtml = '';
+      fundBar.innerHTML = '';
       return;
     }
     const configured = hasFundModeApiKey(config);
+    const overviewOpen = barPopover === 'overview';
+    const basketOpen = barPopover === 'basket';
     const dotClass = configured ? 'fund-mode-dot is-live' : 'fund-mode-dot is-unconfigured';
     let usageMarkup = '<span class="fund-mode-usage">未配置密钥</span>';
     if (configured) {
@@ -631,27 +1025,28 @@ export function createFundModeController({
     const nextHtml = `
       <div class="fund-mode-bar-left">
         <span class="${dotClass}" aria-hidden="true"></span>
-        <span class="fund-mode-badge">${icon('trending-up')}<span>基金研究 · 盈米 MCP</span></span>
+        <span class="fund-mode-badge">${icon('trending-up')}<span>基金研究<span class="fund-mode-provider"> · 盈米 MCP</span></span></span>
         ${usageMarkup}
       </div>
       <div class="fund-mode-bar-actions">
-        ${configured
-          ? `<button type="button" class="fund-mode-bar-btn fund-mode-quick-btn${popoverOpen ? ' is-open' : ''}" data-fund-action="toggle-popover" aria-expanded="${popoverOpen}" title="随时展开市场温度、财经热点与热门关注基金">${icon('flame')}<span>速览</span></button>`
-          : '<button type="button" class="fund-mode-bar-btn" data-fund-action="open-settings">配置密钥</button>'}
+        <button type="button" class="fund-mode-bar-btn fund-basket-trigger${basketOpen ? ' is-open' : ''}" data-fund-action="toggle-basket" data-fund-focus="toggle-basket" aria-haspopup="dialog" aria-controls="fund-basket-popover" aria-expanded="${basketOpen}"><span>对比</span><span class="fund-basket-count" hidden></span></button>
+        <button type="button" class="fund-mode-bar-btn fund-mode-quick-btn${overviewOpen ? ' is-open' : ''}" data-fund-action="toggle-popover" data-fund-focus="toggle-popover" aria-haspopup="dialog" aria-controls="fund-quick-popover" aria-expanded="${overviewOpen}" title="今日市场速览">${icon('flame')}<span>速览</span></button>
         <button type="button" class="fund-mode-bar-btn" data-fund-action="exit">退出</button>
       </div>
+      ${renderBasketPopover()}
       ${renderQuickPopover(configured)}
     `;
     if (nextHtml !== lastBarHtml) {
       lastBarHtml = nextHtml;
-      fundBar.innerHTML = nextHtml;
+      replaceWorkbenchMarkup(fundBar, nextHtml);
+      syncInlineBasketToggles(fundBar);
     }
+    syncBasketCount();
   }
 
   function renderEditorialSheet(configured: boolean, pageVerifyItem: FundWorkflow | undefined) {
-    const timeText = tempSnapshot?.updatedOn
-      ? `截至 ${escapeHtml(tempSnapshot.updatedOn.replace(/^\d{4}年/, ''))}`
-      : '盈米 71 项只读工具 · 输入 / 呼出指令';
+    const toolCaption = toolCount === null ? '盈米只读工具 · 输入 / 呼出指令' : `盈米 ${toolCount} 项只读工具 · 输入 / 呼出指令`;
+    const marketTime = tempSnapshot?.updatedOn ? ` · 截至 ${escapeHtml(tempSnapshot.updatedOn.replace(/^\d{4}年/, ''))}` : '';
 
     const verifyBtn = pageVerifyItem ? `
       <button type="button" class="fund-sheet-action" data-fund-scenario="${pageVerifyItem.id}" data-fund-tip="${escapeHtml(pageVerifyItem.tip || '')}" data-fund-example="${escapeHtml(pageVerifyItem.example || '')}">
@@ -704,7 +1099,7 @@ export function createFundModeController({
             <span class="fund-sheet-kicker">FUND FOLIO · 市场温度计</span>
             <div class="fund-sheet-title-row">
               <h2>基金研究工作台</h2>
-              <span class="fund-sheet-time">${timeText}</span>
+              <span class="fund-sheet-time">${toolCaption}${marketTime}</span>
             </div>
           </div>
           <div class="fund-sheet-controls">
@@ -724,24 +1119,26 @@ export function createFundModeController({
 
   function renderFeedWidget(configured: boolean, { compact = false } = {}) {
     if (!configured) return '';
-    const isTopics = feedTab === 'topics';
     const currentState = feedState[feedTab];
-    const list = currentState.items;
-    const visibleList = Array.isArray(list) ? (compact ? list : list.slice(0, isTopics ? 3 : 6)) : null;
+    const currentFeed = MARKET_FEEDS[feedTab];
+    const currentCycle = currentState.fetchedCycle === beijingMorningCycleKey(now());
+    const list = currentCycle ? currentState.items : null;
+    const visibleList = compact ? list : list?.slice(0, currentFeed.limit);
+    const panelId = compact ? 'fund-feed-quick-panel' : 'fund-feed-welcome-panel';
     let bodyHtml = '';
 
     if (currentState.loading) {
       bodyHtml = '<p class="fund-feed-placeholder">正在同步今日速览…</p>';
-    } else if (currentState.error) {
+    } else if (currentState.error && currentCycle) {
       bodyHtml = `<div class="fund-feed-error-box">
         <span>${escapeHtml(currentState.error)}</span>
         <div class="fund-feed-error-actions">
           <button type="button" class="fund-feed-load-btn" data-fund-action="refresh-feed">重试</button>
-          <button type="button" class="fund-temp-ask-btn" data-fund-action="ask-feed-ai"><span>让 AI 查</span>${icon('arrow-right')}</button>
+          ${currentState.unavailable ? '' : `<button type="button" class="fund-temp-ask-btn" data-fund-action="ask-feed-ai"><span>让 AI 查</span>${icon('arrow-right')}</button>`}
         </div>
       </div>`;
     } else if (Array.isArray(visibleList) && visibleList.length) {
-      if (isTopics) {
+      if (feedTab === 'topics') {
         bodyHtml = `<div class="fund-feed-topics">${(visibleList as FundTopic[]).map((item, i) => `
           <button type="button" class="fund-topic-row" data-fund-topic="${escapeHtml(item.title)}">
             <span class="fund-topic-rank">${String(i + 1).padStart(2, '0')}</span>
@@ -749,20 +1146,40 @@ export function createFundModeController({
             <span class="fund-topic-go" aria-hidden="true">${icon('arrow-right')}</span>
           </button>
         `).join('')}</div>`;
-      } else {
+      } else if (feedTab === 'popular') {
         bodyHtml = `
           <div class="fund-feed-popular">${(visibleList as PopularFund[]).map(item => `
-            <button type="button" class="fund-popular-chip" data-fund-popular-code="${escapeHtml(item.code)}" data-fund-popular-name="${escapeHtml(item.name)}" title="点击深度体检 ${escapeHtml(item.name)}">
-              <span class="fund-popular-code">${escapeHtml(item.code)}</span>
-              <span class="fund-popular-name">${escapeHtml(item.name)}</span>
-            </button>
+            <div class="fund-popular-card">
+              <button type="button" class="fund-popular-chip" data-fund-code-action="inspect" data-fund-code="${escapeHtml(item.code)}" title="深度体检 ${escapeHtml(item.name)}">
+                <span class="fund-popular-code">${escapeHtml(item.code)}</span>
+                <span class="fund-popular-name">${escapeHtml(item.name)}</span>
+              </button>
+              ${renderInlineFundActions(item.code, item.name)}
+            </div>
           `).join('')}</div>
           ${compact ? '<p class="fund-feed-footnote">口径：近几日且慢基金页关注热度，非收益榜或推荐。</p>' : ''}
         `;
+      } else {
+        const alerts = visibleList as FundBondAlert[];
+        bodyHtml = `<ul class="fund-feed-alerts">${alerts.map(item => {
+          const meta = [item.date, item.alertCount && item.alertCount > 1 ? `近 ${item.alertCount} 次异动` : ''].filter(Boolean).join(' · ');
+          return `
+          <li class="fund-alert-row">
+            <div class="fund-alert-heading">
+              <button type="button" class="fund-popular-chip" data-fund-code-action="inspect" data-fund-code="${escapeHtml(item.code)}" title="深度体检 ${escapeHtml(item.name || item.code)}">
+                <span class="fund-popular-code">${escapeHtml(item.code)}</span>
+                ${item.name ? `<span class="fund-popular-name">${escapeHtml(item.name)}</span>` : ''}
+              </button>
+              ${renderInlineFundActions(item.code, item.name)}
+            </div>
+            ${meta || item.reason ? `<p>${meta ? `<span class="fund-alert-date">${escapeHtml(meta)}</span>` : ''}${escapeHtml(item.reason)}</p>` : ''}
+          </li>
+        `;
+        }).join('')}</ul>${alerts.some(item => !item.reason) ? '<p class="fund-feed-footnote">有记录未返回异动说明。</p>' : ''}`;
       }
     } else {
       bodyHtml = `<div class="fund-feed-cta">
-        <span>按需加载今日${isTopics ? '财经热点' : '热门关注基金'}（每日 09:00 自动同步 1 次）</span>
+        <span>${currentFeed.label} · 缓存每天北京时间 09:00 到期</span>
         <button type="button" class="fund-feed-load-btn" data-fund-action="load-feed">立即加载</button>
       </div>`;
     }
@@ -770,15 +1187,40 @@ export function createFundModeController({
     return `
       <section class="fund-feed-card${compact ? ' is-compact' : ''}" aria-label="今日市场速览">
         <div class="fund-feed-header">
-          <div class="fund-feed-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected="${isTopics}" class="fund-feed-tab${isTopics ? ' is-active' : ''}" data-fund-feed-tab="topics">${icon('flame')}<span>财经热点</span></button>
-            <button type="button" role="tab" aria-selected="${!isTopics}" class="fund-feed-tab${!isTopics ? ' is-active' : ''}" data-fund-feed-tab="popular">${icon('trending-up')}<span>热门关注基金</span></button>
+          <div class="fund-feed-tabs" role="tablist" aria-label="速览分类">
+            ${FEED_TABS.map(tab => {
+              const selected = feedTab === tab;
+              const entry = MARKET_FEEDS[tab];
+              return `<button type="button" role="tab" id="${panelId}-${tab}" aria-controls="${panelId}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" class="fund-feed-tab${selected ? ' is-active' : ''}" data-fund-feed-tab="${tab}">${icon(entry.symbol)}<span>${entry.label}</span></button>`;
+            }).join('')}
           </div>
           <button type="button" class="fund-temp-icon-btn${currentState.loading ? ' is-spinning' : ''}" data-fund-action="refresh-feed" title="仅刷新当前标签" aria-label="仅刷新当前标签"${currentState.loading ? ' disabled' : ''}>${icon('regenerate')}</button>
         </div>
-        ${bodyHtml}
+        <div class="fund-feed-results" role="tabpanel" id="${panelId}" data-fund-feed-results="${feedTab}" data-fund-focus="feed-results-${feedTab}" aria-labelledby="${panelId}-${feedTab}" aria-busy="${currentState.loading}"${visibleList?.length ? ' tabindex="0"' : ''}>${bodyHtml}</div>
       </section>
     `;
+  }
+
+  function replaceWorkbenchMarkup(root: HTMLElement, html: string) {
+    const previousResults = root.querySelector<HTMLElement>('[data-fund-feed-results]');
+    const scrollTop = previousResults?.scrollTop ?? 0;
+    const focused = root.ownerDocument?.activeElement;
+    const owned = focused && root.contains(focused) ? focused : null;
+    const restoreTabFocus = owned?.hasAttribute('data-fund-feed-tab');
+    const focusKey = owned?.getAttribute('data-fund-focus');
+    const insideBasket = owned?.closest('#fund-basket-popover');
+    root.innerHTML = html;
+    if (restoreTabFocus) root.querySelector<HTMLElement>(`[data-fund-feed-tab="${feedTab}"]`)?.focus({ preventScroll: true });
+    else if (focusKey || insideBasket) {
+      const next = focusKey && [...root.querySelectorAll<HTMLElement>('[data-fund-focus]:not(:disabled)')]
+        .find(element => element.dataset.fundFocus === focusKey);
+      const fallback = insideBasket && barPopover === 'basket' ? root.querySelector<HTMLElement>('[data-fund-action="close-basket"]') : null;
+      (next || fallback)?.focus({ preventScroll: true });
+    }
+    if (scrollTop > 0) {
+      const results = root.querySelector<HTMLElement>('[data-fund-feed-results]');
+      if (results && previousResults?.dataset.fundFeedResults === results.dataset.fundFeedResults) results.scrollTop = scrollTop;
+    }
   }
 
   function mountFundCarousel() {
@@ -836,7 +1278,8 @@ export function createFundModeController({
     `;
     if (nextWelcomeHtml !== lastWelcomeHtml) {
       lastWelcomeHtml = nextWelcomeHtml;
-      fundWelcome.innerHTML = nextWelcomeHtml;
+      replaceWorkbenchMarkup(fundWelcome, nextWelcomeHtml);
+      syncInlineBasketToggles(fundWelcome);
       mountFundCarousel();
     } else {
       fundCarousel?.setActive(true);
@@ -860,202 +1303,235 @@ export function createFundModeController({
     if (fundMenuSection) {
       fundMenuSection.hidden = !active;
     }
+    if (basket) basket.hidden = true;
     renderSkillChip();
+    renderPageHint();
+  }
+
+  function basketHintVisible() {
+    if (!active || basketHintDismissed) return false;
+    if (activeSkillId === 'product-qa') return basketItems.length > 0;
+    return basketItems.length >= MIN_FUND_COMPARE_ITEMS && (activeSkillId === 'portfolio-analysis'
+      || (activeSkillId === 'fund-analysis' && activeWorkflowId === 'compare-funds'));
   }
 
   function renderSkillChip() {
     if (!fundSkillChip) return;
     const skill = active ? getFundSkill(activeSkillId) : null;
     fundSkillChip.hidden = !skill;
-    if (!skill) {
-      fundSkillChip.innerHTML = '';
-      return;
-    }
-    fundSkillChip.innerHTML = `
+    const nextHtml = !skill ? '' : `
       <span class="fund-skill-pill">
         ${icon(skill.icon || 'sparkles')}
-        <strong>${escapeHtml(skill.shortLabel)}</strong>
+        <strong>${escapeHtml(activeWorkflowId === 'compare-funds' ? '多基对比' : skill.shortLabel)}</strong>
         <button type="button" data-fund-clear-skill aria-label="清除投研指南" title="清除投研指南">${icon('close')}</button>
       </span>
-      <small>已按盈米官方 SOP 预加载对应分析工具</small>
+      ${basketHintVisible() ? `<span class="fund-skill-basket-hint">
+        <button type="button" class="fund-inline-action" data-fund-insert-basket>填入篮子 ${basketItems.length} 只</button>
+        <button type="button" class="fund-inline-action fund-basket-close" data-fund-dismiss-basket-hint aria-label="本轮隐藏篮子提示" title="本轮隐藏篮子提示">${icon('close')}</button>
+      </span>` : '<small>已按盈米官方 SOP 预加载对应分析工具</small>'}
     `;
+    if (nextHtml !== lastSkillHtml) {
+      lastSkillHtml = nextHtml;
+      fundSkillChip.innerHTML = nextHtml;
+    }
   }
 
-  function setSkill(nextSkillId = '') {
+  function setSkill(nextSkillId = '', workflowId = '') {
+    if (disposed) return activeSkillId;
     const normalized = getFundSkill(nextSkillId) ? nextSkillId : '';
-    if (activeSkillId === normalized) {
-      renderSkillChip();
-      return activeSkillId;
-    }
+    const nextWorkflowId = normalized ? workflowId : '';
+    const changed = activeSkillId !== normalized || activeWorkflowId !== nextWorkflowId;
     activeSkillId = normalized;
+    activeWorkflowId = nextWorkflowId;
+    if (changed || !normalized) basketHintDismissed = false;
     renderSkillChip();
-    onSkillChange?.(activeSkillId);
+    if (changed) onSkillChange?.(activeSkillId);
     return activeSkillId;
   }
 
-  async function refreshTemperature({ force = false }: RefreshOptions = {}) {
-    if (tempLoading || !hasFundModeApiKey(config)) return;
-    if (!force) {
-      const cached = await loadDailyMarketTemperature({ storage, now });
-      if (disposed) return;
-      if (cached && cached.hasData) {
-        tempSnapshot = cached;
-        tempError = '';
-        renderWelcome(lastHasMessages);
-        return;
-      }
-    }
-    tempLoading = true;
-    tempError = '';
+  function renderMarket() {
+    renderBar();
     renderWelcome(lastHasMessages);
-    tempController?.abort();
-    tempController = new AbortController();
+  }
+
+  async function recordMarketUsage(client: FundModeClient, signal: AbortSignal) {
+    if (client.lastQuota) await waitForStorage(saveRemoteFundQuota(client.lastQuota, { storage, now }), signal).catch(() => {});
+    if (signal.aborted) return;
+    const nextUsage = await waitForStorage(incrementDailyFundUsage(1, { storage, now }), signal).catch(() => null);
+    if (!signal.aborted && nextUsage) usage = nextUsage;
+  }
+
+  async function refreshTemperature({ force = false }: RefreshOptions = {}) {
+    const currentConfig = config;
+    if (!active || disposed || tempController || !currentConfig?.apiKey) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    tempController = controller;
     try {
-      const client = createYingmiMcpClient({
-        endpoint: config!.endpoint,
-        apiKey: config!.apiKey,
-        authMode: config!.authMode,
-        accountServerUrl: config!.accountServerUrl,
-      });
-      const result = await client.callTool('GetLatestQuotations', {}, { signal: tempController.signal, timeoutMs: 18000 });
-      if (client.lastQuota) await saveRemoteFundQuota(client.lastQuota, { storage, now });
-      usage = await incrementDailyFundUsage(1, { storage, now });
+      if (!force) {
+        const cached = await waitForStorage(loadDailyMarketTemperature({ storage, now }), signal).catch(() => null);
+        if (signal.aborted) return;
+        if (cached?.hasData) {
+          tempSnapshot = cached;
+          tempError = '';
+          return;
+        }
+      }
+      tempLoading = true;
+      tempError = '';
+      renderMarket();
+      const client = createClient(currentConfig);
+      const result = await awaitWithTimeout(client.callTool('GetLatestQuotations', {}, { signal, timeoutMs: 18000 }), { signal, timeoutMs: 25000 });
+      if (signal.aborted) return;
       const parsed = parseMarketTemperatureSnapshot(result);
       tempSnapshot = parsed;
-      if (parsed.hasData) {
-        await saveDailyMarketTemperature(parsed, { storage, now });
-      }
+      if (parsed.hasData) await waitForStorage(saveDailyMarketTemperature(parsed, { storage, now }), signal).catch(() => {});
+      if (!signal.aborted) await recordMarketUsage(client, signal);
     } catch (error) {
-      if ((error as Error | null | undefined)?.name !== 'AbortError') {
-        tempError = (error as Error | null | undefined)?.message || '市场温度获取失败，请检查密钥或网络。';
-      }
+      if (!signal.aborted) tempError = (error as Error | null)?.message || '市场温度获取失败，请检查密钥或网络。';
     } finally {
-      tempLoading = false;
-      tempController = null;
-      if (!disposed) {
-        renderBar();
-        renderWelcome(lastHasMessages);
+      controller.abort();
+      if (tempController === controller) {
+        tempController = null;
+        tempLoading = false;
+        renderMarket();
       }
     }
   }
 
   async function loadFeed(tab: FundFeedTab = feedTab, { force = false }: RefreshOptions = {}) {
-    const targetTab = tab === 'popular' ? 'popular' : 'topics';
-    const state = feedState[targetTab];
-    if (state.loading || !hasFundModeApiKey(config)) return;
-    const currentCycle = beijingMorningCycleKey(now());
-    if (!force && state.fetchedCycle === currentCycle) return;
-    if (!force) {
-      const cached = await loadDailyFundFeed({ storage, now });
-      applyCachedFeed(cached);
-      if (feedState[targetTab].fetchedCycle === currentCycle) {
-        if (!disposed) {
-          renderBar();
-          renderWelcome(lastHasMessages);
-        }
+    const currentConfig = config;
+    if (!active || disposed || feedControllers.has(tab) || !currentConfig?.apiKey) return;
+    if (!force && feedState[tab].fetchedCycle === beijingMorningCycleKey(now())) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    feedControllers.set(tab, controller);
+    const entry = MARKET_FEEDS[tab];
+    try {
+      if (!force) {
+        const cached = await waitForStorage(loadDailyFundFeed({ storage, now }), signal).catch(() => null);
+        if (signal.aborted) return;
+        applyCachedFeed(cached);
+        if (feedState[tab].fetchedCycle === beijingMorningCycleKey(now())) return;
+      }
+      feedState[tab] = { ...emptyFeedState(), loading: true };
+      renderMarket();
+      const client = createClient(currentConfig);
+      let tools = await waitForStorage(loadCachedMcpTools(client.endpoint, { storage, now }), signal).catch(() => null);
+      if (signal.aborted) return;
+      // The alert tool's required fields can vary. Reuse its cached schema, or get it in the same
+      // MCP session on explicit selection when a directory has not been fetched yet.
+      if (!tools && tab === 'bond-alerts') {
+        tools = await awaitWithTimeout(client.listTools({ signal, timeoutMs: 12000 }), { signal, timeoutMs: 18000 });
+        if (signal.aborted) return;
+        toolCount = filterAvailableFundTools(tools).length;
+        await waitForStorage(saveCachedMcpTools(client.endpoint, tools, { storage, now }), signal).catch(() => {});
+        if (signal.aborted) return;
+      }
+      const toolDef = filterAvailableFundTools(tools ?? []).find(tool => tool.name === entry.tool);
+      if (tab === 'bond-alerts' && !toolDef) {
+        feedState[tab] = { ...feedState[tab], unavailable: true, fetchedCycle: beijingMorningCycleKey(now()),
+          error: '当前盈米连接暂不提供债基异动查询。' };
         return;
       }
-    }
-    feedState[targetTab] = { ...feedState[targetTab], loading: true, error: '' };
-    renderBar();
-    renderWelcome(lastHasMessages);
-    feedControllers[targetTab]?.abort();
-    const controller = new AbortController();
-    feedControllers[targetTab] = controller;
-    try {
-      const client = createYingmiMcpClient({
-        endpoint: config!.endpoint,
-        apiKey: config!.apiKey,
-        authMode: config!.authMode,
-        accountServerUrl: config!.accountServerUrl,
-      });
-      const toolName = targetTab === 'topics' ? 'SearchHotTopic' : 'GetPopularFund';
-      const cachedTools = await loadCachedMcpTools(client.endpoint, { storage, now });
-      const toolDef = Array.isArray(cachedTools) ? cachedTools.find(t => t?.name === toolName) : null;
-      const toolArgs = sanitizeFundToolArgs(toolName, defaultArgsFromSchema(toolDef, now));
-      const result = await client.callTool(toolName, toolArgs, { signal: controller.signal, timeoutMs: 18000 });
-      if (client.lastQuota) await saveRemoteFundQuota(client.lastQuota, { storage, now });
-      usage = await incrementDailyFundUsage(1, { storage, now });
-      if (result.isError) {
-        feedState[targetTab] = {
-          ...feedState[targetTab],
-          error: friendlyFeedError(result.text),
-          fetchedCycle: currentCycle,
-        };
-      } else {
-        const parsed = targetTab === 'topics' ? parseHotTopicsList(result) : parsePopularFundsList(result);
-        const isEmpty = parsed.length === 0;
-        feedState[targetTab] = {
-          items: parsed,
-          loading: false,
-          error: isEmpty ? emptyFeedMessage(targetTab) : '',
-          fetchedCycle: currentCycle,
-        };
-        await saveDailyFundFeed({
-          [targetTab]: parsed,
-          meta: {
-            [targetTab]: {
-              cycleKey: currentCycle,
-              fetchedAt: now(),
-              empty: isEmpty,
-            },
-          },
-        }, { storage, now });
+      if (!toolDef && tools?.some(tool => tool?.name === entry.tool)) {
+        throw new Error('盈米工具目录未将此速览标记为可用的只读查询。');
       }
+      const args = sanitizeFundToolArgs(entry.tool, defaultArgsFromSchema(toolDef, now));
+      const result = await awaitWithTimeout(client.callTool(entry.tool, args, { signal, timeoutMs: 18000 }), { signal, timeoutMs: 25000 });
+      if (signal.aborted) return;
+      const fetchedAt = now();
+      const fetchedCycle = beijingMorningCycleKey(fetchedAt);
+      if (result.isError) {
+        feedState[tab] = { ...feedState[tab], error: friendlyFeedError(result.text), fetchedCycle };
+      } else {
+        const items = entry.parse(result);
+        const empty = items.length === 0;
+        feedState[tab] = { ...feedState[tab], items, error: empty ? entry.empty : '', fetchedCycle };
+        await waitForStorage(saveDailyFundFeed({
+          [tab]: items,
+          cycleKey: fetchedCycle,
+          meta: { [tab]: { cycleKey: fetchedCycle, fetchedAt, empty } },
+        }, { storage, now }), signal).catch(() => {});
+      }
+      if (!signal.aborted) await recordMarketUsage(client, signal);
     } catch (error) {
-      if ((error as Error | null | undefined)?.name !== 'AbortError') {
-        feedState[targetTab] = {
-          ...feedState[targetTab],
-          error: friendlyFeedError((error as Error | null | undefined)?.message),
-          fetchedCycle: currentCycle,
-        };
+      if (!signal.aborted) {
+        feedState[tab] = { ...feedState[tab], error: friendlyFeedError((error as Error | null)?.message), fetchedCycle: beijingMorningCycleKey(now()) };
       }
     } finally {
-      feedState[targetTab] = { ...feedState[targetTab], loading: false };
-      if (feedControllers[targetTab] === controller) {
-        feedControllers[targetTab] = null;
-      }
-      if (!disposed) {
-        renderBar();
-        renderWelcome(lastHasMessages);
+      controller.abort();
+      if (feedControllers.get(tab) === controller) {
+        feedControllers.delete(tab);
+        feedState[tab].loading = false;
+        renderMarket();
       }
     }
   }
 
-  async function refreshState(hasMessages = false, { autoSyncTemp = false, syncAccount = false } = {}) {
-    lastHasMessages = Boolean(hasMessages);
-    config = await loadFundModeConfig(storage);
-    if (syncAccount && !hasFundModeApiKey(config)) {
-      config = await syncFundModeWithAccount({ storage });
+  function cancelMarketRequests() {
+    if (tempController) autoFetchedDate = '';
+    tempController?.abort();
+    tempController = null;
+    tempLoading = false;
+    for (const [tab, controller] of feedControllers) {
+      controller.abort();
+      feedState[tab].loading = false;
     }
-    usage = await loadDailyFundUsage({ storage, now });
-    const cachedTemp = await loadDailyMarketTemperature({ storage, now });
-    if (cachedTemp && cachedTemp.hasData) {
-      tempSnapshot = cachedTemp;
-      tempError = '';
-    }
-    const cachedFeed = await loadDailyFundFeed({ storage, now });
-    applyCachedFeed(cachedFeed);
-    if (disposed) return;
-    renderBar();
-    renderWelcome(lastHasMessages);
+    feedControllers.clear();
+  }
 
-    if (autoSyncTemp && active && hasFundModeApiKey(config)) {
-      if (!cachedTemp) {
-        const todayKey = usage.date || String(new Date(now()).toISOString().slice(0, 10));
-        if (autoFetchedDate !== todayKey) {
-          autoFetchedDate = todayKey;
-          void refreshTemperature();
-        }
+  function setConfig(next: FundModeConfig) {
+    if (config?.endpoint !== next.endpoint || config.apiKey !== next.apiKey || config.authMode !== next.authMode) {
+      cancelMarketRequests();
+      toolCount = null;
+    }
+    config = next;
+  }
+
+  async function refreshState({ autoSyncTemp = false, syncAccount = false } = {}) {
+    const revision = ++stateRevision;
+    try {
+      let next = await waitForStorage(loadFundModeConfig(storage));
+      if (disposed || revision !== stateRevision) return;
+      if (syncAccount && active && !hasFundModeApiKey(next)) {
+        next = await awaitWithTimeout(syncFundModeWithAccount({ storage, signal: lifetime.signal }), { signal: lifetime.signal, timeoutMs: 8000 });
+        if (disposed || revision !== stateRevision) return;
       }
-      const currentCycle = beijingMorningCycleKey(now());
-      if (feedState[feedTab].fetchedCycle !== currentCycle) {
-        void loadFeed(feedTab, { force: false });
+      setConfig(next);
+      const [nextUsage, cachedTemp, cachedFeed, tools] = await waitForStorage(Promise.all([
+        loadDailyFundUsage({ storage, now }),
+        loadDailyMarketTemperature({ storage, now }),
+        loadDailyFundFeed({ storage, now }),
+        next.apiKey ? loadCachedMcpTools(next.endpoint, { storage, now }) : null,
+      ]));
+      if (disposed || revision !== stateRevision) return;
+      usage = nextUsage;
+      const availableTools = tools ? filterAvailableFundTools(tools) : null;
+      toolCount = availableTools?.length ?? null;
+      if (feedState['bond-alerts'].unavailable && availableTools?.some(tool => tool.name === FUND_BOND_ALERT_TOOL_NAME)) {
+        feedState['bond-alerts'] = emptyFeedState();
       }
+      if (cachedTemp?.hasData) {
+        tempSnapshot = cachedTemp;
+        tempError = '';
+      }
+      applyCachedFeed(cachedFeed);
+      renderMarket();
+
+      if (!autoSyncTemp || !active || !next.apiKey) return;
+      if (!cachedTemp && autoFetchedDate !== usage.date) {
+        autoFetchedDate = usage.date;
+        void refreshTemperature();
+      }
+      if (feedTab !== 'bond-alerts' || !lastHasMessages || barPopover === 'overview') void loadFeed(feedTab);
+    } catch {
+      if (!disposed && revision === stateRevision) renderMarket();
     }
   }
 
-  function setActive(nextActive: boolean, { hasMessages = lastHasMessages, silent = false }: ActivityOptions = {}) {
+  function setActive(nextActive: boolean, { hasMessages = lastHasMessages, silent = false, autoSyncMarket = true }: ActivityOptions = {}) {
+    if (disposed) return false;
     const normalized = Boolean(nextActive);
     if (active === normalized) {
       syncMenuAndComposer();
@@ -1064,88 +1540,115 @@ export function createFundModeController({
       return active;
     }
     active = normalized;
+    if (!active) {
+      barPopover = null;
+      setSkill('');
+      codeMenu?.close(false);
+      cancelMarketRequests();
+      stopBasketPulse();
+    }
     syncMenuAndComposer();
     renderBar();
     renderWelcome(hasMessages);
-    if (active) void refreshState(hasMessages, { autoSyncTemp: true, syncAccount: true });
+    if (active) void refreshState({ autoSyncTemp: autoSyncMarket, syncAccount: autoSyncMarket });
     if (!silent) onModeChange?.(active);
     return active;
   }
 
-  function closePopover() {
-    if (!popoverOpen) return;
-    popoverOpen = false;
+  function closeBarPopover(restoreFocus = false) {
+    if (!barPopover) return;
+    const { trigger } = BAR_POPOVERS[barPopover];
+    barPopover = null;
     renderBar();
+    if (restoreFocus) fundBar?.querySelector<HTMLElement>(`[data-fund-action="${trigger}"]`)?.focus({ preventScroll: true });
   }
 
-  function handleInteractiveClick(event: MouseEvent, { closeOnPick = false } = {}) {
+  function toggleBarPopover(next: BarPopover) {
+    if (barPopover === next) { closeBarPopover(true); return; }
+    codeMenu?.close(false);
+    barPopover = next;
+    if (next === 'basket') basketFeedback = '';
+    renderBar();
+    const first = next === 'basket' ? '[data-fund-action="close-basket"]'
+      : `#fund-quick-popover [data-fund-feed-tab="${feedTab}"], #fund-quick-popover [data-fund-action="open-settings"]`;
+    fundBar?.querySelector<HTMLElement>(first)?.focus({ preventScroll: true });
+    if (next === 'overview') void loadFeed(feedTab);
+  }
+
+  function fillQuickDraft(scenario: FundQuickPrompt) {
+    if (disposed) return;
+    closeBarPopover();
+    codeMenu?.close(false);
+    onQuickPrompt?.(scenario);
+  }
+
+  function selectFeedTab(tab: FundFeedTab) {
+    if (feedTab !== tab) {
+      feedTab = tab;
+      renderMarket();
+    }
+    void loadFeed(tab);
+  }
+
+  function handleFundCodeClick(event: MouseEvent) {
+    const button = (event.target as Element | null)?.closest?.<HTMLButtonElement>('[data-fund-code-action]');
+    const code = normalizeFundCode(button?.dataset.fundCode);
+    if (!button || !code) return false;
+    const { fundCodeAction: action, fundName: name } = button.dataset;
+    if (action === 'inspect' || action === 'fees' || action === 'basket' || action === 'remove') {
+      runFundCodeAction(action, code, name);
+    }
+    return true;
+  }
+
+  function onFeedTabKeyDown(event: KeyboardEvent) {
+    if (!active || disposed || !['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    const tab = (event.target as Element | null)?.closest?.<HTMLElement>('[data-fund-feed-tab]');
+    if (!tab) return;
+    const index = FEED_TABS.findIndex(item => item === tab.dataset.fundFeedTab);
+    if (index === -1) return;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? FEED_TABS.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : -1) + FEED_TABS.length) % FEED_TABS.length;
+    event.preventDefault();
+    selectFeedTab(FEED_TABS[next]!);
+    (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(`[data-fund-feed-tab="${feedTab}"]`)?.focus({ preventScroll: true });
+  }
+
+  function handleInteractiveClick(event: MouseEvent) {
+    if (!active || disposed) return false;
     const tabBtn = (event.target as Element).closest?.<HTMLElement>('[data-fund-feed-tab]');
     if (tabBtn) {
-      const nextTab = tabBtn.dataset.fundFeedTab === 'popular' ? 'popular' : 'topics';
-      if (feedTab !== nextTab) {
-        feedTab = nextTab;
-        renderBar();
-        renderWelcome(lastHasMessages);
-        const currentCycle = beijingMorningCycleKey(now());
-        if (feedState[feedTab].fetchedCycle !== currentCycle) {
-          void loadFeed(feedTab, { force: false });
-        }
-      }
+      const nextTab = FEED_TABS.find(tab => tab === tabBtn.dataset.fundFeedTab);
+      if (nextTab) selectFeedTab(nextTab);
       return true;
     }
+    if (handleFundCodeClick(event)) return true;
     const topicBtn = (event.target as Element).closest?.<HTMLElement>('[data-fund-topic]');
     if (topicBtn) {
       const topic = topicBtn.dataset.fundTopic;
-      if (closeOnPick) closePopover();
-      onQuickPrompt?.({
+      fillQuickDraft({
         skillId: 'market-analysis',
         prompt: `请结合盈米财经资讯与基金数据，解读热点话题「${topic}」的核心驱动逻辑及其对相关行业板块基金的影响。`,
-        autoSend: true,
-      });
-      return true;
-    }
-    const popBtn = (event.target as Element).closest?.<HTMLElement>('[data-fund-popular-code]');
-    if (popBtn) {
-      const code = popBtn.dataset.fundPopularCode;
-      const name = popBtn.dataset.fundPopularName;
-      if (closeOnPick) closePopover();
-      onQuickPrompt?.({
-        skillId: 'fund-analysis',
-        prompt: `请按标准基金研报框架深度体检 ${name}（${code}）：阶段业绩、持仓估值 PE/PB/ROE、归因、最大回撤修复周期及申赎限额。`,
-        autoSend: true,
+        autoSend: false,
       });
       return true;
     }
     const actionBtn = (event.target as Element).closest?.<HTMLElement>('[data-fund-action]');
     if (actionBtn) {
       const action = actionBtn.dataset.fundAction;
-      if (action === 'exit') { closePopover(); setActive(false); }
-      else if (action === 'open-settings') { closePopover(); onOpenSettings?.(); }
-      else if (action === 'toggle-popover') {
-        popoverOpen = !popoverOpen;
-        renderBar();
-        const currentCycle = beijingMorningCycleKey(now());
-        if (popoverOpen && feedState[feedTab].fetchedCycle !== currentCycle) {
-          void loadFeed(feedTab, { force: false });
-        }
-      }
+      if (action === 'exit') setActive(false);
+      else if (action === 'open-settings') { closeBarPopover(); onOpenSettings?.(); }
+      else if (action === 'toggle-popover') toggleBarPopover('overview');
+      else if (action === 'toggle-basket') toggleBarPopover('basket');
+      else if (action === 'close-basket' && barPopover === 'basket') closeBarPopover(true);
+      else if (action === 'clear-basket' && barPopover === 'basket' && basketItems.length) queueBasketUpdate(basketStore.clear, true);
       else if (action === 'refresh-temp') void refreshTemperature({ force: true });
-      else if (action === 'ask-temp') {
-        if (closeOnPick) closePopover();
-        onQuickPrompt?.(MARKET_TEMP_PROMPT_SCENARIO);
-      }
+      else if (action === 'ask-temp') fillQuickDraft(MARKET_TEMP_PROMPT_SCENARIO);
       else if (action === 'load-feed') void loadFeed(feedTab, { force: false });
       else if (action === 'refresh-feed') void loadFeed(feedTab, { force: true });
       else if (action === 'ask-feed-ai') {
-        if (closeOnPick) closePopover();
-        const prompt = feedTab === 'popular'
-          ? '请帮我查询近期且慢热门关注基金列表，并简要对比它们的类型、阶段业绩与风险特征。'
-          : '请帮我汇总今日财经热点话题榜单，并分析对相关行业板块基金的影响。';
-        onQuickPrompt?.({
-          skillId: feedTab === 'popular' ? 'fund-screener' : 'market-analysis',
-          prompt,
-          autoSend: true,
-        });
+        const { skillId, prompt } = MARKET_FEEDS[feedTab];
+        fillQuickDraft({ skillId, prompt, autoSend: false });
       }
       return true;
     }
@@ -1153,31 +1656,41 @@ export function createFundModeController({
   }
 
   const onBarClick = (event: MouseEvent) => {
-    handleInteractiveClick(event, { closeOnPick: true });
+    if (handleInteractiveClick(event) || !active || disposed || barPopover !== 'basket') return;
+    const run = (event.target as Element | null)?.closest?.<HTMLButtonElement>('[data-fund-basket-run]')?.dataset.fundBasketRun;
+    const workflow = BASKET_WORKFLOWS.find(item => item.action === run);
+    if (!workflow || basketItems.length < workflow.minimum) return;
+    const codes = basketItems.map(item => item.code).join('、');
+    fillQuickDraft({ id: workflow.id, skillId: workflow.skillId, prompt: `${workflow.prompt}\n基金代码：${codes}。`, autoSend: false });
   };
 
   const onWelcomeClick = (event: MouseEvent) => {
-    if (handleInteractiveClick(event, { closeOnPick: false })) return;
+    if (!active || disposed) return;
+    if (handleInteractiveClick(event)) return;
     const scenarioBtn = (event.target as Element).closest?.<HTMLElement>('[data-fund-scenario]');
     if (!scenarioBtn) return;
     const scenario = FUND_WORKFLOW_ITEMS.find(item => item.id === scenarioBtn.dataset.fundScenario);
-    if (scenario) onQuickPrompt?.(scenario);
+    if (scenario) fillQuickDraft(scenario);
+  };
+
+  const onPageHintClick = (event: MouseEvent) => {
+    if (active && renderedPageCode && !pageHint?.hidden) handleFundCodeClick(event);
   };
 
   const onDocumentPointerDown = (event: PointerEvent) => {
-    if (!popoverOpen || !fundBar) return;
-    if (!fundBar.contains(event.target as Node | null)) closePopover();
+    if (!barPopover || !fundBar) return;
+    const inside = (event.target as Element | null)?.closest?.(`.fund-mode-bar-actions, #${BAR_POPOVERS[barPopover].panel}`);
+    if (!inside || !fundBar.contains(inside)) closeBarPopover();
   };
 
   const onDocumentKeyDown = (event: KeyboardEvent) => {
-    if (popoverOpen && event.key === 'Escape') {
-      closePopover();
+    if (barPopover && event.key === 'Escape') {
+      closeBarPopover(true);
     }
     hideHoverTip();
   };
 
   // Lightweight floating hover guide tooltip shared across carousel, + menu, and / slash menu.
-  const doc = fundBar?.ownerDocument || globalThis.document;
   let tipEl: HTMLDivElement | null = null;
   let tipTarget: HTMLElement | null = null;
   let tipTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1278,19 +1791,34 @@ export function createFundModeController({
 
   const onStorageChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
     if (area !== 'local' || disposed) return;
-    if (changes.fundModeConfig || changes.accountSession || changes.fundModeDailyUsage || changes.fundModeRemoteQuota || changes.fundModeDailyMarketTemp || changes.fundModeDailyFeed) {
-      void refreshState(lastHasMessages, { autoSyncTemp: active });
+    if (changes[FUND_COMPARE_BASKET_STORAGE_KEY]) refreshBasket();
+    const marketKeys = [FUND_MODE_STORAGE_KEY, ACCOUNT_SESSION_KEY, FUND_TOOLS_CACHE_KEY, FUND_USAGE_STORAGE_KEY,
+      FUND_REMOTE_QUOTA_STORAGE_KEY, FUND_MARKET_TEMP_STORAGE_KEY, FUND_DAILY_FEED_STORAGE_KEY];
+    if (marketKeys.some(key => changes[key])) {
+      void refreshState({ autoSyncTemp: active });
     }
   };
 
   const onSkillChipClick = (event: MouseEvent) => {
-    if ((event.target as Element).closest?.<HTMLElement>('[data-fund-clear-skill]')) {
+    const target = event.target as Element | null;
+    if (target?.closest?.('[data-fund-clear-skill]')) {
       setSkill('');
+    } else if (basketHintVisible() && target?.closest?.('[data-fund-insert-basket]')) {
+      if (onInsertBasketCodes?.(basketItems.map(item => item.code)) === false) return;
+      basketHintDismissed = true;
+      renderSkillChip();
+    } else if (basketHintVisible() && target?.closest?.('[data-fund-dismiss-basket-hint]')) {
+      basketHintDismissed = true;
+      renderSkillChip();
+      fundSkillChip?.querySelector<HTMLElement>('[data-fund-clear-skill]')?.focus({ preventScroll: true });
     }
   };
 
   fundBar?.addEventListener('click', onBarClick);
   fundWelcome?.addEventListener('click', onWelcomeClick);
+  fundBar?.addEventListener('keydown', onFeedTabKeyDown);
+  fundWelcome?.addEventListener('keydown', onFeedTabKeyDown);
+  pageHint?.addEventListener('click', onPageHintClick);
   fundSkillChip?.addEventListener('click', onSkillChipClick);
   doc?.addEventListener?.('pointerdown', onDocumentPointerDown);
   doc?.addEventListener?.('pointerdown', onTipScrollOrDown, { capture: true });
@@ -1301,7 +1829,8 @@ export function createFundModeController({
   globalThis.chrome?.storage?.onChanged?.addListener?.(onStorageChange);
 
   syncMenuAndComposer();
-  void refreshState(false);
+  refreshBasket();
+  void refreshState();
 
   return Object.freeze({
     isActive: () => active,
@@ -1309,31 +1838,49 @@ export function createFundModeController({
     getConfig: () => config,
     getSkillId: () => activeSkillId,
     setSkill,
+    fillQuickDraft,
     setActive,
+    syncPageHint,
+    openFundCodeMenu,
     toggle: (options?: ActivityOptions) => setActive(!active, options),
     syncView({ hasMessages = false } = {}) {
+      if (disposed) return;
       syncMenuAndComposer();
       renderBar();
       renderWelcome(hasMessages);
     },
     async ensureConfigured() {
-      config = await syncFundModeWithAccount({ storage });
-      if (!disposed) {
-        renderBar();
-        renderWelcome(lastHasMessages);
+      if (disposed) return false;
+      const revision = stateRevision;
+      try {
+        const next = await awaitWithTimeout(syncFundModeWithAccount({ storage, signal: lifetime.signal }), { signal: lifetime.signal, timeoutMs: 8000 });
+        if (disposed) return false;
+        if (revision === stateRevision) {
+          setConfig(next);
+          renderMarket();
+        }
+        return hasFundModeApiKey(next);
+      } catch {
+        return !disposed && hasFundModeApiKey(config);
       }
-      return hasFundModeApiKey(config);
     },
     dispose() {
+      if (disposed) return;
       disposed = true;
-      popoverOpen = false;
+      lifetime.abort();
+      barPopover = null;
+      stopBasketPulse();
+      codeMenu?.close(false);
       fundCarousel?.dispose();
       fundCarousel = null;
-      tempController?.abort();
-      feedControllers.topics?.abort();
-      feedControllers.popular?.abort();
+      cancelMarketRequests();
+      if (basket) basket.hidden = true;
+      if (pageHint) pageHint.hidden = true;
       fundBar?.removeEventListener('click', onBarClick);
       fundWelcome?.removeEventListener('click', onWelcomeClick);
+      fundBar?.removeEventListener('keydown', onFeedTabKeyDown);
+      fundWelcome?.removeEventListener('keydown', onFeedTabKeyDown);
+      pageHint?.removeEventListener('click', onPageHintClick);
       fundSkillChip?.removeEventListener('click', onSkillChipClick);
       doc?.removeEventListener?.('pointerdown', onDocumentPointerDown);
       doc?.removeEventListener?.('pointerdown', onTipScrollOrDown, { capture: true });

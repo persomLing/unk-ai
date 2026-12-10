@@ -1,13 +1,14 @@
 /**
- * Pure Paper & Ink palette resolver and ECharts option builder for all 10 chart types.
+ * Pure Paper & Ink palette resolver and ECharts option builder.
  * Zero ECharts runtime dependency so unit tests and SSR callers can inspect options cleanly.
  */
 
-import { formatChartValue, gaugeGridColumns, shouldEnableDataZoom } from './chart-spec.ts';
+import { BOXPLOT_STAT_LABELS, boxplotValues, formatChartValue, funnelRetention, gaugeGridColumns, shouldEnableDataZoom, waterfallSteps } from './chart-spec.ts';
 
 
-import type { EChartsOption } from 'echarts';
-import type { CategorySpec, ChartSpec, GaugeSpec, HeatmapSpec, ItemSpec, RadarSpec, SankeySpec, ScatterSpec, TreemapSpec } from './chart-spec.ts';
+import type { BarSeriesOption, CustomSeriesOption, EChartsOption, LineSeriesOption } from 'echarts';
+import type { BoxplotSpec, CategorySpec, ChartSpec, ComboSpec, FunnelSpec, GaugeSpec, HeatmapSpec, ItemSpec, RadarSpec,
+  SankeySpec, ScatterSpec, TreemapSpec, WaterfallSpec } from './chart-spec.ts';
 
 type PaletteColor = Exclude<keyof typeof EXPORT_CHART_PALETTE, 'dark' | 'series'>;
 export type ChartPalette = Readonly<Record<PaletteColor, string> & { dark: boolean; series: readonly string[] }>;
@@ -203,7 +204,7 @@ export function escapeTooltipHtml(value: unknown): string {
 
 function linearGradient(topColor: string, bottomColor: string) {
   return {
-    type: 'linear',
+    type: 'linear' as const,
     x: 0,
     y: 0,
     x2: 0,
@@ -236,7 +237,7 @@ function scatterSymbolSpec(_shape: string, color: string) {
   return { symbol: 'circle', itemStyle: { color } };
 }
 
-function buildCategoryDataZoom(palette: ChartPalette, { bottom = 14, defaultEnd = 60 } = {}) {
+function buildCategoryDataZoom(palette: ChartPalette, { bottom = 14, defaultEnd = 100 } = {}) {
   return [
     {
       type: 'inside',
@@ -310,14 +311,75 @@ function computeLegendLayout(palette: ChartPalette) {
   };
 }
 
-function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode, width = 560 }: ChartOptions) {
+function denseLineSeries(s: CategorySpec['series'][number], color: string, area: boolean, palette: ChartPalette): CustomSeriesOption {
+  return {
+    type: 'custom',
+    name: s.name,
+    yAxisIndex: s.yAxisIndex,
+    data: [0],
+    encode: { x: -1, y: -1 },
+    silent: true,
+    tooltip: { show: false },
+    clip: true,
+    animation: false,
+    z: 2,
+    renderItem: ({ coordSys }, api) => {
+      if (!('y' in coordSys) || !('height' in coordSys)) return null;
+      const { y, height } = coordSys;
+      if (typeof y !== 'number' || typeof height !== 'number') return null;
+      const baseline = Math.min(y + height, Math.max(y, api.coord([0, 0])[1]!));
+      const lines: string[] = [];
+      const areas: string[] = [];
+      let segment: string[] = [];
+      let left = 0;
+      let right = 0;
+      const closeSegment = () => {
+        if (!segment.length) return;
+        const path = segment.join('');
+        lines.push(path);
+        if (area && segment.length > 1) areas.push(`${path}L${right} ${baseline}L${left} ${baseline}Z`);
+        segment = [];
+      };
+      s.values.forEach((value, index) => {
+        if (value === null) { closeSegment(); return; }
+        const [px, py] = api.coord([index, value]);
+        if (px === undefined || py === undefined || !Number.isFinite(px) || !Number.isFinite(py)) { closeSegment(); return; }
+        const x = Number(px.toFixed(4));
+        const y = Number(py.toFixed(4));
+        if (!segment.length) left = x;
+        segment.push(`${segment.length ? 'L' : 'M'}${x} ${y}`);
+        right = x;
+      });
+      closeSegment();
+      return {
+        type: 'group',
+        children: [
+          ...(areas.length ? [{
+            type: 'path' as const, shape: { pathData: areas.join('') },
+            style: { fill: linearGradient(colorWithAlpha(color, palette.dark ? 0.24 : 0.18), colorWithAlpha(color, 0.01)) },
+          }] : []),
+          {
+            type: 'path', shape: { pathData: lines.join('') },
+            style: { fill: 'none', stroke: color, lineWidth: s.dashed ? 1.8 : 2.3,
+              ...(s.dashed ? { lineDash: [5, 4] } : {}), lineJoin: 'round' },
+          },
+        ],
+      };
+    },
+  };
+}
+
+function buildLineOption(spec: CategorySpec | ComboSpec, palette: ChartPalette, { exportMode, width = 560 }: ChartOptions) {
   const hasLegend = spec.series.length > 1;
+  const barCount = spec.type === 'combo' ? spec.series.filter(series => series.kind === 'bar').length : 0;
   const hasY2 = spec.series.some(s => s.yAxisIndex === 1);
   const hasYName = Boolean(spec.yLabel || (hasY2 && spec.y2Label));
   const useZoom = !exportMode && shouldEnableDataZoom(spec, width);
   const unit0 = spec.unit || '';
   const unit1 = spec.y2Unit || unit0;
   const rotateX = spec.labels.some(l => l.length > 7) && spec.labels.length > 6 ? 24 : 0;
+  const dense = spec.labels.length > 60;
+  const showArea = (s: CategorySpec['series'][number]) => s.area || (spec.type === 'line' && spec.series.length === 1 && !s.dashed);
 
   const leftAxis = {
     type: 'value',
@@ -332,7 +394,7 @@ function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode
       color: palette.muted,
       fontFamily: palette.monoFont,
       fontSize: 10.5,
-      formatter: (v: unknown) => formatAxisTick(v, unit0),
+      formatter: spec.type === 'combo' ? `{value}${unit0}` : (v: unknown) => formatAxisTick(v, unit0),
     },
     splitLine: { lineStyle: { color: palette.grid, type: 'dashed' } },
   };
@@ -350,7 +412,7 @@ function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode
       color: palette.muted,
       fontFamily: palette.monoFont,
       fontSize: 10.5,
-      formatter: (v: unknown) => formatAxisTick(v, unit1),
+      formatter: spec.type === 'combo' ? `{value}${unit1}` : (v: unknown) => formatAxisTick(v, unit1),
     },
     splitLine: { show: false },
   };
@@ -368,12 +430,12 @@ function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode
         const list = Array.isArray(params) ? params : [params];
         if (!list.length) return '';
         const head = `<div style="font-weight:600;margin-bottom:4px;color:${palette.ink}">${escapeTooltipHtml(list[0]!.axisValueLabel)}</div>`;
-        const rows = list.map((p) => {
+        const rows = list.flatMap((p) => {
           const sSpec = spec.series[p.seriesIndex];
-          const sUnit = sSpec?.yAxisIndex === 1 ? unit1 : unit0;
-          const valStr = p.value === null || p.value === undefined
-            ? '—'
-            : formatChartValue(p.value, { unit: sUnit, signed: spec.hasNegative || sUnit === '%' });
+          if (!sSpec) return [];
+          const sUnit = sSpec.yAxisIndex === 1 ? unit1 : unit0;
+          const value = typeof p.value === 'object' && p.value !== null ? (p.value as { value?: unknown }).value : p.value;
+          const valStr = value == null ? '—' : formatChartValue(value, { unit: sUnit, signed: spec.hasNegative || sUnit === '%' });
           return `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 0">
             <span style="display:inline-flex;align-items:center;gap:6px;color:${palette.inkSecondary}">${p.marker}${escapeTooltipHtml(p.seriesName)}</span>
             <strong style="font-family:${palette.monoFont};color:${palette.ink}">${escapeTooltipHtml(valStr)}</strong>
@@ -389,10 +451,10 @@ function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode
       top: hasLegend ? (hasYName ? 60 : 42) : (hasYName ? 34 : 18),
       bottom: useZoom ? 48 : 12,
     },
-    ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette, { bottom: 14, defaultEnd: 60 }) } : {}),
+    ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette) } : {}),
     xAxis: {
       type: 'category',
-      boundaryGap: false,
+      boundaryGap: barCount > 0,
       data: spec.labels,
       axisLine: { lineStyle: { color: palette.lineStrong } },
       axisTick: { show: false },
@@ -402,21 +464,33 @@ function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode
         fontSize: 10.5,
         rotate: rotateX,
         hideOverlap: true,
-        ...(rotateX === 0 ? { alignMinLabel: 'left', alignMaxLabel: 'right' } : {}),
+        ...(dense ? { showMinLabel: true, showMaxLabel: true } : {}),
+        ...(rotateX === 0 && !barCount ? { alignMinLabel: 'left', alignMaxLabel: 'right' } : {}),
       },
     },
     yAxis: hasY2 ? [leftAxis, rightAxis] : leftAxis,
-    series: spec.series.map((s, idx) => {
+    series: [...spec.series.map((s, idx): LineSeriesOption | BarSeriesOption => {
       const color = palette.series[idx % palette.series.length]!;
-      const useArea = s.area || (spec.series.length === 1 && !s.dashed);
+      const id = spec.type === 'combo' ? `unk-combo-${idx}` : undefined;
+      if ('kind' in s && s.kind === 'bar') {
+        return { id, name: s.name, type: 'bar', yAxisIndex: s.yAxisIndex, stack: s.stack, barMaxWidth: barCount > 2 ? 20 : 32,
+          colorBySign: s.colorBySign,
+          itemStyle: { color }, data: s.values.map(value => value === null ? null : { value,
+            itemStyle: { color: s.colorBySign ? (value > 0 ? palette.up : value < 0 ? palette.down : palette.flat) : color,
+              borderRadius: s.stack ? 0 : value >= 0 ? [4, 4, 0, 0] : [0, 0, 4, 4] } }),
+        } as BarSeriesOption;
+      }
+      const smooth = !dense && s.smooth !== false;
       return {
+        id,
         name: s.name,
         type: 'line',
         yAxisIndex: hasY2 ? s.yAxisIndex : 0,
         data: s.values,
-        smooth: s.smooth ? 0.34 : false,
+        smooth: smooth ? 0.28 : false,
+        ...(smooth ? { smoothMonotone: 'x' } : {}),
         connectNulls: false,
-        showSymbol: spec.labels.length <= 14 && !exportMode ? true : spec.labels.length <= 12,
+        showSymbol: spec.labels.length <= (exportMode ? 12 : 14),
         symbol: 'circle',
         symbolSize: 5,
         itemStyle: { color },
@@ -424,14 +498,164 @@ function buildLineOption(spec: CategorySpec, palette: ChartPalette, { exportMode
           width: s.dashed ? 1.8 : 2.3,
           type: s.dashed ? 'dashed' : 'solid',
           color,
+          ...(dense ? { opacity: 0 } : {}),
         },
-        ...(useArea ? {
+        ...(dense ? { emphasis: { lineStyle: { opacity: 0 } }, z: 3 } : {}),
+        ...(!dense && barCount ? { z: 3 } : {}),
+        ...(showArea(s) ? {
           areaStyle: {
             color: linearGradient(colorWithAlpha(color, palette.dark ? 0.24 : 0.18), colorWithAlpha(color, 0.01)),
+            ...(dense ? { opacity: 0 } : {}),
           },
         } : {}),
       };
     }),
+    // ECharts' built-in line skips short screen-space segments. Keep it for
+    // axis interaction and draw the dense geometry on the same coordinate system.
+    ...(dense ? spec.series.flatMap((s, idx) => 'kind' in s && s.kind === 'bar' ? []
+      : [denseLineSeries(s, palette.series[idx % palette.series.length]!, showArea(s), palette)]) : []),
+    ],
+  };
+}
+
+function buildComboOption(spec: ComboSpec, palette: ChartPalette, options: ChartOptions) {
+  return buildLineOption(spec, palette, options);
+}
+
+function detailTooltip(palette: ChartPalette, heading: string, rows: readonly (readonly [string, string])[], note: string) {
+  const body = rows.map(([label, value]) => `<div style="display:flex;justify-content:space-between;gap:12px;margin:2px 0">
+    <span>${escapeTooltipHtml(label)}</span><strong style="font-family:${palette.monoFont}">${escapeTooltipHtml(value)}</strong></div>`).join('');
+  return `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(heading)}</div>${body}`
+    + (note ? `<div style="margin-top:4px;color:${palette.muted}">${escapeTooltipHtml(note)}</div>` : '');
+}
+
+function itemCategoryAxis(palette: ChartPalette, labels: string[]) {
+  return {
+    type: 'category',
+    data: labels,
+    axisLine: { lineStyle: { color: palette.lineStrong } },
+    axisTick: { show: false },
+    axisLabel: { color: palette.inkSecondary, fontSize: 10.5, hideOverlap: true, overflow: 'truncate', width: 90 },
+  };
+}
+
+function itemValueAxis(palette: ChartPalette, unit: string) {
+  return {
+    type: 'value',
+    splitNumber: 4,
+    axisLabel: { color: palette.muted, fontFamily: palette.monoFont, fontSize: 10.5, formatter: `{value}${unit}` },
+    splitLine: { lineStyle: { color: palette.grid, type: 'dashed' } },
+  };
+}
+
+function buildWaterfallOption(spec: WaterfallSpec, palette: ChartPalette, { exportMode, width }: ChartOptions) {
+  const steps = waterfallSteps(spec.items);
+  const useZoom = !exportMode && shouldEnableDataZoom(spec, width);
+  const stackedBar = { type: 'bar', stack: 'waterfall', stackStrategy: 'all', barMaxWidth: 34 } as const;
+  const amount = (value: number, signed = false) => formatChartValue(value, { unit: spec.unit, signed });
+  return {
+    tooltip: {
+      ...tooltipShell(palette),
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (params: AxisParams) => {
+        const entry = Array.isArray(params) ? params.find(point => point.seriesIndex === 1) : params;
+        const step = entry && steps[entry.dataIndex];
+        if (!step) return '';
+        const kind = step.kind === 'delta' ? '当项变化' : step.kind === 'start' ? '起始值' : '汇总值';
+        return detailTooltip(palette, step.label, [[kind, amount(step.value, step.kind === 'delta')], ['累计值', amount(step.total)]], step.note);
+      },
+    },
+    grid: { containLabel: true, left: 12, right: 16, top: 26, bottom: useZoom ? 56 : 24 },
+    ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette) } : {}),
+    xAxis: itemCategoryAxis(palette, steps.map(step => step.label)),
+    yAxis: itemValueAxis(palette, spec.unit),
+    series: [
+      { ...stackedBar, id: 'unk-waterfall-baseline', data: steps.map(step => step.base), silent: true,
+        tooltip: { show: false }, itemStyle: { opacity: 0 }, emphasis: { disabled: true } },
+      { ...stackedBar, name: '累计变化', labelLayout: { hideOverlap: true }, label: {
+        show: true, fontFamily: palette.monoFont, fontSize: 10, color: palette.inkSecondary,
+        formatter: (point: TooltipPoint<number>) => {
+          const step = steps[point.dataIndex];
+          return step ? amount(step.value, step.kind === 'delta') : '';
+        },
+      }, data: steps.map(step => ({ name: step.label, value: step.value, kind: step.kind, note: step.note,
+        itemStyle: { color: step.kind !== 'delta' ? palette.teal : step.value > 0 ? palette.up : step.value < 0 ? palette.down : palette.flat },
+        label: { position: step.value < 0 ? 'bottom' : 'top' },
+      })) },
+    ],
+  };
+}
+
+function buildBoxplotOption(spec: BoxplotSpec, palette: ChartPalette, { exportMode, width }: ChartOptions) {
+  const useZoom = !exportMode && shouldEnableDataZoom(spec, width);
+  const highlights = spec.items.flatMap((item, index) => item.highlight === undefined ? []
+    : [{ value: [index, item.highlight], name: item.highlightLabel }]);
+  const amount = (value: number) => formatChartValue(value, { unit: spec.unit });
+  return {
+    tooltip: {
+      ...tooltipShell(palette),
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (params: AxisParams) => {
+        const entry = Array.isArray(params) ? params.find(point => point.seriesIndex === 0) : params;
+        const item = entry && spec.items[entry.dataIndex];
+        if (!item) return '';
+        const rows: [string, string][] = boxplotValues(item).map((value, idx) => [BOXPLOT_STAT_LABELS[idx]!, amount(value)]);
+        if (item.highlight !== undefined) rows.push([item.highlightLabel || '目标落点', amount(item.highlight)]);
+        return detailTooltip(palette, item.label, rows, item.note);
+      },
+    },
+    grid: { containLabel: true, left: 12, right: 18, top: spec.yLabel ? 38 : 26, bottom: useZoom ? 48 : 12 },
+    ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette) } : {}),
+    xAxis: itemCategoryAxis(palette, spec.items.map(item => item.label)),
+    yAxis: { ...itemValueAxis(palette, spec.unit), scale: true, name: spec.yLabel || undefined, nameTextStyle: { color: palette.muted, fontSize: 10.5 } },
+    series: [
+      { type: 'boxplot', name: '五数分布', boxWidth: [10, 42], data: spec.items.map(item => ({ name: item.label, value: boxplotValues(item), note: item.note })),
+        itemStyle: { color: colorWithAlpha(palette.teal, palette.dark ? 0.24 : 0.16), borderColor: palette.teal, borderWidth: 1.6 } },
+      ...(highlights.length ? [{ type: 'scatter', name: '目标落点', data: highlights, symbol: 'diamond', symbolSize: 11, z: 5,
+        itemStyle: { color: palette.up, borderColor: palette.surface, borderWidth: 1.5 }, labelLayout: { hideOverlap: true },
+        label: { show: true, position: 'top', color: palette.ink, fontSize: 10, formatter: (point: TooltipPoint<number[]>) => point.name || '' },
+      }] : []),
+    ],
+  };
+}
+
+function buildFunnelOption(spec: FunnelSpec, palette: ChartPalette, { width = 560 }: ChartOptions) {
+  const labelWidth = Math.max(76, Math.floor(width * 0.43));
+  const retained = (value: number) => {
+    const percentage = funnelRetention(value, spec.items[0]!.value);
+    return percentage === null ? '' : formatChartValue(percentage, { unit: '%', decimals: 1 });
+  };
+  return {
+    unit: spec.unit,
+    tooltip: {
+      ...tooltipShell(palette),
+      trigger: 'item',
+      formatter: (point: TooltipPoint<number>) => {
+        const item = spec.items[point.dataIndex];
+        if (!item) return '';
+        const rows: [string, string][] = [['数量', formatChartValue(item.value, { unit: spec.unit })]];
+        const share = retained(item.value);
+        if (share) rows.push(['相对首层留存', share]);
+        return detailTooltip(palette, item.label, rows, item.note);
+      },
+    },
+    series: [{
+      type: 'funnel', name: '筛选与转化', sort: 'none', left: 12, right: labelWidth + 18, top: 8, bottom: 8,
+      min: 0, max: Math.max(1, ...spec.items.map(item => item.value)), minSize: '0%', maxSize: '100%', gap: 3,
+      itemStyle: { borderColor: palette.surface, borderWidth: 1 },
+      label: {
+        show: true, position: 'outer', width: labelWidth, overflow: 'truncate', color: palette.ink, fontSize: 10.5, lineHeight: 14,
+        formatter: (point: TooltipPoint<number>) => {
+          const item = spec.items[point.dataIndex];
+          if (!item) return '';
+          return `${item.label}\n${[formatChartValue(item.value, { unit: spec.unit }), retained(item.value)].filter(Boolean).join(' · ')}`;
+        },
+      },
+      labelLine: { length: 9, lineStyle: { color: palette.lineStrong } },
+      data: spec.items.map(item => ({ name: item.label, value: item.value, note: item.note })),
+    }],
   };
 }
 
@@ -1277,8 +1501,13 @@ function buildRadarOption(spec: RadarSpec, palette: ChartPalette, { width = 560 
 function buildHeatmapOption(spec: HeatmapSpec, palette: ChartPalette, { exportMode = false, width = 560 }: ChartOptions = {}) {
   const useZoom = !exportMode && shouldEnableDataZoom(spec, width);
   const sameBounds = spec.min === spec.max;
-  const vMin = sameBounds ? spec.min - 1 : spec.min;
-  const vMax = sameBounds ? spec.max + 1 : spec.max;
+  const bound = Math.max(Math.abs(spec.min), Math.abs(spec.max), 1);
+  const vMin = spec.colorBySign ? -bound : sameBounds ? spec.min - 1 : spec.min;
+  const vMax = spec.colorBySign ? bound : sameBounds ? spec.max + 1 : spec.max;
+  const maxYLabelWidth = Math.min(94, Math.max(24, width * 0.24));
+  const yLabelWidth = Math.min(maxYLabelWidth, Math.max(0, ...spec.yLabels.map(label => estimateAxisLabelWidth(label))));
+  const plotWidth = Math.max(1, width - 38 - yLabelWidth);
+  const cellWidth = plotWidth / Math.max(1, spec.xLabels.length);
   const colors = spec.colorBySign
     ? [palette.down, palette.surfaceAlt, palette.up]
     : [palette.surfaceAlt, palette.tealSoft, palette.teal];
@@ -1303,7 +1532,7 @@ function buildHeatmapOption(spec: HeatmapSpec, palette: ChartPalette, { exportMo
       top: 14,
       bottom: useZoom ? 88 : 50,
     },
-    ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette, { bottom: 14, defaultEnd: 60 }) } : {}),
+    ...(useZoom ? { dataZoom: buildCategoryDataZoom(palette) } : {}),
     xAxis: {
       type: 'category',
       data: spec.xLabels,
@@ -1313,8 +1542,10 @@ function buildHeatmapOption(spec: HeatmapSpec, palette: ChartPalette, { exportMo
         color: palette.inkSecondary,
         fontFamily: palette.monoFont,
         fontSize: 10,
-        interval: 0,
-        rotate: spec.xLabels.length > 8 ? 28 : 0,
+        rotate: cellWidth < 42 ? 28 : 0,
+        hideOverlap: true,
+        width: Math.max(28, Math.min(88, cellWidth * 1.5)),
+        overflow: 'truncate',
       },
     },
     yAxis: {
@@ -1327,9 +1558,13 @@ function buildHeatmapOption(spec: HeatmapSpec, palette: ChartPalette, { exportMo
         color: palette.ink,
         fontFamily: palette.fontFamily,
         fontSize: 10.5,
+        width: maxYLabelWidth,
+        overflow: 'truncate',
+        hideOverlap: true,
       },
     },
     visualMap: {
+      dimension: 2,
       min: vMin,
       max: vMax,
       calculable: false,
@@ -1352,7 +1587,7 @@ function buildHeatmapOption(spec: HeatmapSpec, palette: ChartPalette, { exportMo
         borderWidth: 2,
       },
       label: {
-        show: spec.cells.length <= 64,
+        show: cellWidth >= 38 && spec.cells.length <= 64,
         fontFamily: palette.monoFont,
         fontSize: 10,
         color: palette.ink,
@@ -1519,6 +1754,18 @@ export function buildEChartsOption(spec: ChartSpec, palette: ChartPalette = EXPO
     case 'treemap':
       specific = buildTreemapOption(spec, palette);
       break;
+    case 'combo':
+      specific = buildComboOption(spec, palette, { exportMode, width });
+      break;
+    case 'waterfall':
+      specific = buildWaterfallOption(spec, palette, { exportMode, width });
+      break;
+    case 'boxplot':
+      specific = buildBoxplotOption(spec, palette, { exportMode, width });
+      break;
+    case 'funnel':
+      specific = buildFunnelOption(spec, palette, { width });
+      break;
     default:
       throw new TypeError(`Unsupported chart type: ${(spec as ChartSpec).type}`);
   }
@@ -1533,6 +1780,8 @@ export function buildEChartsOption(spec: ChartSpec, palette: ChartPalette = EXPO
       color: palette.ink,
       fontFamily: palette.fontFamily,
     },
+    // The surrounding card already displays the title. Keep it available to option import.
+    title: { show: false, text: spec.title, subtext: spec.subtitle },
     ...specific,
   } as EChartsOption;
 }

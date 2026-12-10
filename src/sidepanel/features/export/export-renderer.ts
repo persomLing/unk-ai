@@ -1,6 +1,7 @@
 import { renderMessageContent } from '../messages/message-view.ts';
 import { placeIllustrationNodes } from '../illustration/illustration-placement.ts';
 import { illustrationLayoutStyle } from '../illustration/illustration-layout.ts';
+import { disclaimerForSkill } from '../fund-mode/fund-skills.ts';
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { inlineSvgComputedStyles, prepareRasterDiagrams } from './static-svg-styles.ts';
 import { EXPORT_LIMITS, assertExportActive, exportCanvasSize, paginateHeight } from './pagination.ts';
@@ -17,6 +18,7 @@ interface DocumentOptions {
   document?: Document;
   includeQuestions?: boolean;
   format?: ExportFormat;
+  fundReport?: boolean;
 }
 interface HtmlOptions extends Omit<DocumentOptions, 'format'> {
   signal?: AbortSignal;
@@ -39,6 +41,7 @@ const katexFonts = new Map(Object.entries(katexFontModules).map(([path, dataUrl]
 const katexCss = embedKatexFonts(katexStylesheet, katexFonts);
 
 const MAX_TEXT_CHARS = 500_000;
+const MAX_FUND_REPORT_CHARS = 2_000_000;
 const MAX_IMAGE_DATA = 32 * 1024 * 1024;
 const RASTER_DATA = /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i;
 
@@ -56,7 +59,7 @@ function safeUrl(value: unknown): string {
   } catch { return ''; }
 }
 
-function validateSnapshot(snapshot: ExportSnapshot | null | undefined, includeQuestions: boolean): asserts snapshot is ExportSnapshot {
+function validateSnapshot(snapshot: ExportSnapshot | null | undefined, includeQuestions: boolean, fundReport = false): asserts snapshot is ExportSnapshot {
   if (!Array.isArray(snapshot?.turns) || !snapshot.turns.length) throw new Error('请至少选择一个问答回合。');
   let characters = String(snapshot.title || '').length;
   let imageData = 0;
@@ -71,7 +74,7 @@ function validateSnapshot(snapshot: ExportSnapshot | null | undefined, includeQu
         imageData += String(attachment.dataUrl || '').length;
       }
     }
-    if (characters > MAX_TEXT_CHARS || imageData > MAX_IMAGE_DATA || snapshot.turns.length > 400) {
+    if (characters > (fundReport ? MAX_FUND_REPORT_CHARS : MAX_TEXT_CHARS) || imageData > MAX_IMAGE_DATA || snapshot.turns.length > 400) {
       throw new Error('所选内容超过单次导出上限，请减少所选回合后分批导出。');
     }
   }
@@ -87,26 +90,28 @@ function statusText(answer: ExportAnswer | null | undefined): string {
 }
 
 /** Preview and export share this inert rendering, so Markdown cannot fetch remote images. */
-export function buildExportDocument(snapshot: ExportSnapshot, { document: targetDocument = globalThis.document, includeQuestions = true, format }: DocumentOptions = {}): HTMLElement {
+export function buildExportDocument(snapshot: ExportSnapshot, { document: targetDocument = globalThis.document, includeQuestions = true, format, fundReport = false }: DocumentOptions = {}): HTMLElement {
   if (!targetDocument?.implementation) throw new Error('当前环境无法生成导出预览。');
-  validateSnapshot(snapshot, includeQuestions);
+  validateSnapshot(snapshot, includeQuestions, fundReport);
   const doc = targetDocument.implementation.createHTMLDocument('UNK AI Export');
   const paper = doc.createElement('article');
   paper.className = 'export-paper';
-  paper.setAttribute('aria-label', '对话导出预览');
+  paper.setAttribute('aria-label', fundReport ? '基金研报' : '对话导出预览');
   const heading = textElement(doc, 'header', 'export-heading', '');
-  heading.append(textElement(doc, 'p', 'export-brand', 'UNK AI · 对话记录'));
+  heading.append(textElement(doc, 'p', 'export-brand', fundReport ? 'UNK AI · 基金研报' : 'UNK AI · 对话记录'));
   const titleText = String(snapshot.title ?? '').trim();
   if (titleText) heading.append(textElement(doc, 'h1', 'export-title', titleText));
   const date = new Date(snapshot.createdAt);
   const dateText = Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(date);
-  heading.append(textElement(doc, 'p', 'export-meta', `${dateText ? `${dateText} · ` : ''}${snapshot.turns.length} 个问答回合${includeQuestions ? '' : ' · 仅回答'}`));
+  if (fundReport) {
+    if (dateText) heading.append(textElement(doc, 'p', 'export-meta', dateText));
+  } else heading.append(textElement(doc, 'p', 'export-meta', `${dateText ? `${dateText} · ` : ''}${snapshot.turns.length} 个问答回合${includeQuestions ? '' : ' · 仅回答'}`));
   paper.append(heading);
   for (const turn of snapshot.turns) {
     const section = textElement(doc, 'section', 'export-turn', '');
-    section.append(textElement(doc, 'p', 'export-turn-label', `回合 ${Number.isInteger(turn.index) ? turn.index : snapshot.turns.indexOf(turn) + 1}`));
+    if (!fundReport) section.append(textElement(doc, 'p', 'export-turn-label', `回合 ${Number.isInteger(turn.index) ? turn.index : snapshot.turns.indexOf(turn) + 1}`));
     if (includeQuestions && turn.user) {
       const question = textElement(doc, 'div', 'export-question', '');
       question.append(textElement(doc, 'p', 'export-role', '提问'), textElement(doc, 'p', 'export-question-text', turn.user.content));
@@ -122,7 +127,7 @@ export function buildExportDocument(snapshot: ExportSnapshot, { document: target
     }
     const answer = textElement(doc, 'div', 'export-answer', '');
     let content;
-    answer.append(textElement(doc, 'p', 'export-role', 'UNK AI'));
+    if (!fundReport) answer.append(textElement(doc, 'p', 'export-role', 'UNK AI'));
     const status = statusText(turn.assistant);
     if (status) answer.append(textElement(doc, 'p', 'export-status', status));
     if (turn.assistant?.content) {
@@ -177,6 +182,9 @@ export function buildExportDocument(snapshot: ExportSnapshot, { document: target
         entries.push({ node: figure, item });
       }
       placeIllustrationNodes(content, entries, { className: 'export-illustrations' });
+    }
+    if (fundReport && turn.assistant?.fundMode && ['complete', 'stopped'].includes(turn.assistant.status)) {
+      answer.append(textElement(doc, 'p', 'fund-disclaimer', disclaimerForSkill(turn.assistant.fundSkillId)));
     }
     section.append(answer);
     paper.append(section);
@@ -323,12 +331,13 @@ export function buildStandaloneHtml(snapshot: ExportSnapshot, {
   signal,
   chartRuntimeScript = '',
   initialTheme = 'light',
+  fundReport = false,
 }: HtmlOptions = {}): string {
   assertExportActive(signal);
-  validateSnapshot(snapshot, includeQuestions);
-  const paper = buildExportDocument(snapshot, { document: targetDocument, includeQuestions, format: 'html' });
+  validateSnapshot(snapshot, includeQuestions, fundReport);
+  const paper = buildExportDocument(snapshot, { document: targetDocument, includeQuestions, format: fundReport ? undefined : 'html', fundReport });
   paper.classList.add('export-mode-html');
-  prepareStandaloneHtmlQuizzes(paper);
+  if (!fundReport) prepareStandaloneHtmlQuizzes(paper);
   assertExportActive(signal);
   const hasCharts = Boolean(paper.querySelector?.('[data-chart-stage="true"]'));
   return assembleStandaloneHtml({
@@ -337,7 +346,12 @@ export function buildStandaloneHtml(snapshot: ExportSnapshot, {
     styles: `${paper.querySelector('.katex') ? katexCss : ''}\n${paperCss}\n${STANDALONE_HTML_CSS}`,
     chartRuntimeScript: hasCharts ? chartRuntimeScript : '',
     initialTheme,
+    staticDocument: fundReport,
   });
+}
+
+export function buildFundReportHtml(snapshot: ExportSnapshot, options: Pick<HtmlOptions, 'document' | 'signal'> = {}): string {
+  return buildStandaloneHtml(snapshot, { ...options, includeQuestions: false, fundReport: true });
 }
 
 function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {

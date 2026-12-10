@@ -28,6 +28,7 @@ export type ExportAnswer = {
   status: MessageStatus;
   errorMessage: string;
   fundMode?: boolean;
+  fundSkillId?: string;
   sources: Source[];
   illustrations: ExportIllustration[];
 };
@@ -105,7 +106,7 @@ export function createExportSnapshot(conversation: Conversation | null | undefin
       turn.assistant = { id: text(message.id), content: text(message.content),
         status: ['complete', 'streaming', 'stopped', 'error'].includes(message.status!) ? message.status! : 'complete',
         errorMessage: text(message.errorMessage),
-        ...(message.fundMode ? { fundMode: true } : {}),
+        ...(message.fundMode ? { fundMode: true, ...(message.fundSkillId ? { fundSkillId: text(message.fundSkillId) } : {}) } : {}),
         sources: (Array.isArray(message.sources) ? message.sources : []).map(sourceFor).filter(Boolean) as Source[],
         illustrations: (Array.isArray(message.attachments) ? message.attachments : [])
           .filter((file): file is ImageAttachment => file?.type === 'image' && (file.generated || file.videoFrame)! as boolean).map(illustrationFor) };
@@ -125,6 +126,16 @@ export function selectExportSnapshot(snapshot: ExportSnapshot | null | undefined
     ? title.replace(/\r?\n/g, ' ').trim().slice(0, 200)
     : snapshot.title;
   return freeze({ ...snapshot, title: resolvedTitle, turns });
+}
+
+export function createFundReportSnapshot(conversation: Conversation | null | undefined, messageId: string): ExportSnapshot {
+  const snapshot = createExportSnapshot(conversation);
+  const turn = snapshot.turns.find(item => item.assistant?.id === messageId);
+  if (!turn?.assistant?.fundMode || turn.assistant.status === 'streaming' || !turn.assistant.content.trim()) {
+    throw new Error('当前消息没有可导出的基金研报。');
+  }
+  const title = snapshot.title === '未命名对话' ? '基金研报' : snapshot.title;
+  return selectExportSnapshot(snapshot, [turn.id], { title });
 }
 
 export function exportSelectionIssue(snapshot: ExportSnapshot | null | undefined, selectedIds: Iterable<string> | null | undefined, { includeQuestions = true } = {}): string {

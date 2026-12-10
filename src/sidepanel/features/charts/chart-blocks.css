@@ -151,6 +151,10 @@
   overflow: hidden;
 }
 
+.unk-chart-card.is-heatmap .unk-chart-stage {
+  min-height: 0;
+}
+
 .unk-chart-stage[hidden],
 .unk-chart-source[hidden] {
   display: none;

@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.12-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.13-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,21 +20,33 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.12**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.13**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/user-guide-readme-welcome.jpg" alt="UNK AI 纸墨欢迎页（酒红桃主题）" width="100%" />
+      <img src="docs/images/user-guide-readme-fund-ocean.jpg" alt="UNK AI 基金研究工作台（晴空蓝主题）" width="100%" />
       <br />
-      <sub><b>纸墨日常欢迎页（酒红桃主题）</b><br />独立单字 Logo、话题灵感轮播与阅读搭子小笺</sub>
+      <sub><b>基金研究工作台 · 盈米 MCP（晴空蓝主题）</b><br />市场温度计、顶部对比篮子、财经热点速览与投研工作流</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/user-guide-readme-fund.jpg" alt="UNK AI 基金研究工作台（森苔绿主题）" width="100%" />
+      <img src="docs/images/user-guide-readme-fund-forest.jpg" alt="UNK AI 基金研究工作台（鼠尾草绿主题）" width="100%" />
       <br />
-      <sub><b>基金研究工作台 · 盈米 MCP（森苔绿主题）</b><br />市场温度计、财经热点速览、投研工作流与当前页核验</sub>
+      <sub><b>基金研究工作台 · 多主题纸感外观（鼠尾草绿）</b><br />纸感纹理、阅读搭子小笺、债基排雷与组合诊断回测</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/user-guide-readme-focus-svg.jpg" alt="UNK AI 专注学习与分步 SVG 图解" width="100%" />
+      <br />
+      <sub><b>专注学习技能 · 渐进分步 SVG 图解</b><br />常驻技能模式、概念图分步翻页推演与源码下载放大</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/user-guide-readme-image-gen.jpg" alt="UNK AI 聊天生图与本地保存" width="100%" />
+      <br />
+      <sub><b>内置聊天生图 · 本地自动沉淀</b><br />侧栏直接出图、高清灯箱预览与会话目录自动保存</sub>
     </td>
   </tr>
 </table>
@@ -48,8 +60,9 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 - **联网与页面操作**：按需搜索、核对来源（收尾协议异常时原地恢复重试，不重复检索）；在授权范围内辅助点击、输入和导航。
 
 ### 基金研究工作台（盈米 MCP）
-- **只读投研工作台**：在设置中连接盈米 MCP，通过「＋ → 基金研究模式」或 `/fund` 打开工作台，查看当日市场温度、财经热点与热门关注基金。
+- **只读投研工作台**。在设置中连接盈米 MCP，通过「＋ → 基金研究模式」或 `/fund` 打开工作台，查看市场温度、财经热点、热门关注基金与债基排雷。点击研报中的基金代码查看体检、费率和对比篮子操作。开启「基于当前页」后，输入框上方可提示从天天基金、雪球或且慢页面识别到的代码。
 - **结构化投研 SOP**：内置单基深度研报、专业选基与债基排雷、多基横向对比、持仓组合诊断回测、投顾策略追踪、家庭财务配置规划与费率交易日历，并支持一键核验当前浏览网页中的基金。数据工具为纯只读，模型服务需支持流式工具调用。
+- **基金对比与研报导出**。顶部「对比」打开本机篮子，选入 2–5 只基金可准备多基对比或等权组合回测，有 1 只即可准备费率查询。基金快捷入口把问题填入输入框，确认后再发送。选中对比、回测或费率流程时，可用「填入篮子」追加尚未填写的代码。研报折线支持每条曲线最多 2,500 个点，底部「导出研报」可下载离线 HTML 或通过浏览器打印另存为 PDF。
 
 ### 快捷交互与资料整理
 - **快捷输入、选区定位与右键直达**：输入框键入 `/` 可选快捷指令、键入 `@` 可按次引用可读标签页；网页选区卡片支持点击「定位」滚回高亮原文，右键菜单可直接解释、中英互译或提炼核心要点。
@@ -57,7 +70,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 - **图片、文档与生图**：支持上传与粘贴资料；图片可滚轮缩放、拖动查看、单击关闭预览，长文本可预览和编辑；支持聊天生图与参考图引用生图。
 - 图片预览可在当前待发附件或同一条消息的同类图片之间切换。页面视觉证据优先显示高清图，原图加载失败时可在灯箱内改用本地缩略图。
 - **引用追问与 Skill 指南**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；内置不可删除的「专注学习」技能，也支持导入单文件 `SKILL.md` 并一键设为「常驻本对话」或「仅本轮」，与基金、生图、页面操作、视频笔记等专属模式严格互斥。
-- 在回答中查看 **ECharts 图表、Mermaid 流程图与 SVG 图解**。分步 SVG 可逐步推演，动态 SVG 可播放、暂停和放大查看。离线 HTML 保留 SVG 动效和分步翻页，也可单独下载 `.svg` 文件或复制源码。
+- 在回答中查看 **ECharts 图表、Mermaid 流程图与 SVG 图解**。ECharts 支持 14 类图型，包含柱线组合图、瀑布图、箱线图和漏斗图。分步 SVG 可逐步推演，动态 SVG 可播放、暂停和放大查看。离线 HTML 保留 SVG 动效和分步翻页，也可单独下载 `.svg` 文件或复制源码。
 
 ### 视觉体验与本地会话管理
 - **界面外观**：可调整主题色、纹理、字号和间距。输入框搭子小笺支持动态陪读、静态插画和关闭。
@@ -69,7 +82,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.12.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.13.zip`。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。

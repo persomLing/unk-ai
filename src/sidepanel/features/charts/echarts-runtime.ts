@@ -1,14 +1,16 @@
 /**
  * Tree-shaken Apache ECharts runtime isolated behind dynamic import.
  *
- * Registers only the 9 chart series powering UNK AI's 10 visual types
- * (`bar` handles both vertical bar and horizontal hbar, `pie` handles donut/pie)
- * plus required components, LabelLayout, and SVGRenderer.
+ * Registers the series and components used by the normalized chart specs,
+ * including the SVG renderer shared by live charts and export.
  */
 
 import * as echarts from 'echarts/core';
 import {
   BarChart,
+  BoxplotChart,
+  CustomChart,
+  FunnelChart,
   GaugeChart,
   HeatmapChart,
   LineChart,
@@ -38,6 +40,9 @@ import { buildEChartsOption, EXPORT_CHART_PALETTE } from './chart-option.ts';
 echarts.use([
   LineChart,
   BarChart,
+  BoxplotChart,
+  CustomChart,
+  FunnelChart,
   PieChart,
   ScatterChart,
   GaugeChart,
@@ -145,7 +150,7 @@ export function renderEChartSvgString(spec: ChartSpec, { width = 660, height, pa
   }
 }
 
-const WIDTH_RESPONSIVE_TYPES = new Set(['line', 'bar', 'heatmap', 'gauge', 'donut', 'hbar', 'sankey', 'scatter', 'radar']);
+const WIDTH_RESPONSIVE_TYPES = new Set(['line', 'bar', 'heatmap', 'gauge', 'donut', 'hbar', 'sankey', 'scatter', 'radar', 'combo', 'waterfall', 'boxplot', 'funnel']);
 
 /**
  * Mount a live interactive ECharts SVG instance into `stageEl` with update, resize, and dispose handles.

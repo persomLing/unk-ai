@@ -415,6 +415,14 @@ function assistantParts(message: RenderedMessage, { showSuggestions = false, fra
     actions: `<div class="message-actions"${status === 'streaming' ? ' inert' : ''}>
       <button class="icon-button" data-action="copy" type="button" aria-label="复制回答" title="选择复制格式" aria-haspopup="menu" aria-expanded="false">${icon('copy')}</button>
       ${assistantRetryActionsMarkup(message, { frameActions })}
+      ${!textOnly && message.fundMode && status !== 'streaming' && message.content?.trim() ? `
+        <details class="fund-report-export">
+          <summary>${icon('download')}导出研报</summary>
+          <div class="fund-report-export-options" role="group" aria-label="研报导出格式">
+            <button class="action-text" type="button" data-action="export-fund-report-html">离线 HTML</button>
+            <button class="action-text" type="button" data-action="print-fund-report">打印 PDF</button>
+          </div>
+        </details>` : ''}
     </div>`,
   };
 }

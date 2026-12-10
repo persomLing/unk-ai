@@ -15,6 +15,7 @@
  */
 
 import { buildChartCardElement } from '../charts/chart-blocks.ts';
+import { MAX_CATEGORY_POINTS, MAX_LINE_POINTS, MAX_SCATTER_POINTS } from '../charts/chart-spec.ts';
 
 type ChartType = 'line' | 'bar' | 'hbar' | 'donut' | 'gauge' | 'scatter';
 type RawChartSeries = {
@@ -96,14 +97,12 @@ const CHART_SERIES_COLORS = Object.freeze([
 ]);
 
 const MAX_SERIES = 6;
-const MAX_POINTS = 60;
-const MAX_SCATTER_POINTS = 120;
 const MAX_ITEMS = 16;
 const MAX_KPI_ITEMS = 8;
 const MAX_STEPS = 5;
 
 const SKIP_TEXT_TAGS = new Set(['CODE', 'PRE', 'A', 'SVG', 'SCRIPT', 'STYLE', 'BUTTON', 'KBD']);
-const SKIP_TEXT_ANCESTOR_SELECTOR = 'code, pre, a, svg, .katex, .unk-chart-card, .fund-vis-card, .fund-kpi-card, .fund-steps-card, .fund-metric, .fund-badge, .fund-risk-badge';
+const SKIP_TEXT_ANCESTOR_SELECTOR = 'code, pre, a, svg, script, style, button, kbd, .katex, .unk-chart-card, .fund-vis-card, .fund-kpi-card, .fund-steps-card, .fund-metric, .fund-badge, .fund-risk-badge, .fund-code-pill';
 
 // Signed percentage or basis-point token:
 // Must NOT be preceded by a digit, decimal point, or `%` so ranges like `10%-20%`
@@ -146,6 +145,11 @@ const CODE_HEADER_RE = /代码|基金代码|指数代码|编号/;
 const PURE_PCT_RE = /^([+＋\-−]?)(\d{1,3}(?:\.\d{1,4})?)[%％]$/;
 const NUMERIC_CELL_RE = /^[↑↓▲▼]?\s*[+＋\-−¥￥$]?\d[\d,]*(?:\.\d+)?(?:[%％亿万元份倍天年个月°℃]|bp|BP)?(?:\s*[（(][^）)]{1,16}[）)])?$/;
 const FUND_CODE_RE = /^\d{6}$/;
+const FUND_CODE_COLUMN_RE = /^(?:基金(?:产品)?(?:代码|编码|编号)|代码)$/;
+const INLINE_TEXT_TAGS = new Set(['STRONG', 'EM', 'SPAN', 'B', 'I', 'S', 'MARK']);
+const FUND_CODE_LEAD_RE = /(?:基金(?:份额)?|代码)\s*[:：为]?\s*[（(]?\s*$/;
+const NON_FUND_CODE_LEAD_RE = /(?:邮编|邮政|地区|行政区划|股票|指数|日期|年月|时间|编号)\s*(?:代码)?\s*[:：为]?\s*[（(]?\s*$/;
+const SHORT_MONTH_RE = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])$/;
 
 const CALLOUT_PATTERNS = Object.freeze([
   {
@@ -320,7 +324,7 @@ export function parseFundChartSpec(rawText: unknown): FundChartSpec | null {
     if (!Array.isArray(rawItems) || !rawItems.length) return null;
 
     const items = [];
-    for (const entry of rawItems.slice(0, MAX_ITEMS)) {
+    for (const entry of rawItems.slice(0, type === 'hbar' ? MAX_CATEGORY_POINTS : MAX_ITEMS)) {
       if (!entry || typeof entry !== 'object') continue;
       const label = clampString(entry.label ?? entry.name ?? entry.title, 36);
       const value = parseNumericValue(entry.value ?? entry.pct ?? entry.weight ?? entry.score);
@@ -452,13 +456,15 @@ export function parseFundChartSpec(rawText: unknown): FundChartSpec | null {
   }
 
   // `line` or `bar`
-  let labels = Array.isArray(parsed.labels) ? parsed.labels.map(v => clampString(v, 24)).slice(0, MAX_POINTS) : [];
+  const maxPoints = type === 'line' ? MAX_LINE_POINTS : MAX_CATEGORY_POINTS;
+  let labels = Array.isArray(parsed.labels) ? parsed.labels.slice(0, maxPoints).map(v => clampString(v, 24)) : [];
   let rawSeries = Array.isArray(parsed.series) ? parsed.series : null;
   if (!rawSeries && Array.isArray(parsed.items)) {
-    labels = parsed.items.map(item => clampString(item?.label ?? item?.name, 24)).slice(0, MAX_POINTS);
+    const items = parsed.items.slice(0, maxPoints);
+    labels = items.map(item => clampString(item?.label ?? item?.name, 24));
     rawSeries = [{
       name: clampString(parsed.seriesName || parsed.title || '数值', 32),
-      values: parsed.items.map(item => item?.value),
+      values: items.map(item => item?.value),
     }];
   }
   if (!labels.length || !Array.isArray(rawSeries) || !rawSeries.length) return null;
@@ -711,7 +717,7 @@ function selectVisibleTickIndices(labels: string[], xFor: (index: number) => num
 
 /* ---------- 1. Line Chart ---------- */
 
-function buildLineChart(doc: Document, spec: FundCartesianChart) {
+function buildLineChart(doc: Document, spec: FundCartesianChart, interactive: boolean) {
   const { figure, addFooter } = createCardFrame(doc, {
     kind: 'line',
     title: spec.title,
@@ -792,15 +798,24 @@ function buildLineChart(doc: Document, spec: FundCartesianChart) {
   const zeroY = scale.min <= 0 && scale.max >= 0 ? yFor(0) : pad.top + plotH;
   spec.series.forEach((s, sIdx) => {
     const color = CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length]!;
-    const pts: { i: number; x: number; y: number; v: number }[] = [];
+    const segments: { x: number; y: number }[][] = [];
+    let segment: { x: number; y: number }[] | null = null;
     s.values.forEach((v, i) => {
-      if (v !== null) pts.push({ i, x: xFor(i), y: yFor(v), v });
+      if (v === null) {
+        segment = null;
+        return;
+      }
+      if (segment === null) {
+        segment = [];
+        segments.push(segment);
+      }
+      segment.push({ x: xFor(i), y: yFor(v) });
     });
-    if (!pts.length) return;
+    if (!segments.length) return;
 
-    const lineD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    const lines = segments.map(pts => pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(3)} ${p.y.toFixed(3)}`).join(' '));
 
-    if (sIdx === 0 && spec.series.length <= 2 && !s.dashed && pts.length >= 2) {
+    if (sIdx === 0 && spec.series.length <= 2 && !s.dashed) {
       const gradId = `fund-area-${++svgGradientSeq}`;
       const grad = svgEl(doc, 'linearGradient', { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' });
       grad.append(
@@ -808,12 +823,13 @@ function buildLineChart(doc: Document, spec: FundCartesianChart) {
         svgEl(doc, 'stop', { offset: '100%', 'stop-color': color, 'stop-opacity': '0.01' }),
       );
       defs.append(grad);
-      const areaD = `${lineD} L${pts[pts.length - 1]!.x.toFixed(1)} ${zeroY.toFixed(1)} L${pts[0]!.x.toFixed(1)} ${zeroY.toFixed(1)} Z`;
+      const areaD = segments.map((pts, idx) => pts.length < 2 ? '' :
+        `${lines[idx]} L${pts[pts.length - 1]!.x.toFixed(3)} ${zeroY.toFixed(3)} L${pts[0]!.x.toFixed(3)} ${zeroY.toFixed(3)} Z`).join(' ');
       svg.append(svgEl(doc, 'path', { d: areaD, fill: `url(#${gradId})`, class: 'fund-svg-area' }));
     }
 
     svg.append(svgEl(doc, 'path', {
-      d: lineD,
+      d: lines.join(' '),
       fill: 'none',
       stroke: color,
       'stroke-width': s.dashed ? '1.75' : '2.2',
@@ -822,16 +838,23 @@ function buildLineChart(doc: Document, spec: FundCartesianChart) {
       ...(s.dashed ? { 'stroke-dasharray': '5 4', opacity: '0.82' } : {}),
     }));
 
-    const last = pts[pts.length - 1]!;
-    svg.append(svgEl(doc, 'circle', {
-      cx: last.x.toFixed(1),
-      cy: last.y.toFixed(1),
-      r: '3.6',
-      fill: color,
-      stroke: 'var(--surface)',
-      'stroke-width': '1.8',
-    }));
+    if (spec.labels.length <= 60) {
+      const last = segments.at(-1)!.at(-1)!;
+      svg.append(svgEl(doc, 'circle', {
+        cx: last.x.toFixed(3),
+        cy: last.y.toFixed(3),
+        r: '3.6',
+        fill: color,
+        stroke: 'var(--surface)',
+        'stroke-width': '1.8',
+      }));
+    }
   });
+
+  stage.append(svg);
+  figure.append(stage);
+  addFooter();
+  if (!interactive) return figure;
 
   // Interactive crosshair + hit strips
   const guide = svgEl(doc, 'line', {
@@ -857,12 +880,12 @@ function buildLineChart(doc: Document, spec: FundCartesianChart) {
   const hitGroup = svgEl(doc, 'g', { class: 'fund-svg-hits' });
   spec.labels.forEach((label, idx) => {
     const cx = xFor(idx);
-    const x0 = idx === 0 ? pad.left : cx - stepW / 2;
-    const w = idx === 0 || idx === spec.labels.length - 1 ? stepW / 2 : stepW;
+    const x0 = idx === 0 || spec.labels.length === 1 ? pad.left : cx - stepW / 2;
+    const w = spec.labels.length > 1 && (idx === 0 || idx === spec.labels.length - 1) ? stepW / 2 : stepW;
     const hit = svgEl(doc, 'rect', {
-      x: Math.max(pad.left, x0).toFixed(1),
+      x: Math.max(pad.left, x0).toFixed(3),
       y: pad.top,
-      width: Math.max(6, w).toFixed(1),
+      width: w.toFixed(3),
       height: plotH,
       fill: 'transparent',
       class: 'fund-svg-hit',
@@ -887,9 +910,7 @@ function buildLineChart(doc: Document, spec: FundCartesianChart) {
     color: CHART_SERIES_COLORS[idx % CHART_SERIES_COLORS.length]!,
   })));
 
-  stage.append(svg, tooltip);
-  figure.append(stage);
-  addFooter();
+  stage.append(tooltip);
   return figure;
 }
 
@@ -2088,7 +2109,75 @@ function enhanceInlineSignedMetrics(root: ChartRoot) {
   }
 }
 
-function enhanceTables(root: ChartRoot) {
+function adjacentInlineText(node: Node, direction: -1 | 1): string {
+  const parent = node.parentElement;
+  if (!parent) return '';
+  const siblings = [...parent.childNodes];
+  const adjacent = siblings[siblings.findIndex(sibling => sibling === node) + direction];
+  if (adjacent) {
+    return adjacent.nodeType === 3 || INLINE_TEXT_TAGS.has((adjacent as Element).tagName)
+      ? adjacent.textContent || '' : '';
+  }
+  return INLINE_TEXT_TAGS.has(parent.tagName) ? adjacentInlineText(parent, direction) : '';
+}
+
+function decorateFundCodes(doc: Document, node: Text, interactive: boolean, codeColumn = false) {
+  const value = node.nodeValue || '';
+  const previous = adjacentInlineText(node, -1).slice(-80);
+  const next = adjacentInlineText(node, 1).slice(0, 24);
+  let end = 0;
+  let fragment: DocumentFragment | undefined;
+  for (const match of value.matchAll(/\d{6}/g)) {
+    const code = match[0];
+    if (!FUND_CODE_RE.test(code)) continue;
+    const start = match.index;
+    const before = value.slice(Math.max(0, start - 80), start);
+    const after = value.slice(start + code.length, start + code.length + 24);
+    const lead = (previous + before).slice(-80);
+    const tail = (after + next).slice(0, 24);
+    if (!codeColumn) {
+      if (/[\da-z_.+＋\-－−/\\]$/i.test(lead) || /^(?:[\da-z_/\\]|[.\-－−]\d)/i.test(tail)) continue;
+      if (NON_FUND_CODE_LEAD_RE.test(lead) || /^\s*(?:[%％]|元|万元|亿元|人|次|天|年|月|日|倍)/.test(tail)) continue;
+      const bracketed = /[（(]\s*$/.test(lead) && /^\s*[）)]/.test(tail) && !SHORT_MONTH_RE.test(code);
+      if (!FUND_CODE_LEAD_RE.test(lead) && !bracketed && !(end && /^[\s、，,和及与]+$/.test(value.slice(end, start)))) continue;
+    }
+    fragment ??= doc.createDocumentFragment();
+    if (start > end) fragment.append(doc.createTextNode(value.slice(end, start)));
+    if (interactive) {
+      const button = doc.createElement('button');
+      button.setAttribute('type', 'button');
+      button.className = 'fund-code-pill fund-code-chip';
+      button.dataset.fundCode = code;
+      button.setAttribute('aria-label', `基金 ${code} 快捷操作`);
+      button.setAttribute('aria-haspopup', 'menu');
+      button.setAttribute('aria-expanded', 'false');
+      button.textContent = code;
+      fragment.append(button);
+    } else {
+      const pill = doc.createElement('span');
+      pill.className = 'fund-code-pill';
+      pill.textContent = code;
+      fragment.append(pill);
+    }
+    end = start + code.length;
+  }
+  if (!fragment) return;
+  if (end < value.length) fragment.append(doc.createTextNode(value.slice(end)));
+  node.replaceWith(fragment);
+}
+
+function enhanceInlineFundCodes(root: ChartRoot, interactive: boolean) {
+  const doc = root.ownerDocument || globalThis.document;
+  const walker = doc.createTreeWalker(root, 4);
+  const targets: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement && !node.parentElement.closest(SKIP_TEXT_ANCESTOR_SELECTOR)
+      && /\d{6}/.test(node.nodeValue || '')) targets.push(node as Text);
+  }
+  for (const node of targets) decorateFundCodes(doc, node, interactive);
+}
+
+function enhanceTables(root: ChartRoot, interactive: boolean) {
   const doc = root.ownerDocument || globalThis.document;
   for (const table of root.querySelectorAll('table')) {
     table.classList.add('fund-report-table');
@@ -2161,14 +2250,14 @@ function enhanceTables(root: ChartRoot) {
             return;
           }
 
-          // 6-digit fund code pill in dedicated code column
-          if (codeCols.has(colIdx) && FUND_CODE_RE.test(raw)) {
-            const codeEl = doc.createElement('span');
-            codeEl.className = 'fund-code-pill';
-            codeEl.textContent = raw;
-            cell.textContent = '';
-            cell.append(codeEl);
-            return;
+          if (FUND_CODE_COLUMN_RE.test(colHeader) && FUND_CODE_RE.test(raw)) {
+            const inline = cell.children[0] || cell;
+            const node = inline.firstChild;
+            if (node?.nodeType === 3 && node.nodeValue?.trim() === raw
+              && !inline.closest(SKIP_TEXT_ANCESTOR_SELECTOR)) {
+              decorateFundCodes(doc, node as Text, interactive, true);
+              return;
+            }
           }
         }
 
@@ -2216,9 +2305,10 @@ function enhanceBlockquotes(root: ChartRoot) {
   }
 }
 
-function enhanceStructuredFences(root: ChartRoot, { streaming = false } = {}) {
+function enhanceStructuredFences(root: ChartRoot, { streaming = false, exportMode = false }: Pick<ChartRenderOptions, 'exportMode'> & { streaming?: boolean } = {}) {
   const doc = root.ownerDocument || globalThis.document;
   for (const code of [...root.querySelectorAll<HTMLElement>('pre > code')]) {
+    if (code.closest('.unk-chart-source')) continue;
     const cls = code.className || '';
     const isChart = /\blanguage-fund-chart\b/i.test(cls);
     const isKpi = /\blanguage-fund-kpi\b/i.test(cls);
@@ -2250,7 +2340,7 @@ function enhanceStructuredFences(root: ChartRoot, { streaming = false } = {}) {
 
     const spec = parseFundChartSpec(raw);
     if (spec) {
-      const card = renderChartSpec(doc, spec);
+      const card = renderChartSpec(doc, spec, !exportMode);
       if (card) pre.replaceWith(card);
     } else if (streaming) {
       pre.replaceWith(buildStreamingSkeleton(doc, 'chart'));
@@ -2385,9 +2475,9 @@ export function inferChartSpecFromTable(table: HTMLTableElement | null | undefin
   }) as SynthesizedChart | null;
 }
 
-function renderChartSpec(doc: Document, spec: FundChartSpec | null) {
+function renderChartSpec(doc: Document, spec: FundChartSpec | null, interactive = true) {
   if (!spec) return null;
-  if (spec.type === 'line') return buildLineChart(doc, spec);
+  if (spec.type === 'line') return buildLineChart(doc, spec, interactive);
   if (spec.type === 'bar') return buildBarChart(doc, spec);
   if (spec.type === 'hbar') return buildHbarChart(doc, spec);
   if (spec.type === 'donut') return buildDonutChart(doc, spec);
@@ -2429,11 +2519,12 @@ export function enhanceFundMarkdown(root: ChartRoot, {
   renderStaticChartSvg = null,
 }: ChartRenderOptions & { streaming?: boolean } = {}) {
   if (!root?.querySelectorAll) return;
-  enhanceStructuredFences(root, { streaming });
+  enhanceStructuredFences(root, { streaming, exportMode });
   if (!streaming) synthesizeChartsFromTables(root, { useECharts, exportMode, renderStaticChartSvg });
-  enhanceTables(root);
+  enhanceTables(root, !exportMode);
   enhanceBlockquotes(root);
   enhanceInlineSignedMetrics(root);
+  enhanceInlineFundCodes(root, !exportMode);
 }
 
 /* ==================== Lightweight Delegated Chart Interactivity ==================== */

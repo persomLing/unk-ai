@@ -100,3 +100,25 @@
   .export-dialog { overflow-y: auto; }
   .export-dialog-body { flex: 0 0 auto; overflow: visible; min-height: 0; }
 }
+.fund-report-export {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fund-report-export > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding-inline: 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.fund-report-export > summary::-webkit-details-marker { display: none; }
+.fund-report-export > summary svg { width: 14px; height: 14px; }
+.fund-report-export > summary:hover,
+.fund-report-export[open] > summary { color: var(--teal); background: var(--surface-alt); }
+.fund-report-export > summary:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.fund-report-export-options { display: flex; flex-wrap: wrap; gap: 3px; }

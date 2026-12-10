@@ -14,13 +14,13 @@ const PAGE_VISUAL_MENTION_CUES = new RegExp([
   /(?:[这那]\s*(?:(?:[一二两三四五六七八九十几多\d]+\s*)?[张个幅副]\s*|些)?|两[张个幅副])图(?!书)/.source,
   FIGURE_NUMBER_CUE.source,
   /(?:[此该上下原配附]|(?:[上下里中外]面|[上下里中外贴发附配])的)图(?!书)|(?<![意试企地版])图[中里上]/.source,
-  /看图(?!书)|图表|图片|图像|(?:流程|架构|示意|结构|原理|折线|柱状|条形|环形|饼|散点|气泡|雷达|热力|桑基|树|时序)图|思维导图/.source,
+  /看图(?!书)|图表|图片|图像|(?:流程|架构|示意|结构|原理|折线|柱状|条形|环形|饼|散点|气泡|雷达|热力|桑基|树|组合|柱线|双轴|瀑布|箱线|盒须|漏斗|时序)图|思维导图/.source,
   /画面|照片|插图|草图|设计稿|截图|界面|样式|长相|长什么样|视觉|颜色|配色|排版|布局/.source,
   /\b(?:diagrams?|figures?|images?|photos?|canvas|svg|charts?|graphs?|layouts?|screenshots?)\b/.source,
 ].join('|'), 'i');
 const VISUAL_DETAIL_CUES = /(?:连线|箭头|坐标轴|[这那]条曲线)/;
 const PURE_TEXT_TRANSFORM_CUES = /^(?:(?:请|帮我|帮忙|给我|麻烦|只(?:需要?|要)?|仅需?|直接)\s*)*(?:[把将].*?)?(?:翻译|润色|改写|纠错)|^(?:please\s+)?(?:translate|polish|rewrite|proofread)\b/i;
-const CHART_NAME = '(?:图表|折线图|柱状图|条形图|环形图|饼图|散点图|气泡图|雷达图|热力图|桑基图|树图|仪表盘|流程图|时序图|架构图|思维导图|示意图|结构图|原理图|图谱|设计稿|插图|草图|图片|图像|照片|echarts|mermaid|charts?|graphs?|diagrams?|figures?|images?|photos?)';
+const CHART_NAME = '(?:图表|折线图|柱状图|条形图|环形图|饼图|散点图|气泡图|雷达图|热力图|桑基图|树图|组合图|柱线图|双轴图|瀑布图|箱线图|盒须图|漏斗图|仪表盘|流程图|时序图|架构图|思维导图|示意图|结构图|原理图|图谱|设计稿|插图|草图|图片|图像|照片|echarts|mermaid|charts?|graphs?|diagrams?|figures?|images?|photos?)';
 const CHART_LIST = `${CHART_NAME}(?:[、及与和或/ ]+${CHART_NAME})*`;
 const OUTPUT_CHART_REQUEST_RE = new RegExp([
   `(?:画(?:出|成)?|绘(?:制|出|成)?|生成|输出|制作|配上|附上|用|以)\\s*(?:[一两三几\\d]*[张幅个副种套份]\\s*)?(?:(?:核心|简单|清晰|详细|彩色|黑白|交互式)的?)?\\s*${CHART_LIST}`,
