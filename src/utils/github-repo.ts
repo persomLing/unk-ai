@@ -23,11 +23,13 @@ type SkipReason = 'sensitive' | 'binary' | 'lock' | 'vendored' | 'test' | 'gener
 type CandidateFile = { path: string; size: number | null };
 type ReadFile = { path: string; content: string; bytes: number };
 type RepoResponse = Partial<Pick<Response, 'ok' | 'status' | 'body' | 'text' | 'arrayBuffer'>> & {
+  url?: string;
+  redirected?: boolean;
   headers?: Pick<Headers, 'get'>;
   json?: () => Promise<unknown>;
 };
-type RepositoryFetch = (url: string, options: RequestInit) => PromiseLike<RepoResponse> | RepoResponse;
-type RequestSettings = { fetchImpl: RepositoryFetch; signal?: AbortSignal; timeoutMs: number; headers: HeadersInit };
+export type RepositoryFetch = (url: string, options: RequestInit) => PromiseLike<RepoResponse> | RepoResponse;
+type RequestSettings = { fetchImpl: RepositoryFetch; signal?: AbortSignal; timeoutMs: number; headers: HeadersInit; publicRead?: true };
 type ReadRepositoryOptions = {
   fetch?: RepositoryFetch;
   maxFiles?: number;
@@ -63,6 +65,12 @@ const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 const API_ORIGIN = 'https://api.github.com';
 const RAW_ORIGIN = 'https://raw.githubusercontent.com';
 const ALLOWED_HOSTS = new Set(['api.github.com', 'raw.githubusercontent.com']);
+const PUBLIC_REPOSITORY_API = new Map([
+  ['api.github.com', '/repos/'], ['gitlab.com', '/api/v4/projects/'],
+  ['gitee.com', '/api/v5/repos/'], ['api.bitbucket.org', '/2.0/repositories/'],
+]);
+
+import { awaitWithAbort } from './abortable.ts';
 
 const DEFAULT_MAX_FILES = 40;
 const DEFAULT_MAX_BUDGET = 60_000;
@@ -385,6 +393,14 @@ function isBinaryPath(path: string): boolean {
   return BINARY_EXTENSIONS.has(fileExtension(path));
 }
 
+export function isPublicRepositoryPath(path: string): boolean {
+  return !isSensitivePath(path) && !pathSegments(path).some(segment => segment.toLowerCase() === '.git');
+}
+
+export function isPublicRepositoryTextPath(path: string): boolean {
+  return isPublicRepositoryPath(path) && !isBinaryPath(path);
+}
+
 function isVendoredPath(path: string): boolean {
   return pathSegments(path.toLowerCase()).some((part) => VENDORED_DIRECTORIES.has(part));
 }
@@ -496,20 +512,24 @@ export function isGithubRepoUrl(url: unknown): boolean {
   return Boolean(parseGithubRepoUrl(url));
 }
 
-function assertAllowedUrl(value: string): URL {
+function assertAllowedUrl(value: string, publicRead?: true): URL {
   let url;
   try {
     url = new URL(value);
   } catch {
     throw new GithubRepoError('GitHub 请求地址无效。', { code: 'invalid-url' });
   }
+  const hostname = url.hostname.toLowerCase();
+  const apiPrefix = PUBLIC_REPOSITORY_API.get(hostname);
+  const allowed = publicRead ? apiPrefix && url.pathname.startsWith(apiPrefix) : ALLOWED_HOSTS.has(hostname);
   if (
     url.protocol !== 'https:'
     || url.username
     || url.password
-    || !ALLOWED_HOSTS.has(url.hostname.toLowerCase())
+    || url.port
+    || !allowed
   ) {
-    throw new GithubRepoError(`拒绝访问非 GitHub 白名单地址：${url.origin}`, { code: 'blocked-url' });
+    throw new GithubRepoError('请求地址不在代码托管服务白名单中。', { code: 'blocked-url' });
   }
   return url;
 }
@@ -529,13 +549,14 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   }
 }
 
-async function fetchWithLimits(urlString: string, {
+async function fetchWithLimits<T>(urlString: string, {
   fetchImpl,
   signal,
   timeoutMs,
   headers,
-}: RequestSettings): Promise<RepoResponse> {
-  assertAllowedUrl(urlString);
+  publicRead,
+}: RequestSettings, consume: (response: RepoResponse, signal: AbortSignal) => Promise<T>): Promise<T> {
+  const url = assertAllowedUrl(urlString, publicRead);
   if (signal?.aborted) throw abortReason(signal);
 
   const controller = new AbortController();
@@ -555,21 +576,26 @@ async function fetchWithLimits(urlString: string, {
   const timeout = new Promise<never>((_, reject) => {
     if (!timeoutMs) return;
     timer = setTimeout(() => {
-      timeoutError = new GithubRepoError(`GitHub 请求超时（${timeoutMs}ms）。`, { code: 'timeout' });
+      timeoutError = new GithubRepoError(`仓库请求超时（${timeoutMs}ms）。`, { code: 'timeout' });
+      timeoutError.name = 'TimeoutError';
       controller.abort(timeoutError);
       reject(timeoutError);
     }, timeoutMs);
     unrefTimer(timer);
   });
 
-  const request = Promise.resolve().then(() => fetchImpl(urlString, {
-    method: 'GET',
-    headers,
-    signal: controller.signal,
-    credentials: 'omit',
-    redirect: 'error',
-    cache: 'no-store',
-  }));
+  const request = Promise.resolve().then(async () => {
+    controller.signal.throwIfAborted();
+    const response = await fetchImpl(url.href, {
+      method: 'GET', headers, signal: controller.signal, credentials: 'omit', redirect: 'error',
+      referrerPolicy: 'no-referrer', cache: 'no-store',
+    });
+    controller.signal.throwIfAborted();
+    if (response?.redirected || response?.url && response.url !== url.href) {
+      throw new GithubRepoError('仓库请求发生跳转，未采用返回内容。', { code: 'blocked-redirect' });
+    }
+    return consume(response, controller.signal);
+  });
 
   try {
     return await Promise.race([request, timeout, externalAbort]);
@@ -578,13 +604,14 @@ async function fetchWithLimits(urlString: string, {
     if (signal?.aborted) throw abortReason(signal);
     if (error instanceof GithubRepoError) throw error;
     if ((error as Error)?.name === 'AbortError') throw error;
-    throw new GithubRepoError('无法连接 GitHub，请检查网络后重试。', {
+    throw new GithubRepoError('无法连接代码托管服务，请检查网络后重试。', {
       code: 'network',
       cause: error,
     });
   } finally {
     if (timer) clearTimeout(timer);
     signal?.removeEventListener?.('abort', onExternalAbort);
+    if (publicRead) controller.abort();
   }
 }
 
@@ -647,13 +674,14 @@ function responseBytes(value: unknown): Uint8Array<ArrayBufferLike> {
   return new Uint8Array();
 }
 
-async function limitedResponseText(response: RepoResponse | null | undefined, limit: number, label: string): Promise<{ text: string; bytes: number }> {
+async function limitedResponseText(response: RepoResponse | null | undefined, limit: number, label: string, signal: AbortSignal,
+  strictText = false): Promise<{ text: string; bytes: number }> {
   const declared = Number(responseHeader(response, 'content-length')) || 0;
   if (declared > limit) {
     throw new GithubRepoError(`${label}超过单文件大小限制。`, { code: 'too-large' });
   }
   const contentType = responseHeader(response, 'content-type').toLowerCase();
-  if (/^(?:image|audio|video|font)\/|application\/(?:octet-stream|zip|pdf)/.test(contentType)) {
+  if (/^(?:image|audio|video|font)\/|application\/(?:zip|pdf)/.test(contentType) || !strictText && /application\/octet-stream/.test(contentType)) {
     throw new GithubRepoError(`${label}是二进制文件。`, { code: 'binary' });
   }
 
@@ -664,21 +692,18 @@ async function limitedResponseText(response: RepoResponse | null | undefined, li
     let total = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        const { done, value } = await awaitWithAbort(reader.read(), signal);
         if (done) break;
         const chunk = responseBytes(value);
         total += chunk.byteLength;
         if (total > limit) {
-          try {
-            await reader.cancel();
-          } catch {
-            // The size error below is the useful failure.
-          }
           throw new GithubRepoError(`${label}超过单文件大小限制。`, { code: 'too-large' });
         }
         chunks.push(chunk);
       }
     } finally {
+      try { void Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* The result is already settled. */ }
       try {
         reader.releaseLock?.();
       } catch {
@@ -692,12 +717,12 @@ async function limitedResponseText(response: RepoResponse | null | undefined, li
       offset += chunk.byteLength;
     }
   } else if (typeof response?.arrayBuffer === 'function') {
-    bytes = responseBytes(await response.arrayBuffer());
+    bytes = responseBytes(await awaitWithAbort(response.arrayBuffer(), signal));
     if (bytes.byteLength > limit) {
       throw new GithubRepoError(`${label}超过单文件大小限制。`, { code: 'too-large' });
     }
   } else if (typeof response?.text === 'function') {
-    const value = await response.text();
+    const value = await awaitWithAbort(response.text(), signal);
     bytes = new TextEncoder().encode(value);
     if (bytes.byteLength > limit) {
       throw new GithubRepoError(`${label}超过单文件大小限制。`, { code: 'too-large' });
@@ -706,9 +731,9 @@ async function limitedResponseText(response: RepoResponse | null | undefined, li
     throw new GithubRepoError(`${label}没有可读取的响应体。`, { code: 'empty-response' });
   }
 
-  const decoder = new TextDecoder('utf-8', { fatal: false });
+  signal.throwIfAborted();
   return {
-    text: decoder.decode(bytes as Uint8Array<ArrayBuffer>).replace(/^\uFEFF/, ''),
+    text: strictText ? decodePublicRepositoryText(bytes) : new TextDecoder().decode(bytes as Uint8Array<ArrayBuffer>).replace(/^\uFEFF/, ''),
     bytes: bytes.byteLength,
   };
 }
@@ -725,20 +750,43 @@ function looksBinary(text: string): boolean {
   return suspicious > Math.max(2, sample.length * 0.01);
 }
 
+export function decodePublicRepositoryText(bytes: Uint8Array<ArrayBufferLike>): string {
+  let text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes as Uint8Array<ArrayBuffer>); }
+  catch { throw new GithubRepoError('文件不是 UTF-8 文本。', { code: 'binary' }); }
+  if (text.includes('\0') || looksBinary(text)) throw new GithubRepoError('文件包含二进制数据。', { code: 'binary' });
+  return text;
+}
+
 async function fetchRawFile(url: string, settings: RequestSettings & { maxFileBytes: number }, label: string) {
-  const response = await fetchWithLimits(url, settings);
-  const status = responseStatus(response);
-  if (!responseOk(response)) {
-    throw new GithubRepoError(`${label}读取失败（HTTP ${status || '未知'}）。`, {
-      code: 'http',
-      status,
+  return fetchWithLimits(url, settings, async (response, signal) => {
+    const status = responseStatus(response);
+    if (!responseOk(response)) {
+      throw new GithubRepoError(`${label}读取失败（HTTP ${status || '未知'}）。`, { code: 'http', status });
+    }
+    const value = await limitedResponseText(response, settings.maxFileBytes, label, signal, settings.publicRead);
+    if (!settings.publicRead && looksBinary(value.text)) {
+      throw new GithubRepoError(`${label}看起来是二进制文件。`, { code: 'binary' });
+    }
+    return value;
+  });
+}
+
+type PublicRepoRequest = { fetchImpl: RepositoryFetch; signal: AbortSignal; maxBytes: number };
+
+export function fetchPublicRepositoryJson(url: string, { fetchImpl, signal, maxBytes }: PublicRepoRequest) {
+  return fetchWithLimits(url, { fetchImpl, signal, timeoutMs: 12000, publicRead: true, headers: { Accept: 'application/json' } },
+    async (response, requestSignal) => {
+      if (!responseOk(response)) throw new GithubRepoError('仓库接口没有返回可读取的资料。', { code: 'http', status: responseStatus(response) });
+      const { text } = await limitedResponseText(response, maxBytes, '仓库接口响应', requestSignal, true);
+      try { return { value: JSON.parse(text) as unknown, nextPage: responseHeader(response, 'x-next-page') }; }
+      catch (cause) { throw new GithubRepoError('仓库接口返回了无效的 JSON。', { code: 'invalid-json', cause }); }
     });
-  }
-  const value = await limitedResponseText(response, settings.maxFileBytes, label);
-  if (looksBinary(value.text)) {
-    throw new GithubRepoError(`${label}看起来是二进制文件。`, { code: 'binary' });
-  }
-  return value;
+}
+
+export function fetchPublicRepositoryText(url: string, { fetchImpl, signal, maxBytes }: PublicRepoRequest) {
+  return fetchRawFile(url, { fetchImpl, signal, timeoutMs: 12000, publicRead: true, maxFileBytes: maxBytes,
+    headers: { Accept: 'text/plain, */*;q=0.1' } }, '仓库文件');
 }
 
 async function mapLimit<T, R>(items: readonly T[], limit: number, mapper: (item: T, index: number) => Promise<R>): Promise<R[]> {
@@ -1057,13 +1105,10 @@ export async function readGithubRepository(url: unknown, options: ReadRepository
     timeoutMs,
   };
 
-  const metadata = await responseJson<RepositoryMetadata>(
-    await fetchWithLimits(repoApiUrl(parsed.owner, parsed.repo), {
+  const metadata = await fetchWithLimits(repoApiUrl(parsed.owner, parsed.repo), {
       ...requestDefaults,
       headers: apiHeaders,
-    }),
-    '读取仓库元数据',
-  );
+    }, response => responseJson<RepositoryMetadata>(response, '读取仓库元数据'));
 
   const defaultBranch = cleanText(metadata.default_branch, 160) || 'main';
   const branch = cleanText(options.branch || options.ref || parsed.branch, 160) || defaultBranch;
@@ -1071,13 +1116,10 @@ export async function readGithubRepository(url: unknown, options: ReadRepository
     throw new GithubRepoError('仓库没有可读取的默认分支。', { code: 'missing-branch' });
   }
 
-  const tree = await responseJson<TreeResponse>(
-    await fetchWithLimits(branchTreeUrl(parsed.owner, parsed.repo, branch), {
+  const tree = await fetchWithLimits(branchTreeUrl(parsed.owner, parsed.repo, branch), {
       ...requestDefaults,
       headers: apiHeaders,
-    }),
-    '读取仓库目录树',
-  );
+    }, response => responseJson<TreeResponse>(response, '读取仓库目录树'));
   const analysis = analyzeTree(tree, parsed, maxFileBytes);
   const selected = analysis.candidates.slice(0, maxFiles);
   const skipped: Record<SkipReason, number> & { missing?: number } = { ...analysis.skipped };

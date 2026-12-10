@@ -11,6 +11,7 @@ type RetryContext = { target: ActiveTab | null; page: PageContext | null };
 type RetryPageDependencies = Pick<ConversationDependencies, 'browser' | 'readCurrentPageForRequest' | 'enhancePageReading' | 'retryTarget' | 'refreshRetry' | 'waitWithTimeout'> & {
   state: Pick<ConversationState, 'conversation' | 'disablePageContext' | 'pendingPage'>;
   modelFor(owner: TurnRun): ModelRun;
+  usesRepositoryTools?(url: string | undefined, run: TurnRun): boolean;
   setAssistantPhase?(assistant: Message, phase: ReplyPhase): void;
   getConversation?: () => Conversation | null | undefined;
 };
@@ -52,6 +53,7 @@ export function createRetryPagePreparation({
   readCurrentPageForRequest,
   enhancePageReading,
   modelFor,
+  usesRepositoryTools,
   setAssistantPhase,
   getConversation = () => state?.conversation,
   retryTarget,
@@ -118,10 +120,13 @@ export function createRetryPagePreparation({
     const originalUrl = normalizePageUrl(question.pageSource?.url);
     setAssistantPhase?.(assistant, 'reading');
     const content = question.displayContent || question.content || '';
-    const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
     const readingPolicy = readingPolicyForRetry(question);
+    const repositoryScope = readingPolicy.reason !== 'explicit-local';
+    const repositoryTools = repositoryScope && owner && !question.fundMode && !question.researchEnabled && usesRepositoryTools?.(target.url, owner);
+    const repositoryQuestion = repositoryScope && Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
+    const repository = repositoryQuestion && !repositoryTools;
     let page: PageContext | null = await preparePageReading(content, {
-      target, readingPolicy: repository ? { ...readingPolicy, scope: 'page' } : readingPolicy, signal,
+      target, readingPolicy: repositoryQuestion || repositoryTools ? { ...readingPolicy, scope: 'page' } : readingPolicy, signal,
       readPage: ({ target: readTarget, signal: readSignal, timeoutMs }) => readCurrentPageForRequest(content, {
         target: readTarget, repository, signal: readSignal, timeoutMs,
       }),
@@ -130,7 +135,7 @@ export function createRetryPagePreparation({
     });
     signal?.throwIfAborted();
     if (!page || normalizePageUrl(page.url) !== originalUrl) throw new Error('未能重新读取原页面正文，本轮未使用旧内容，请稍后重试。');
-    if (enhancePageReading && !repository && owner) {
+    if (enhancePageReading && !repositoryQuestion && owner) {
       const supplementalTarget = { ...target, documentId: page.documentId || target.documentId };
       page = await waitWithTimeout(enhancePageReading(content, {
         page, target: supplementalTarget,

@@ -245,6 +245,10 @@ export function createConversationService(deps: ConversationDependencies) {
     const profile = profiles.get(run.runId);
     return !fundMode && page && profile ? deps.pageReadTools?.({ page, profile, allowDeepReading }) ?? null : null;
   }
+  function usesRepositoryTools(url: string | undefined, run: TurnRun) {
+    const profile = profiles.get(run.runId);
+    return Boolean(profile && deps.pageReadTools?.supportsRepository?.(url, profile));
+  }
   async function prepareAutoVisual(question: string, page: PageContext, run: TurnRun, pageTools: PageReadToolPlan | null) {
     const directCapture = shouldAutoCaptureViewport(question, page) ? pageTools?.captureViewport : undefined;
     if (!directCapture && pageTools?.tools.some(tool => tool.requiresVision)) return [];
@@ -304,6 +308,7 @@ export function createConversationService(deps: ConversationDependencies) {
     readCurrentPageForRequest,
     enhancePageReading: deps.enhancePageReading,
     modelFor,
+    usesRepositoryTools,
     setAssistantPhase,
     getConversation: () => state.conversation,
     retryTarget: deps.retryTarget,
@@ -901,10 +906,13 @@ export function createConversationService(deps: ConversationDependencies) {
         assertSubmission();
         if (target?.id && isReadablePageUrl(target.url)) {
           if (webSelection?.url && normalizePageUrl(webSelection.url) !== normalizePageUrl(target.url)) throw new Error('选中文字来自另一页面，请重新选择后发送。');
-          const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
-          allowDeepReading &&= !repository;
+          const repositoryScope = readingPolicy.reason !== 'explicit-local';
+          const repositoryTools = repositoryScope && !fundMode && usesRepositoryTools(target.url, submissionOwner);
+          const repositoryQuestion = repositoryScope && Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
+          const repository = repositoryQuestion && !repositoryTools;
+          allowDeepReading &&= !repositoryQuestion;
           setAssistantPhase(earlyAssistantMessage, 'reading');
-          if (repository) readingPolicy = { ...readingPolicy, scope: 'page' };
+          if (repositoryQuestion || repositoryTools) readingPolicy = { ...readingPolicy, scope: 'page' };
           requestPage = await preparePageReading(content, {
             target, readingPolicy, signal: submissionController.signal,
             readPage: ({ target: readTarget, signal, timeoutMs }) => readCurrentPageForRequest(content, {
@@ -915,7 +923,7 @@ export function createConversationService(deps: ConversationDependencies) {
           });
           assertSubmission();
           if (!requestPage || normalizePageUrl(requestPage.url) !== normalizePageUrl(target.url)) throw new Error('未能读取本轮页面，请重试或关闭页面开关后发送。');
-          if (deps.enhancePageReading && !repository) {
+          if (deps.enhancePageReading && !repositoryQuestion) {
             const supplementalTarget = { ...target, documentId: requestPage.documentId || target.documentId };
             requestPage = await waitForPreparation(deps.enhancePageReading(content, {
               page: requestPage, target: supplementalTarget,

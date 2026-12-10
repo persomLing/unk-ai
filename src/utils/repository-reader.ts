@@ -6,8 +6,20 @@ type RepositorySummaryInput = {
   truncated?: boolean;
   structure?: { github?: { branch?: string; path?: string; readFileCount?: number; readFiles?: unknown[] } };
 };
+type ParsedRepository = NonNullable<ReturnType<typeof parseRepositoryUrl>>;
+type ExplorationOptions = { signal?: AbortSignal; fetchImpl?: RepositoryFetch };
+type TreeOptions = ExplorationOptions & { path?: string; depth?: number; maxEntries?: number };
+type FileOptions = ExplorationOptions & { path: string; startLine?: number; endLine?: number; maxBytes?: number };
+type TreeEntry = { path: string; type: 'file' | 'dir'; size?: number };
+
+import type { RepositoryFetch } from './github-repo.ts';
 
 import {
+  decodePublicRepositoryText,
+  fetchPublicRepositoryJson,
+  fetchPublicRepositoryText,
+  isPublicRepositoryPath,
+  isPublicRepositoryTextPath,
   parseGithubRepoUrl,
   readGithubRepository,
 } from './github-repo.ts';
@@ -103,7 +115,6 @@ const PROVIDER_LABELS = Object.fromEntries(
 );
 
 const SAFE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})$/;
-const SAFE_PATH_SEGMENT = /^[A-Za-z0-9_.~!$&'()*+,;=:@%+-]+$/;
 const SAFE_PATH_SEGMENT_BANNED = new Set(['.', '..']);
 
 export class RepositoryReaderError extends Error {
@@ -131,7 +142,6 @@ function decodePath(value: unknown): string[] | null {
     }
     if (
       !segment
-      || segment.includes('/')
       || segment.includes('\\')
       || /[\u0000-\u001f\u007f]/.test(segment)
       || SAFE_PATH_SEGMENT_BANNED.has(segment)
@@ -147,14 +157,10 @@ function safeName(value: string): boolean {
   return SAFE_NAME.test(value) && !SAFE_PATH_SEGMENT_BANNED.has(value);
 }
 
-function safeSourcePath(value: string | null | undefined): boolean | null {
-  if (!value) return null;
-  const segments = value.split('/');
+function sourcePathFrom(segments: string[]): string | null | undefined {
   if (!segments.length) return null;
-  return segments.every((segment) => (
-    SAFE_PATH_SEGMENT.test(segment)
-    && !SAFE_PATH_SEGMENT_BANNED.has(segment)
-  ));
+  const path = segments.join('/');
+  return !segments.some(segment => segment.includes('/')) && normalizeRepositoryPath(path) ? path : undefined;
 }
 
 function stripGitSuffix(value: string): string {
@@ -200,8 +206,10 @@ function parseGitlab(segments: string[]) {
     const action = segments[markerIndex + 1]?.toLowerCase();
     if (action !== 'tree' && action !== 'blob') return null;
     if (!segments[markerIndex + 2]) return null;
-    branch = segments[markerIndex + 2]!;
-    path = segments.slice(markerIndex + 3).join('/') || null;
+    branch = safeRef(segments[markerIndex + 2]);
+    const sourcePath = sourcePathFrom(segments.slice(markerIndex + 3));
+    if (!branch || sourcePath === undefined) return null;
+    path = sourcePath;
     kind = action === 'blob' ? 'file' : 'directory';
     if (kind === 'file' && !path) return null;
   } else {
@@ -212,8 +220,6 @@ function parseGitlab(segments: string[]) {
   if (ownerSegments.length < 1 || !ownerSegments.every(safeName) || !safeName(repo)) {
     return null;
   }
-  if (branch && (!safeName(branch) || !safeSourcePath(path))) return null;
-  if (path && !safeSourcePath(path)) return null;
   return baseRepositoryResult('gitlab', ownerSegments, repo, branch, path, kind);
 }
 
@@ -230,15 +236,15 @@ function parseGitee(segments: string[]) {
 
   if (segments.length > 2) {
     if (action !== 'tree' && action !== 'blob') return null;
-    branch = segments[3] || null;
-    path = segments.slice(4).join('/') || null;
+    branch = safeRef(segments[3]);
+    const sourcePath = sourcePathFrom(segments.slice(4));
+    if (!branch || sourcePath === undefined) return null;
+    path = sourcePath;
     kind = action === 'blob' ? 'file' : 'directory';
     if (kind === 'file' && (!branch || !path)) return null;
   }
 
   if (!safeName(owner) || !safeName(repo)) return null;
-  if (branch && !safeName(branch)) return null;
-  if (path && !safeSourcePath(path)) return null;
   return baseRepositoryResult('gitee', [owner], repo, branch, path, kind);
 }
 
@@ -261,14 +267,14 @@ function parseBitbucket(segments: string[]) {
 
   if (segments.length > 2) {
     if (action !== 'src') return null;
-    branch = segments[3] || null;
-    path = segments.slice(4).join('/') || null;
+    branch = safeRef(segments[3]);
+    const sourcePath = sourcePathFrom(segments.slice(4));
+    if (!branch || sourcePath === undefined) return null;
+    path = sourcePath;
     kind = inferBitbucketKind(path);
   }
 
   if (!safeName(owner) || !safeName(repo)) return null;
-  if (branch && !safeName(branch)) return null;
-  if (path && !safeSourcePath(path)) return null;
   return baseRepositoryResult('bitbucket', [owner], repo, branch, path, kind);
 }
 
@@ -278,9 +284,12 @@ function parseBitbucket(segments: string[]) {
  */
 export function parseRepositoryUrl(value: unknown): ReturnType<typeof baseRepositoryResult> | null {
   if (typeof value !== 'string' || !value.trim()) return null;
+  const input = value.trim();
+  const rawPath = input.split(/[?#]/, 1)[0]!;
+  if (PATH_CONTROL.test(rawPath) || /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(rawPath)) return null;
   let url;
   try {
-    url = new URL(value.trim());
+    url = new URL(input);
   } catch {
     return null;
   }
@@ -312,6 +321,208 @@ export function repositoryProviderForUrl(value: unknown): Provider | null {
  */
 export function isSupportedRepositoryUrl(value: unknown): boolean {
   return Boolean(parseRepositoryUrl(value));
+}
+
+export const REPOSITORY_PATH_LIMIT = 1024;
+export const REPOSITORY_FILE_LINES = 400;
+const EXPLORATION_TIMEOUT_MS = 12000;
+const TREE_ENTRY_LIMIT = 200;
+const TREE_RESPONSE_BYTES = 4 * 1024 * 1024;
+const METADATA_RESPONSE_BYTES = 64 * 1024;
+const MAX_FILE_BYTES = 512 * 1024;
+const PATH_ESCAPE = /%[0-9a-f]{2}/i;
+const PATH_CONTROL = /[\\\u0000-\u001f\u007f-\u009f]/;
+
+/** Paths are literal repository-relative names. Encode each segment only at the transport boundary. */
+export function normalizeRepositoryPath(value: unknown, allowRoot = false): string | null {
+  if (allowRoot && (value === undefined || value === '')) return '';
+  if (typeof value !== 'string' || !value || value.length > REPOSITORY_PATH_LIMIT || value.startsWith('/')
+    || /^[a-z][a-z0-9+.-]*:/i.test(value) || PATH_CONTROL.test(value) || PATH_ESCAPE.test(value) || /[\ud800-\udfff]/u.test(value)) return null;
+  const path = allowRoot && value.endsWith('/') ? value.slice(0, -1) : value;
+  return path.split('/').every(segment => !!segment && segment !== '.' && segment !== '..') ? path : null;
+}
+
+export function normalizeRepositoryLineRange(start: unknown, end: unknown): { startLine: number; endLine: number } | null {
+  const startLine = start === undefined ? 1 : start;
+  if (typeof startLine !== 'number' || !Number.isSafeInteger(startLine) || startLine < 1 || startLine > MAX_FILE_BYTES + 1) return null;
+  const endLine = end === undefined ? startLine + REPOSITORY_FILE_LINES - 1 : end;
+  return typeof endLine === 'number' && Number.isSafeInteger(endLine) && endLine >= startLine && endLine - startLine < REPOSITORY_FILE_LINES
+    ? { startLine, endLine } : null;
+}
+
+function safeRef(value: unknown): string | null {
+  const ref = normalizeRepositoryPath(value);
+  return ref && ref.length <= 255 && !/\s|[~^:?*\[]|\.\.|@\{/.test(ref) ? ref : null;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function encodePath(path: string): string { return path.split('/').map(encodeURIComponent).join('/'); }
+
+function apiFor({ provider, owner, repo }: ParsedRepository): string {
+  const project = `${encodePath(owner)}/${encodeURIComponent(repo)}`;
+  switch (provider) {
+    case 'github': return `https://api.github.com/repos/${project}`;
+    case 'gitlab': return `https://gitlab.com/api/v4/projects/${encodeURIComponent(`${owner}/${repo}`)}`;
+    case 'gitee': return `https://gitee.com/api/v5/repos/${project}`;
+    case 'bitbucket': return `https://api.bitbucket.org/2.0/repositories/${project}`;
+  }
+}
+
+function isLinkedEntry(entry: Record<string, unknown>): boolean {
+  return entry.mode === '120000' || entry.mode === '160000' || Boolean(entry.submodule_git_url)
+    || Array.isArray(entry.attributes) && entry.attributes.some(item => item === 'link' || item === 'subrepository');
+}
+
+function treeEntry(value: unknown): TreeEntry | null {
+  const entry = record(value);
+  if (isLinkedEntry(entry)) return null;
+  const path = normalizeRepositoryPath(entry.path);
+  if (!path || !isPublicRepositoryPath(path)) return null;
+  if (entry.type === 'tree' || entry.type === 'dir' || entry.type === 'commit_directory') return { path, type: 'dir' };
+  if (entry.type !== 'blob' && entry.type !== 'file' && entry.type !== 'commit_file') return null;
+  return { path, type: 'file', ...(typeof entry.size === 'number' && Number.isSafeInteger(entry.size) && entry.size >= 0 ? { size: entry.size } : {}) };
+}
+
+function filterTree(values: unknown[], path: string, depth: number, limit: number, providerTruncated: boolean) {
+  const prefix = path ? `${path}/` : '';
+  const entries = new Map<string, TreeEntry>();
+  let truncated = providerTruncated;
+  for (const value of values) {
+    const entry = treeEntry(value);
+    if (!entry || !entry.path.startsWith(prefix) || entry.path.slice(prefix.length).split('/').length > depth || entries.has(entry.path)) continue;
+    if (entries.size >= limit) { truncated = true; break; }
+    entries.set(entry.path, entry);
+  }
+  return { entries: [...entries.values()], truncated };
+}
+
+function explorationSignal(signal?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(EXPLORATION_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
+/** One anonymous exploration session can resolve a root URL's default ref once for its turn. */
+export function createRepositoryExplorer(repoUrl: unknown, fetchImpl: RepositoryFetch = globalThis.fetch) {
+  const repository = parseRepositoryUrl(repoUrl);
+  if (!repository) throw new RepositoryReaderError('无法识别为受支持的代码托管仓库 URL。', { code: 'invalid-url' });
+  const { provider, canonicalUrl: browseRoot } = repository;
+  const api = apiFor(repository);
+  const fail = (code: string, message: string) => new RepositoryReaderError(message, { code, provider });
+  const json = (url: string, signal: AbortSignal, maxBytes: number) => fetchPublicRepositoryJson(url, { fetchImpl, signal, maxBytes });
+  let pinnedRef = repository.branch ? safeRef(repository.branch) : null;
+  if (repository.branch && !pinnedRef) throw fail('invalid-branch', '仓库分支名称无效。');
+
+  async function refFor(signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    if (pinnedRef) return pinnedRef;
+    const metadata = record((await json(api, signal, METADATA_RESPONSE_BYTES)).value);
+    signal.throwIfAborted();
+    if (metadata.private === true || metadata.is_private === true || metadata.visibility === 'private' || metadata.visibility === 'internal') {
+      throw fail('private-repository', '只读工具仅访问公开代码仓库。');
+    }
+    const ref = safeRef(provider === 'bitbucket' ? record(metadata.mainbranch).name : metadata.default_branch);
+    if (!ref) throw fail('missing-branch', '仓库没有可读取的默认分支。');
+    return pinnedRef ??= ref;
+  }
+
+  async function listTree({ path: rawPath, depth = 2, maxEntries = TREE_ENTRY_LIMIT, signal: parent }: Omit<TreeOptions, 'fetchImpl'> = {}) {
+    const path = normalizeRepositoryPath(rawPath, true);
+    if (path === null || !isPublicRepositoryPath(path)) throw fail('invalid-path', '目录路径必须位于当前仓库内。');
+    if (!Number.isInteger(depth) || depth < 1 || depth > 3 || !Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+      throw fail('invalid-tree-range', '目录深度或条数无效。');
+    }
+    const limit = Math.min(TREE_ENTRY_LIMIT, maxEntries);
+    const signal = explorationSignal(parent);
+    const branch = await refFor(signal);
+    signal.throwIfAborted();
+    let tree;
+    if (provider === 'gitlab') {
+      const rows: unknown[] = [];
+      let hasMore = false;
+      for (let page = 1; page <= 4; page++) {
+        signal.throwIfAborted();
+        const query = new URLSearchParams({ ref: branch, ...(path ? { path } : {}), recursive: String(depth > 1), per_page: '100', page: String(page) });
+        const response = await json(`${api}/repository/tree?${query}`, signal, TREE_RESPONSE_BYTES);
+        if (!Array.isArray(response.value)) throw fail('invalid-tree', '仓库接口没有返回目录列表。');
+        rows.push(...response.value.slice(0, 100));
+        hasMore = Boolean(response.nextPage) || response.value.length >= 100;
+        if (!hasMore || response.nextPage && response.nextPage !== String(page + 1)) break;
+        if (filterTree(rows, path, depth, limit + 1, false).entries.length > limit) break;
+      }
+      tree = filterTree(rows, path, depth, limit, hasMore);
+    } else if (provider === 'bitbucket') {
+      const query = new URLSearchParams({ max_depth: String(depth), pagelen: '100' });
+      const data = record((await json(`${api}/src/${encodeURIComponent(branch)}/${encodePath(path)}?${query}`, signal, TREE_RESPONSE_BYTES)).value);
+      if (!Array.isArray(data.values)) throw fail('invalid-tree', '仓库接口没有返回目录列表。');
+      tree = filterTree(data.values, path, depth, limit, Boolean(data.next));
+    } else {
+      const data = record((await json(`${api}/git/trees/${encodeURIComponent(branch)}?recursive=1`, signal, TREE_RESPONSE_BYTES)).value);
+      if (!Array.isArray(data.tree)) throw fail('invalid-tree', '仓库接口没有返回目录树。');
+      tree = filterTree(data.tree, path, depth, limit, data.truncated === true);
+    }
+    signal.throwIfAborted();
+    return { branch, ...tree };
+  }
+
+  async function readFile({ path: rawPath, startLine, endLine, maxBytes = 128 * 1024, signal: parent }: Omit<FileOptions, 'fetchImpl'>) {
+    const path = normalizeRepositoryPath(rawPath);
+    if (!path || !isPublicRepositoryTextPath(path)) throw fail('invalid-path', '文件路径无效或对应文件类型不可读取。');
+    const range = normalizeRepositoryLineRange(startLine, endLine);
+    if (!range || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw fail('invalid-file-range', '文件行范围或字节预算无效。');
+    const signal = explorationSignal(parent);
+    const limit = Math.min(MAX_FILE_BYTES, maxBytes);
+    const branch = await refFor(signal);
+    signal.throwIfAborted();
+    const ref = new URLSearchParams({ ref: branch });
+    const encodedPath = encodePath(path);
+    let text: string;
+    if (provider === 'github' || provider === 'gitee') {
+      const data = record((await json(`${api}/contents/${encodedPath}?${ref}`, signal, Math.ceil(limit / 3) * 5 + METADATA_RESPONSE_BYTES)).value);
+      if (data.type !== 'file' || isLinkedEntry(data) || data.path !== path || data.encoding !== 'base64' || typeof data.content !== 'string') {
+        throw fail('invalid-file', '仓库接口没有返回所选文件的文本内容。');
+      }
+      if (typeof data.size === 'number' && data.size > limit) throw fail('too-large', '仓库文件超过单文件大小限制。');
+      const base64 = data.content.replace(/[\r\n]/g, '');
+      if (base64.length > Math.ceil(limit / 3) * 4) throw fail('too-large', '仓库文件超过单文件大小限制。');
+      let bytes: Uint8Array;
+      try { bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0)); }
+      catch { throw fail('invalid-file', '仓库文件编码无效。'); }
+      if (bytes.length > limit) throw fail('too-large', '仓库文件超过单文件大小限制。');
+      text = decodePublicRepositoryText(bytes);
+    } else {
+      const url = provider === 'gitlab' ? `${api}/repository/files/${encodeURIComponent(path)}/raw?${ref}`
+        : `${api}/src/${encodeURIComponent(branch)}/${encodedPath}`;
+      if (provider === 'bitbucket') {
+        const meta = record((await json(`${url}?format=meta`, signal, METADATA_RESPONSE_BYTES)).value);
+        if (meta.type !== 'commit_file' || meta.path !== path || isLinkedEntry(meta)) throw fail('invalid-file', '所选路径不是可读取的单个文件。');
+        if (typeof meta.size === 'number' && meta.size > limit) throw fail('too-large', '仓库文件超过单文件大小限制。');
+      }
+      signal.throwIfAborted();
+      text = (await fetchPublicRepositoryText(url, { fetchImpl, signal, maxBytes: limit })).text;
+    }
+    signal.throwIfAborted();
+    const lines = text ? text.replace(/\r\n?/g, '\n').split('\n') : [];
+    if (lines.at(-1) === '') lines.pop();
+    if (range.startLine > Math.max(1, lines.length)) throw fail('line-out-of-range', '起始行超出文件行数。');
+    const lastLine = Math.min(lines.length, range.endLine);
+    const browse = provider === 'gitlab' ? '-/blob' : provider === 'bitbucket' ? 'src' : 'blob';
+    return { path, branch, url: `${browseRoot}/${browse}/${encodeURIComponent(branch)}/${encodedPath}`,
+      text: lines.slice(range.startLine - 1, lastLine).join('\n'), totalLines: lines.length,
+      startLine: range.startLine, endLine: lastLine, truncated: range.startLine > 1 || lastLine < lines.length };
+  }
+
+  return Object.freeze({ listTree, readFile });
+}
+
+export async function listRepositoryTree(repoUrl: unknown, { fetchImpl, ...options }: TreeOptions = {}) {
+  return createRepositoryExplorer(repoUrl, fetchImpl).listTree(options);
+}
+
+export async function readRepositoryFile(repoUrl: unknown, { fetchImpl, ...options }: FileOptions) {
+  return createRepositoryExplorer(repoUrl, fetchImpl).readFile(options);
 }
 
 /**

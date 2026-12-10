@@ -3,9 +3,11 @@ import type { DiagnosticInput } from '../utils/diagnostic-schema.ts';
 
 import { awaitWithAbort } from '../utils/abortable.ts';
 import { safeDiagnostic } from '../utils/diagnostic-observer.ts';
+import { requireBoundPageTarget } from '../utils/page-target.ts';
 
 const encoder = new TextEncoder();
 const MAX_ARGUMENT_CHARS = 8192;
+const TOOL_SCOPES = new Set(['page', 'repository', 'site', 'run']);
 
 /** Only JSON evidence crosses into role:tool. Binary evidence and UI sources travel separately. */
 export function toolResultJson({ ok, payload, truncated, errorCode }: ToolExecutionOutcome): string {
@@ -15,11 +17,22 @@ export function toolResultJson({ ok, payload, truncated, errorCode }: ToolExecut
 function boundResult(outcome: ToolExecutionOutcome, maxBytes: number): ToolExecutionOutcome {
   const size = (value: ToolExecutionOutcome) => encoder.encode(toolResultJson(value)).length;
   if (size(outcome) <= maxBytes) return outcome;
-  const { text, ...metadata } = outcome.payload;
+  const { text, entries, ...metadata } = outcome.payload;
   const result = { ...outcome, payload: metadata, truncated: true };
   if (size(result) > maxBytes) {
     const minimal = { ...result, payload: {} };
     return size(minimal) <= maxBytes ? minimal : { ...minimal, errorCode: undefined };
+  }
+  if (Array.isArray(entries)) {
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (size({ ...result, payload: { ...metadata, entries: entries.slice(0, middle) } }) <= maxBytes) low = middle;
+      else high = middle - 1;
+    }
+    const empty = { ...result, payload: { ...metadata, entries: entries.slice(0, low) } };
+    return size(empty) <= maxBytes ? empty : result;
   }
   if (typeof text !== 'string') return result;
 
@@ -52,11 +65,18 @@ type ExecutorOptions = {
 };
 
 export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagnostic, now = Date.now }: ExecutorOptions) {
+  let pageTarget: ToolExecutionContext['pageTarget'];
+  try {
+    const bound = requireBoundPageTarget(context.pageTarget);
+    if (bound.tabId >= 0) pageTarget = Object.freeze({ ...context.pageTarget });
+  }
+  catch { /* Run-scoped tools can run without a browser target. */ }
   const registry = new Map<string, ReadOnlyToolDefinition>();
   for (const tool of tools) {
     if (tool.access !== 'read-only' || tool.retrySafe !== true || tool.cancellation !== 'abort-signal') {
       throw new TypeError('工具必须声明只读访问、可安全重试和信号取消。');
     }
+    if (!TOOL_SCOPES.has(tool.scope)) throw new TypeError('工具执行范围无效。');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tool.name) || registry.has(tool.name)) throw new TypeError('工具名称无效或重复。');
     if (!Number.isSafeInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 2 ** 31 - 1
       || !Number.isSafeInteger(tool.maxResultBytes) || tool.maxResultBytes < 96) throw new TypeError('工具预算无效。');
@@ -76,7 +96,7 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
   function report(status: 'started' | 'completed' | 'failed' | 'rejected' | 'cancelled', tool?: ReadOnlyToolDefinition,
     outcome?: ToolExecutionOutcome, durationMs = 0, cached = false, reason?: string) {
     safeDiagnostic(recordDiagnostic, { event: `reading.${status}`, source: 'page-reading',
-      context: { runId: context.runId, tabId: context.pageTarget?.tabId, documentId: context.pageTarget?.documentId, actionId: tool?.name },
+      context: { runId: context.runId, tabId: pageTarget?.tabId, documentId: pageTarget?.documentId, actionId: tool?.name },
       data: { purpose: 'answer', stage: 'execute', readOnly: true, durationMs, cached, ...(outcome ? {
         ok: outcome.ok, truncated: outcome.truncated === true, imageCount: outcome.ephemeralImages?.length ?? 0,
         bytes: encoder.encode(toolResultJson(outcome)).length,
@@ -94,7 +114,7 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
   async function execute(name: string, input: string): Promise<ToolExecutionOutcome> {
     context.signal.throwIfAborted();
     const tool = registry.get(name);
-    if (!tool || tool.scope === 'page' && !context.pageTarget) return rejected('TOOL_UNAVAILABLE', 'unavailable', tool);
+    if (!tool || tool.scope !== 'run' && !pageTarget) return rejected('TOOL_UNAVAILABLE', 'unavailable', tool);
     let args: unknown;
     let key: string;
     try {
@@ -125,7 +145,7 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
       try {
         signal.throwIfAborted();
         const outcome = boundResult(await awaitWithAbort(tool.execute(args, {
-          ...context, signal, deadlineAt: Math.min(context.deadlineAt, startedAt + timeoutMs),
+          ...context, pageTarget, signal, deadlineAt: Math.min(context.deadlineAt, startedAt + timeoutMs),
         }), signal), tool.maxResultBytes);
         signal.throwIfAborted();
         report(outcome.ok ? 'completed' : 'failed', tool, outcome, now() - startedAt);

@@ -32,7 +32,7 @@ export interface ReadOnlyToolDefinition<TArgs = unknown> {
   readonly description: string;
   readonly parameters: ToolParameterSchema;
   readonly access: 'read-only';
-  readonly scope: 'page' | 'run';
+  readonly scope: 'page' | 'repository' | 'site' | 'run';
   readonly requiresVision?: boolean;
   readonly timeoutMs: number;
   readonly maxResultBytes: number;
@@ -55,11 +55,12 @@ export interface PageReadToolPlan {
   readonly target: Readonly<PageTarget>;
   readonly tools: readonly ReadOnlyToolDefinition[];
   readonly instructions: string;
+  readonly referenceData?: string;
   captureViewport?(signal: AbortSignal): Promise<ImageAttachment[]>;
 }
 
-export type PageReadTools = (options: {
-  page: PageContext;
-  profile: Pick<RequestProfile, 'supportsVision' | 'webSearchEnabled'>;
-  allowDeepReading: boolean;
-}) => PageReadToolPlan | null;
+export interface PageReadTools {
+  (options: { page: PageContext; profile: Pick<RequestProfile, 'supportsVision' | 'webSearchEnabled'>;
+    allowDeepReading: boolean }): PageReadToolPlan | null;
+  supportsRepository?(url: string | undefined, profile: Pick<RequestProfile, 'webSearchEnabled'>): boolean;
+}

@@ -188,7 +188,8 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       if (activePageTools) assertPageTarget(activePageTools.target, requestPage!);
       const readOnlyTools = activePageTools?.tools.filter(tool => (!tool.requiresVision || connection!.modelInfo.supportsVision === true)
         && (!hasViewport || tool.name !== 'capture_page_viewport')) ?? [];
-      const readOnlySetup = activePageTools && readOnlyTools.length ? { tools: readOnlyTools, instructions: activePageTools.instructions } : null;
+      const readOnlySetup = activePageTools && readOnlyTools.length ? { tools: readOnlyTools, instructions: activePageTools.instructions,
+        referenceData: activePageTools.referenceData } : null;
       let reasoningStartedAt = 0, reasoningFinishedAt = 0, reasoning = '';
       let reasoningElapsedMs = 0, reasoningSegmentAt: number | null = null;
       const duration = () => reasoningStartedAt ? Math.max(1, Math.round((reasoningElapsedMs
@@ -349,7 +350,12 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         assertCurrent();
         const answerMs = Math.max(0, now() - answerStartedAt);
         pauseReasoning();
-        const sources = [...pageSources, ...result.sources.filter(source => !readOnlySetup || !pageSources.some(page => page.url === source.url))];
+        const sources = [...pageSources];
+        for (const source of result.sources) {
+          const duplicate = readOnlySetup ? sources.findIndex(page => page.url === source.url) : -1;
+          if (duplicate >= 0) sources[duplicate] = { ...sources[duplicate], ...source };
+          else sources.push(source);
+        }
         if (requestPage && conversation.repository?.url === requestPage.url && !sources.some(source => source.url === requestPage.url)) {
           const repo = conversation.repository;
           sources.push({ title: `${repo.owner}/${repo.name}`, url: repo.url, domain: 'github.com', favicon: 'https://github.githubassets.com/favicons/favicon.svg' });

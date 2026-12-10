@@ -7,10 +7,12 @@ import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { assertPageTarget, requireBoundPageTarget } from '../../../utils/page-target.ts';
 import { PAGE_VISUAL_LIMIT, PAGE_VISUAL_MAX_BYTES, PAGE_VISUAL_TIMEOUT_MS, summarizeVisualContext, visualRasterBytes } from '../../../utils/page-visual-context.ts';
 import { pageContextForModel } from '../../../utils/reading-context.ts';
+import { parseRepositoryUrl } from '../../../utils/repository-reader.ts';
 import { pageSourceFor } from '../../../utils/turn-source.ts';
 import { targetablePageFigures } from '../../../utils/visual-intent.ts';
 import { visualAttachmentsFromResponse } from '../visual-context/visual-slot.ts';
 import { isReadablePageUrl } from './page-control-state.ts';
+import { buildRepoAndSiteTools } from './repo-site-tools.ts';
 
 type BoundTarget = Readonly<{ tabId: number; expectedUrl: string; documentId?: string }>;
 type CaptureReply = NonNullable<Parameters<typeof visualAttachmentsFromResponse>[0]> & PageTarget & { error?: string; code?: string; message?: string };
@@ -18,6 +20,7 @@ type Ports = {
   queryActiveTab(): Promise<ReadableTab | null | undefined>;
   sendMessage(message: object): Promise<unknown>;
   watchTarget?(target: BoundTarget, windowId: number | undefined, onChanged: () => void): () => void;
+  fetchImpl?: typeof fetch;
   renderPdfPages?: typeof renderPdfPagesToImages;
   readDeep?(options: { target: PageTarget; signal: AbortSignal; timeoutMs: number; deep: true; lazyLoad: false }): Promise<PageContext | null>;
 };
@@ -86,8 +89,8 @@ function deepMetadata(page: PageContext) {
 }
 
 /** Browser ports only accept the page staged for this turn. No model argument can select a tab, document or URL. */
-export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, renderPdfPages, readDeep }: Ports): PageReadTools {
-  return ({ page, profile, allowDeepReading }) => {
+export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, renderPdfPages, readDeep, fetchImpl }: Ports): PageReadTools {
+  const plan: PageReadTools = ({ page, profile, allowDeepReading }) => {
     if (!isReadablePageUrl(page.url)) return null;
     let target: BoundTarget;
     try {
@@ -96,8 +99,9 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
       target = Object.freeze({ tabId, expectedUrl: url, ...(documentId ? { documentId } : {}) });
     } catch { return null; }
 
-    const tools: ReadOnlyToolDefinition[] = [];
-    const instructions: string[] = [];
+    const remote = buildRepoAndSiteTools({ page, target, fetchImpl });
+    const tools = [...remote.tools];
+    const instructions = remote.instructions ? [remote.instructions] : [];
     const pdf = page.structure?.pdf;
     const canCapture = !pdf && Boolean(target.documentId) && profile.supportsVision === true;
     const figures = canCapture ? structuredClone(targetablePageFigures(page)) : [];
@@ -215,7 +219,8 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
       instructions.push(`当前 PDF 共 ${pageCount} 页。render_pdf_pages 的页码从 1 开始，每次最多 2 页。`);
     }
 
-    if (!pdf && target.documentId && readDeep && allowDeepReading && page.bodyStatus !== 'unavailable' && page.text.trim()
+    if (!pdf && !remote.tools.some(tool => tool.scope === 'repository')
+      && target.documentId && readDeep && allowDeepReading && page.bodyStatus !== 'unavailable' && page.text.trim()
       && page.readingAssessment?.mode !== 'basic' && !page.readingAssessment?.attempted?.includes('deep')
       && deepMetadata(page)?.source !== 'cdp' && page.semanticTreeSource !== 'cdp-ax') {
       const readPage: ReadOnlyToolDefinition<true> = { ...TOOL_POLICY, name: 'deep_read_page',
@@ -242,6 +247,8 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
       tools.push(readPage);
     }
 
-    return tools.length ? { target, tools, instructions: instructions.join('\n'), captureViewport } : null;
+    return tools.length ? { target, tools, instructions: instructions.join('\n'), referenceData: remote.referenceData, captureViewport } : null;
   };
+  plan.supportsRepository = url => Boolean(parseRepositoryUrl(url));
+  return plan;
 }

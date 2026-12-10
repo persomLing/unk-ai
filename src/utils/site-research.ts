@@ -4,8 +4,9 @@ interface ResearchAnchor { textContent?: string | null; getAttribute?(name: stri
 interface ResearchDocument { title?: string; baseURI?: string; querySelectorAll(selectors: string): Iterable<ResearchAnchor> }
 interface DiscoveryLink { url?: string; href?: string; title?: string; text?: string }
 type LinkKind = 'current' | 'section' | 'chapter';
-type DirectoryMatch = { url: string; title: string; kind: LinkKind };
+type DirectoryMatch = { url: string; title: string; kind: LinkKind; fetchUrl?: string };
 type Candidate = { url: string; title: string; fetchUrl: string };
+type DocumentLink = DiscoveryLink & { fetchUrl?: string };
 type RankedCandidate = Candidate & { kind: LinkKind; score: number };
 type DocsifyConfig = { alias?: unknown; basePath?: string | boolean; homepage?: string | boolean; ext?: string | boolean; routerMode?: string | boolean; loadSidebar?: string | boolean; unsupportedConfig?: boolean };
 type Discovery = { url: string; navigation?: DiscoveryLink[]; docsify?: DocsifyConfig | null };
@@ -123,18 +124,19 @@ export function captureSiteResearchDiscovery() {
   };
 }
 
-function unsafeEncoding(value: unknown): boolean {
+function unsafeEncoding(value: unknown, checkAction = false): boolean {
   let decoded = String(value || '');
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (/[\\\u0000-\u001f\u007f]/.test(decoded) || /%2f|%5c/i.test(decoded)) return true;
     if (/(?:^|\/)(?:\.{1,2})(?:\/|[?#]|$)/.test(decoded)) return true;
+    if (checkAction && ACTION_PATH.test(decoded)) return true;
     try {
       const next = decodeURIComponent(decoded);
-      if (next === decoded) break;
+      if (next === decoded) return false;
       decoded = next;
     } catch { return true; }
   }
-  return false;
+  return true;
 }
 
 function publicUrl(value: unknown, base?: string): URL | null {
@@ -145,7 +147,7 @@ function publicUrl(value: unknown, base?: string): URL | null {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port
     || !hostname.includes('.') || hostname.includes(':') || /^[\d.]+$/.test(hostname)
     || hostname.endsWith('.') || BLOCKED_HOST.test(hostname)) return null;
-  if (url.search || ACTION_PATH.test(url.pathname)) return null;
+  if (url.search || unsafeEncoding(url.pathname, true)) return null;
   return url;
 }
 
@@ -245,6 +247,25 @@ function htmlCandidate(link: DiscoveryLink, base: URL): Candidate | null {
   return { title: cleanText(link.title || link.text, 300), url: source.href, fetchUrl: fetchUrl.href };
 }
 
+/** An article must have an actual document target. Hash-router labels need the resolved Markdown URL from discovery. */
+export function siteDocumentCandidate(link: DocumentLink, baseUrl: string): Candidate | null {
+  const base = publicUrl(baseUrl);
+  if (!base) return null;
+  const current = new URL(base.href);
+  current.hash = '';
+  const candidate = htmlCandidate(link, base);
+  if (!candidate) return null;
+  const route = new URL(candidate.url).hash;
+  if (route.startsWith('#/')) {
+    if (unsafeEncoding(route.slice(1), true) || candidate.fetchUrl !== current.href || !link.fetchUrl) return null;
+    const mapped = htmlCandidate({ url: link.fetchUrl }, base);
+    if (!mapped || !/\.(?:md|markdown)$/i.test(new URL(mapped.fetchUrl).pathname)) return null;
+    return { ...candidate, fetchUrl: mapped.fetchUrl };
+  }
+  const supplied = link.fetchUrl ? htmlCandidate({ url: link.fetchUrl }, base) : candidate;
+  return candidate.fetchUrl !== current.href && supplied?.fetchUrl === candidate.fetchUrl ? candidate : null;
+}
+
 function queryTerms(question: unknown) {
   const query = cleanText(question, 2000).toLowerCase();
   const words = [...query.matchAll(/[a-z][a-z0-9+-]{1,30}/g)].map(match => match[0]);
@@ -334,7 +355,9 @@ export function planSiteResearch({ page, question, discovery, maxPages = MAX_PAG
   const candidates = selected
     .slice(0, Math.min(MAX_PAGES, Math.max(1, Number(maxPages) || MAX_PAGES)))
     .map(({ score: _score, kind: _kind, ...candidate }) => candidate);
-  const directoryMatches = [...(preferCurrent ? [] : ranked), ...currentMatches].slice(0, 12).map(({ title, url, kind }) => ({ title, url, kind }));
+  const directoryMatches = [...(preferCurrent ? [] : ranked), ...currentMatches].slice(0, 12).map(({ title, url, kind, fetchUrl }) => ({
+    title, url, kind, ...(docsify && kind === 'chapter' ? { fetchUrl } : {}),
+  }));
   const located = policy?.intent === 'locate' && directoryMatches.length > 0;
   const directoryUrl = !preferCurrent && !located && !Array.isArray(directory) && !readable.length ? sidebarUrl(base, docsify) || '' : '';
   return {
@@ -442,7 +465,10 @@ async function fetchDocument(url: string, { fetchImpl, signal }: { fetchImpl: ty
         headers: { Accept: 'text/markdown, text/plain, text/html;q=0.8' }, signal: controller.signal,
       });
     }), controller.signal);
-    if (!response?.ok || response.status !== 200) throw errorFor('RESEARCH_HTTP_ERROR', `链接读取失败（HTTP ${Number(response?.status) || 0}）。`);
+    if (!response?.ok || response.status !== 200) {
+      const status = Number(response?.status) || 0;
+      throw Object.assign(errorFor('RESEARCH_HTTP_ERROR', `链接读取失败（HTTP ${status}）。`), { status });
+    }
     if (response.redirected || response.url && response.url !== url) throw errorFor('RESEARCH_REDIRECT_BLOCKED', '链接发生跳转，本轮未跟随读取。');
     const length = Number(response.headers?.get?.('content-length')) || 0;
     if (length > MAX_BYTES) throw errorFor('RESEARCH_TOO_LARGE', '章节超过本轮单页读取大小上限。');
@@ -470,6 +496,27 @@ async function fetchDocument(url: string, { fetchImpl, signal }: { fetchImpl: ty
     signal.removeEventListener('abort', cancel);
     if (reader) Promise.resolve(reader.cancel()).catch(() => {});
   }
+}
+
+async function readDocument(candidate: Candidate, options: { fetchImpl: typeof fetch; signal: AbortSignal; maxBudget: number }) {
+  const document = await fetchDocument(candidate.fetchUrl, options);
+  options.signal.throwIfAborted();
+  const parsed = documentText(document.raw, document.contentType, candidate.fetchUrl);
+  if (parsed.text.length < 80 || /^(?:loading|please wait|正在加载|加载中)/i.test(parsed.text) || parsed.text.includes('\0')) {
+    throw errorFor('RESEARCH_EMPTY', '章节没有返回足够的可读正文。');
+  }
+  return { url: candidate.url, title: parsed.title || candidate.title, ...boundedText(parsed.text, options.maxBudget), capturedAt: new Date().toISOString() };
+}
+
+export async function readSiteDocument(link: DocumentLink, { baseUrl, signal, maxBudget = MAX_BUDGET, timeoutMs = REQUEST_TIMEOUT,
+  fetchImpl = globalThis.fetch }: { baseUrl: string; signal: AbortSignal; maxBudget?: number; timeoutMs?: number; fetchImpl?: typeof fetch }) {
+  signal.throwIfAborted();
+  const candidate = siteDocumentCandidate(link, baseUrl);
+  if (!candidate) throw errorFor('RESEARCH_LINK_BLOCKED', '链接不是本轮可读取的同源文档。');
+  const budget = Math.min(MAX_BUDGET, Math.floor(maxBudget));
+  if (!Number.isFinite(budget) || budget < 80) throw errorFor('RESEARCH_BUDGET', '本轮没有足够预算读取章节。');
+  const duration = Math.max(1, Math.min(REQUEST_TIMEOUT, Math.floor(timeoutMs) || REQUEST_TIMEOUT));
+  return readDocument(candidate, { fetchImpl, signal: AbortSignal.any([signal, AbortSignal.timeout(duration)]), maxBudget: budget });
 }
 
 /** Fetch only selected, same-origin public documents; never navigate or call a model. */
@@ -522,14 +569,10 @@ export async function readSiteResearch({ page, question, discovery, signal, read
       const candidate = plan.candidates[index]!;
       try {
         controller.signal.throwIfAborted();
-        const document = await fetchDocument(candidate.fetchUrl, { fetchImpl, signal: controller.signal });
-        controller.signal.throwIfAborted();
-        const parsed = documentText(document.raw, document.contentType, candidate.fetchUrl);
-        if (parsed.text.length < 80 || /^(?:loading|please wait|正在加载|加载中)/i.test(parsed.text)) throw errorFor('RESEARCH_EMPTY', '章节没有返回足够的可读正文。');
         const budget = Math.floor(remaining / (plan.candidates.length - index));
-        const content = boundedText(parsed.text, budget);
+        const content = await readDocument(candidate, { fetchImpl, signal: controller.signal, maxBudget: budget });
         controller.signal.throwIfAborted();
-        result.sources.push({ url: candidate.url, fetchUrl: candidate.fetchUrl, title: parsed.title || candidate.title, text: content.text, capturedAt: new Date().toISOString(), truncated: content.truncated });
+        result.sources.push({ ...content, fetchUrl: candidate.fetchUrl });
         remaining -= content.text.length;
         result.truncated ||= content.truncated;
       } catch (error) {
