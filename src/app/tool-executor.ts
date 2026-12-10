@@ -7,7 +7,8 @@ import { requireBoundPageTarget } from '../utils/page-target.ts';
 
 const encoder = new TextEncoder();
 const MAX_ARGUMENT_CHARS = 8192;
-const TOOL_SCOPES = new Set(['page', 'repository', 'site', 'run']);
+const TOOL_SCOPES = new Set(['page', 'repository', 'site', 'web', 'run']);
+export const MAX_READ_ONLY_SEARCHES = 3;
 
 /** Only JSON evidence crosses into role:tool. Binary evidence and UI sources travel separately. */
 export function toolResultJson({ ok, payload, truncated, errorCode }: ToolExecutionOutcome): string {
@@ -59,12 +60,13 @@ function canonicalJson(value: unknown): string {
 type ExecutorOptions = {
   tools: readonly ReadOnlyToolDefinition[];
   context: ToolExecutionContext;
-  budget: Pick<LoopBudgetPolicy, 'maxToolCalls' | 'toolTimeMs'>;
+  budget: Pick<LoopBudgetPolicy, 'maxToolCalls' | 'maxSearches' | 'toolTimeMs'>;
+  reservedNames?: Iterable<string>;
   recordDiagnostic?: (event: DiagnosticInput) => unknown;
   now?: () => number;
 };
 
-export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagnostic, now = Date.now }: ExecutorOptions) {
+export function createReadOnlyToolExecutor({ tools, context, budget, reservedNames = [], recordDiagnostic, now = Date.now }: ExecutorOptions) {
   let pageTarget: ToolExecutionContext['pageTarget'];
   try {
     const bound = requireBoundPageTarget(context.pageTarget);
@@ -83,19 +85,29 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
     if (tool.requiresVision && !context.supportsVision) throw new TypeError('当前模型不支持视觉工具。');
     registry.set(tool.name, Object.freeze({ ...tool }));
   }
+  function assertNoNameConflicts(names: Iterable<string>) {
+    for (const name of names) {
+      if (registry.has(name)) throw new TypeError(`只读工具与现有工具重名：${name}`);
+    }
+  }
+  assertNoNameConflicts(reservedNames);
 
   const cache = new Map<string, Promise<ToolExecutionOutcome>>();
   let callsUsed = 0;
+  let searchesUsed = 0;
   let toolMs = 0;
   let active = 0;
   let activeSince = 0;
+  const searchLimit = Math.min(budget.maxSearches ?? MAX_READ_ONLY_SEARCHES, MAX_READ_ONLY_SEARCHES);
   const remainingCalls = () => Math.max(0, budget.maxToolCalls - callsUsed);
+  const remainingSearches = () => Math.max(0, searchLimit - searchesUsed);
   const remainingToolMs = (at = now()) => Math.max(0, Math.min(context.deadlineAt - at,
     budget.toolTimeMs - toolMs - (active ? Math.max(0, at - activeSince) : 0)));
 
   function report(status: 'started' | 'completed' | 'failed' | 'rejected' | 'cancelled', tool?: ReadOnlyToolDefinition,
     outcome?: ToolExecutionOutcome, durationMs = 0, cached = false, reason?: string) {
-    safeDiagnostic(recordDiagnostic, { event: `reading.${status}`, source: 'page-reading',
+    const web = tool?.scope === 'web';
+    safeDiagnostic(recordDiagnostic, { event: `${web ? 'research' : 'reading'}.${status}`, source: web ? 'web-research' : 'page-reading',
       context: { runId: context.runId, tabId: pageTarget?.tabId, documentId: pageTarget?.documentId, actionId: tool?.name },
       data: { purpose: 'answer', stage: 'execute', readOnly: true, durationMs, cached, ...(outcome ? {
         ok: outcome.ok, truncated: outcome.truncated === true, imageCount: outcome.ephemeralImages?.length ?? 0,
@@ -111,10 +123,13 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
     return outcome;
   }
 
-  async function execute(name: string, input: string): Promise<ToolExecutionOutcome> {
+  // Prepare every call against the same source allowlist before dispatching a batch.
+  function prepare(name: string, input: string): () => Promise<ToolExecutionOutcome> {
     context.signal.throwIfAborted();
     const tool = registry.get(name);
-    if (!tool || tool.scope !== 'run' && !pageTarget) return rejected('TOOL_UNAVAILABLE', 'unavailable', tool);
+    if (!tool || tool.scope !== 'run' && tool.scope !== 'web' && !pageTarget) {
+      return async () => rejected('TOOL_UNAVAILABLE', 'unavailable', tool);
+    }
     let args: unknown;
     let key: string;
     try {
@@ -123,8 +138,13 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
       args = tool.validateArgs(parsed);
       if (args === undefined) throw new Error();
       key = JSON.stringify([name, tool.canonicalKey?.(args) ?? canonicalJson(parsed)]);
-    } catch { return rejected('TOOL_INVALID_ARGUMENTS', 'invalid-data', tool); }
+    } catch { return async () => rejected('TOOL_INVALID_ARGUMENTS', 'invalid-data', tool); }
 
+    return () => dispatch(tool, args, key);
+  }
+
+  async function dispatch(tool: ReadOnlyToolDefinition, args: unknown, key: string): Promise<ToolExecutionOutcome> {
+    context.signal.throwIfAborted();
     const cached = cache.get(key);
     if (cached) {
       const outcome = await awaitWithAbort(cached, context.signal);
@@ -134,9 +154,12 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
     }
     const startedAt = now();
     const remaining = remainingToolMs(startedAt);
-    if (remaining <= 0 || !remainingCalls()) return rejected('TOOL_BUDGET_EXHAUSTED', 'overflow', tool);
+    if (remaining <= 0 || !remainingCalls() || tool.countsAgainstSearchBudget && !remainingSearches()) {
+      return rejected('TOOL_BUDGET_EXHAUSTED', 'overflow', tool);
+    }
 
     callsUsed++;
+    if (tool.countsAgainstSearchBudget) searchesUsed++;
     if (active++ === 0) activeSince = startedAt;
     const timeoutMs = Math.min(tool.timeoutMs, Math.ceil(remaining));
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
@@ -167,6 +190,8 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
         const timeout = signal.aborted || failure?.name === 'TimeoutError';
         const outcome = { ok: false, payload: {}, errorCode: timeout ? 'TOOL_TIMEOUT' : 'TOOL_FAILED' };
         report('failed', tool, outcome, now() - startedAt, false, timeout ? 'timeout' : 'unavailable');
+        // The research session already distinguishes a recoverable source result from a failed request.
+        if (tool.scope === 'web') throw error;
         return outcome;
       } finally {
         if (--active === 0) toolMs += Math.max(0, now() - activeSince);
@@ -176,5 +201,7 @@ export function createReadOnlyToolExecutor({ tools, context, budget, recordDiagn
     return pending;
   }
 
-  return Object.freeze({ execute, remainingCalls, remainingToolMs });
+  async function execute(name: string, input: string) { return prepare(name, input)(); }
+
+  return Object.freeze({ prepare, execute, assertNoNameConflicts, remainingCalls, remainingSearches, remainingToolMs });
 }

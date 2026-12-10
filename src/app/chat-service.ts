@@ -72,7 +72,6 @@ type ToolAnswerArguments = {
   onToolStart(): void;
 };
 type ResearchAnswerArguments = ToolAnswerArguments & { createTools: ResearchToolSession; fetchEnabled: boolean; userUrls: string[]; onSources(sources: PageSource[]): void };
-type FundAnswerArguments = ToolAnswerArguments & { createSession: FundToolSession; hasPageContext: boolean; skillId: string; question: string; onFundMeta(meta: Pick<AnswerResult, 'fundSources' | 'fundCharts' | 'fundSkillId'>): void };
 type GeneratedReply = BackgroundAssistantSnapshot & { content: string };
 type FriendlyError = { name?: string; message?: string; code?: string };
 
@@ -82,6 +81,7 @@ import { pageForResearchScope, readSourcesForPage } from '../utils/research-cont
 import { suggestionMessages, parseSuggestionResponse } from '../sidepanel/features/messages/model-suggestions.ts';
 import { samePrompt } from '../sidepanel/features/messages/retry-flow.ts';
 import { runResearchAnswer, researchContextReserve } from '../sidepanel/features/web-research/research-answer-loop.ts';
+import { createWebResearchTools } from '../sidepanel/features/web-research/research-read-tools.ts';
 import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.ts';
 import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
 import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.ts';
@@ -90,7 +90,7 @@ import { awaitWithAbort } from '../utils/abortable.ts';
 import { assertPageTarget } from '../utils/page-target.ts';
 import { summarizeVisualContext } from '../utils/page-visual-context.ts';
 import { ContextProviderError } from './context-assembler.ts';
-import { readOnlyContextReserve, runReadOnlyAnswerLoop } from './readonly-answer-loop.ts';
+import { mergeReadOnlySources, readOnlyContextReserve, runReadOnlyAnswerLoop } from './readonly-answer-loop.ts';
 export { appendProviderContext } from './context-request.ts';
 
 function friendlyError<T>(error: T): T | Error {
@@ -150,6 +150,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
   async function executeGeneration({ conversation, assistant, profile, contextWindow, run, modelRun,
     favicon = '', pageTools, assertOwner = () => {} }: GenerateOptions & { run: Run }): Promise<GeneratedReply | null> {
     let connection: ModelRun | undefined, timer: ReturnType<typeof setInterval> | null = null;
+    let webTools: ReturnType<typeof createWebResearchTools> | undefined;
     try {
       if (disposed) { run.cancel(); return null; }
       run.assertCurrent();
@@ -174,7 +175,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       const outlineEffort = policy.outlineReasoningEffortFor?.(fixedProfile);
       const messageOptions = { imageGenerationAvailable: Boolean(fixedProfile.imageProfile?.model) };
       const fundModeEnabled = Boolean(submittedUser.fundMode && typeof fundTools === 'function' && policy.fundMode !== false);
-      const researchEnabled = !fundModeEnabled && policy.research !== false && typeof researchTools === 'function' && fixedProfile.webSearchEnabled !== false;
+      const researchEnabled = policy.research !== false && typeof researchTools === 'function' && fixedProfile.webSearchEnabled !== false;
       const requestPage: RequestPage = policy.isolated || user.pageContextEnabled === false
         || (user.pageSource && !sourceMatchesPage(user.pageSource, conversation.pageContext))
         ? null : structuredClone(pageForResearchScope(conversation.pageContext, user.readingPolicy ?? user.researchEnabled)) as RequestPage;
@@ -183,13 +184,20 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       connection = modelRun || modelGateway.createRun({ runId: run.runId, profile: fixedProfile, signal: run.signal, deadlineAt: run.deadlineAt });
       const initialVisualContextSummary = submittedUser.includeVisual ? summarizeVisualContext(submittedUser.attachments) : undefined;
       const hasViewport = initialVisualContextSummary?.items.some(item => item.kind === 'viewport');
-      const activePageTools = !fundModeEnabled && !researchEnabled && !submittedUser.fundMode && !submittedUser.pageCommand
-        && submittedUser.pageContextEnabled === true && requestPage ? pageTools : null;
+      const activePageTools = !submittedUser.pageCommand && submittedUser.pageContextEnabled === true && requestPage ? pageTools : null;
       if (activePageTools) assertPageTarget(activePageTools.target, requestPage!);
-      const readOnlyTools = activePageTools?.tools.filter(tool => (!tool.requiresVision || connection!.modelInfo.supportsVision === true)
+      const supportsVision = connection.modelInfo?.supportsVision === true;
+      const pageReadTools = activePageTools?.tools.filter(tool => (!tool.requiresVision || supportsVision)
         && (!hasViewport || tool.name !== 'capture_page_viewport')) ?? [];
-      const readOnlySetup = activePageTools && readOnlyTools.length ? { tools: readOnlyTools, instructions: activePageTools.instructions,
-        referenceData: activePageTools.referenceData } : null;
+      if (activePageTools && researchEnabled) {
+        webTools = createWebResearchTools({ connection, signal: run.signal, deadlineAt: run.deadlineAt,
+          fetchEnabled: fixedProfile.webFetchEnabled !== false, userUrls: userResearchUrls, now, createTools: researchTools! });
+      }
+      const legacyResearch = researchEnabled && !fundModeEnabled && !activePageTools;
+      const readOnlyTools = [...(webTools?.tools ?? []), ...pageReadTools];
+      const readOnlySetup = readOnlyTools.length ? { tools: readOnlyTools,
+        instructions: [webTools?.instructions, activePageTools?.instructions].filter(Boolean).join('\n'),
+        referenceData: activePageTools?.referenceData } : null;
       let reasoningStartedAt = 0, reasoningFinishedAt = 0, reasoning = '';
       let reasoningElapsedMs = 0, reasoningSegmentAt: number | null = null;
       const duration = () => reasoningStartedAt ? Math.max(1, Math.round((reasoningElapsedMs
@@ -206,9 +214,9 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       const result = await run.execute(async () => {
         assertCurrent();
         const requestReserve = Number(fixedProfile.maxTokens || 0)
-          + (fundModeEnabled ? fundContextReserve({ now: now() })
-            : researchEnabled ? researchContextReserve({ fetchEnabled: fixedProfile.webFetchEnabled !== false, now: now(), userUrls: userResearchUrls })
-              : readOnlySetup ? readOnlyContextReserve(readOnlySetup) : 0);
+          + (fundModeEnabled ? fundContextReserve({ now: now() }) : 0)
+          + (legacyResearch ? researchContextReserve({ fetchEnabled: fixedProfile.webFetchEnabled !== false, now: now(), userUrls: userResearchUrls }) : 0)
+          + (readOnlySetup ? readOnlyContextReserve(readOnlySetup) : 0);
         const requestConversation = policy.isolated ? { messages: [submittedUser, assistant] } : conversation;
         let contextInput: PrepareInput = { question, selection: submittedUser.selection || null, attachments: submittedUser.attachments || [] };
         if (policy.prepareContext) {
@@ -293,42 +301,44 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           },
         };
         const pageSources = [...(policy.sources || []), ...readSourcesForPage(requestPage, favicon)];
+        const sourcesFor = (values: PageSource[]) => readOnlySetup ? mergeReadOnlySources(pageSources, values) : [...pageSources, ...values];
+        const onSources = (values: PageSource[]) => {
+          assertCurrent();
+          if (run.update({ sources: sourcesFor(values) })) repository.schedule(ref);
+        };
+        const onVisualEvidence = (summary: VisualContextSummary) => {
+          assertCurrent();
+          if (run.update({ visualContextSummary: summary })) repository.schedule(ref);
+        };
+        const onToolStart = () => {
+          if (readOnlySetup) pageToolStarted = true;
+          pauseReasoning();
+          run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() });
+        };
+        const toolRun = { runId: run.runId, signal: run.signal, deadlineAt: run.deadlineAt, phase: run.phase, assertCurrent };
         assertCurrent();
         const answerStartedAt = now();
         const runAnswerAttempt = (currentMessages: RequestMessages, requestIdPrefix = ''): Promise<AnswerResult> => (fundModeEnabled
-          ? (runFundResearchAnswer as unknown as (options: FundAnswerArguments) => Promise<AnswerResult>)({ connection: connection!, run, messages: currentMessages, createSession: fundTools!,
+          ? runFundResearchAnswer({ connection: connection!, run: toolRun, messages: currentMessages, createSession: fundTools!,
             hasPageContext: Boolean(requestPage?.text),
             skillId: submittedUser.fundSkillId || '',
             question,
-            contextWindow, maxTokens: fixedProfile.maxTokens, now, requestIdPrefix, ...callbacks,
-            onToolStart: () => { pauseReasoning(); run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() }); },
+            contextWindow, maxTokens: fixedProfile.maxTokens, now, requestIdPrefix, ...callbacks, onToolStart,
+            extraTools: readOnlySetup?.tools, extraInstructions: readOnlySetup?.instructions, extraReferenceData: readOnlySetup?.referenceData,
+            pageTarget: activePageTools?.target, supportsVision, initialVisualContextSummary, onVisualEvidence, onSources, recordDiagnostic,
             onFundMeta: ({ fundSources, fundCharts, fundSkillId }: Pick<AnswerResult, 'fundSources' | 'fundCharts' | 'fundSkillId'>) => {
-              run.assertCurrent();
+              assertCurrent();
               if (run.update({ fundMode: true, ...(fundSkillId ? { fundSkillId } : {}), fundSources, fundCharts })) repository.schedule(ref);
             } })
-          : researchEnabled
+          : legacyResearch
             ? (runResearchAnswer as unknown as (options: ResearchAnswerArguments) => Promise<AnswerResult>)({ connection: connection!, run, messages: currentMessages, createTools: researchTools!, contextWindow,
               maxTokens: fixedProfile.maxTokens, fetchEnabled: fixedProfile.webFetchEnabled !== false, userUrls: userResearchUrls, now, requestIdPrefix, ...callbacks,
-              onToolStart: () => { pauseReasoning(); run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() }); },
-              onSources: (values: PageSource[]) => {
-                run.assertCurrent();
-                if (run.update({ sources: [...pageSources, ...values] })) repository.schedule(ref);
-              } })
+              onToolStart, onSources })
             : readOnlySetup
-              ? runReadOnlyAnswerLoop({ ...readOnlySetup, connection: connection!,
-                run: { runId: run.runId, signal: run.signal, deadlineAt: run.deadlineAt, phase: run.phase, assertCurrent },
-                context: { pageTarget: activePageTools?.target, supportsVision: connection!.modelInfo.supportsVision === true },
+              ? runReadOnlyAnswerLoop({ ...readOnlySetup, connection: connection!, run: toolRun,
+                context: { pageTarget: activePageTools?.target, supportsVision },
                 messages: currentMessages, contextWindow, maxTokens: fixedProfile.maxTokens, now, requestIdPrefix, recordDiagnostic,
-                initialVisualContextSummary, ...callbacks,
-                onToolStart: () => {
-                  pageToolStarted = true;
-                  pauseReasoning();
-                  run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() });
-                },
-                onVisualEvidence: summary => {
-                  assertCurrent();
-                  if (run.update({ visualContextSummary: summary })) repository.schedule(ref);
-                } })
+                initialVisualContextSummary, ...callbacks, onToolStart, onVisualEvidence, onSources })
               : connection!.request({ requestId: `${requestIdPrefix}answer`, purpose: 'answer', messages: currentMessages, ...callbacks })
                 .then((content): AnswerResult => ({ content, sources: [] })));
         let result: AnswerResult;
@@ -350,12 +360,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         assertCurrent();
         const answerMs = Math.max(0, now() - answerStartedAt);
         pauseReasoning();
-        const sources = [...pageSources];
-        for (const source of result.sources) {
-          const duplicate = readOnlySetup ? sources.findIndex(page => page.url === source.url) : -1;
-          if (duplicate >= 0) sources[duplicate] = { ...sources[duplicate], ...source };
-          else sources.push(source);
-        }
+        const sources = sourcesFor(result.sources);
         if (requestPage && conversation.repository?.url === requestPage.url && !sources.some(source => source.url === requestPage.url)) {
           const repo = conversation.repository;
           sources.push({ title: `${repo.owner}/${repo.name}`, url: repo.url, domain: 'github.com', favicon: 'https://github.githubassets.com/favicons/favicon.svg' });
@@ -393,7 +398,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       }
       return result;
     } catch (error) { run.fail(friendlyError(error)); return null; }
-    finally { clearEvery(timer!); if (!modelRun) connection?.dispose(); }
+    finally { clearEvery(timer!); webTools?.dispose(); if (!modelRun) connection?.dispose(); }
   }
 
   function cancelSuggestions() {

@@ -241,9 +241,9 @@ export function createConversationService(deps: ConversationDependencies) {
     const summary = summarizeVisualContext(user.attachments);
     if (summary) repository.update(run.ref, { visualContextSummary: summary });
   }
-  function planPageTools(page: PageContext | null | undefined, run: TurnRun, fundMode: boolean, allowDeepReading: boolean) {
+  function planPageTools(page: PageContext | null | undefined, run: TurnRun, allowDeepReading: boolean) {
     const profile = profiles.get(run.runId);
-    return !fundMode && page && profile ? deps.pageReadTools?.({ page, profile, allowDeepReading }) ?? null : null;
+    return page && profile ? deps.pageReadTools?.({ page, profile, allowDeepReading }) ?? null : null;
   }
   function usesRepositoryTools(url: string | undefined, run: TurnRun) {
     const profile = profiles.get(run.runId);
@@ -251,7 +251,7 @@ export function createConversationService(deps: ConversationDependencies) {
   }
   async function prepareAutoVisual(question: string, page: PageContext, run: TurnRun, pageTools: PageReadToolPlan | null) {
     const directCapture = shouldAutoCaptureViewport(question, page) ? pageTools?.captureViewport : undefined;
-    if (!directCapture && pageTools?.tools.some(tool => tool.requiresVision)) return [];
+    if (!directCapture && pageTools) return [];
     // The routing model and capture have independent limits. Bound the whole
     // optional preparation too, including the separate PDF rendering path.
     const timeoutMs = 20000;
@@ -907,7 +907,7 @@ export function createConversationService(deps: ConversationDependencies) {
         if (target?.id && isReadablePageUrl(target.url)) {
           if (webSelection?.url && normalizePageUrl(webSelection.url) !== normalizePageUrl(target.url)) throw new Error('选中文字来自另一页面，请重新选择后发送。');
           const repositoryScope = readingPolicy.reason !== 'explicit-local';
-          const repositoryTools = repositoryScope && !fundMode && usesRepositoryTools(target.url, submissionOwner);
+          const repositoryTools = repositoryScope && usesRepositoryTools(target.url, submissionOwner);
           const repositoryQuestion = repositoryScope && Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
           const repository = repositoryQuestion && !repositoryTools;
           allowDeepReading &&= !repositoryQuestion;
@@ -942,7 +942,7 @@ export function createConversationService(deps: ConversationDependencies) {
         }
       }
       const visualPage = requestPage;
-      const pageTools = planPageTools(requestPage, submissionOwner, fundMode, allowDeepReading);
+      const pageTools = planPageTools(requestPage, submissionOwner, allowDeepReading);
       if (webSelection?.visuals?.length && !savedSelectedImages.length) {
         setAssistantPhase(earlyAssistantMessage, 'reading');
         const selectedImages = await captureSelectionVisuals({ selection: webSelection,
@@ -960,7 +960,7 @@ export function createConversationService(deps: ConversationDependencies) {
         if (webSelection.visualsTruncated) toast(`选区共有 ${webSelection.visualCount} 张图片，本轮读取前 ${webSelection.visuals.length} 张。`);
       }
       const mentionsVisual = needsAutoVisual(content, visualPage);
-      if (!researchEnabled && mentionsVisual && content && visualPage && !attachments.some((attachment) => attachment.type === 'image')) {
+      if (mentionsVisual && content && visualPage && !attachments.some((attachment) => attachment.type === 'image')) {
         const automatic = await prepareAutoVisual(content, visualPage, submissionOwner, pageTools);
         assertSubmission();
         if (automatic.length) {
@@ -1266,12 +1266,12 @@ export function createConversationService(deps: ConversationDependencies) {
         const retryVisualPage = conversation.pageContext;
         const retryContent = retained.user.displayContent || retained.user.content || '';
         const retryAttachments = retained.user.attachments || [];
-        if (target && retained.user.pageContextEnabled && !retained.user.researchEnabled) {
+        if (target && retained.user.pageContextEnabled) {
           const allowDeepReading = normalizeReadingOptions(retained.user.readingOptions).mode !== 'basic'
             && !(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(retryContent));
-          pageTools = planPageTools(retryVisualPage, submissionOwner, fundMode, allowDeepReading);
+          pageTools = planPageTools(retryVisualPage, submissionOwner, allowDeepReading);
         }
-        if (target && !retained.user.researchEnabled && needsAutoVisual(retryContent, retryVisualPage)
+        if (target && (pageTools || !retained.user.researchEnabled) && needsAutoVisual(retryContent, retryVisualPage)
           && retryContent && retryVisualPage && !retryAttachments.some(item => item.type === 'image')
           && typeof autoVisualAttachments === 'function') {
           const automatic = await prepareAutoVisual(retryContent, retryVisualPage, submissionOwner, pageTools);

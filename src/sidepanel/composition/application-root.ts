@@ -1,6 +1,5 @@
 import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, ProviderConfig, RequestProfile } from '../../types/domain.ts';
 import type { AgentSlot, ContextProviderDescriptor } from '../../types/slots.ts';
-import type { PageReadTools } from '../../types/tools.ts';
 import type { loadConversation as loadStoredConversation, saveConversationByStorage, updateConversationByStorage } from '../../utils/conversation-store.ts';
 import type { IllustrationPersistence } from '../features/illustration/illustration-lifecycle.ts';
 
@@ -254,16 +253,9 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     }
     return isImage ? generateImage(options) : chatService.generate(options);
   } };
-  const pageToolsEnabled = (profile: Pick<RequestProfile, 'webSearchEnabled'>) => !researchTools || profile.webSearchEnabled === false;
-  const configuredPageReadTools = !textOnly && pageReadTools ? Object.assign(
-    (options: Parameters<PageReadTools>[0]) => pageToolsEnabled(options.profile) ? pageReadTools(options) : null,
-    { supportsRepository(url: string | undefined, profile: Pick<RequestProfile, 'webSearchEnabled'>) {
-      return pageToolsEnabled(profile) && pageReadTools.supportsRepository?.(url, profile) === true;
-    } },
-  ) : undefined;
   const conversationService = createConversationService({ state, browser, agentSlot, runner, repository,
     modelGateway, replyService, ...observedPorts, pageCommands: pageCommands as ServiceDependencies['pageCommands'],
-    pageReadTools: configuredPageReadTools });
+    pageReadTools: textOnly ? undefined : pageReadTools });
   conversationService.subscribe(emit);
   const getIllustrationConfig = () => ({ ...state.config,
     selectedModelId: state.selectedModelId || state.config?.selectedModelId,

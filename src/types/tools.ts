@@ -32,8 +32,11 @@ export interface ReadOnlyToolDefinition<TArgs = unknown> {
   readonly description: string;
   readonly parameters: ToolParameterSchema;
   readonly access: 'read-only';
-  readonly scope: 'page' | 'repository' | 'site' | 'run';
+  readonly scope: 'page' | 'repository' | 'site' | 'web' | 'run';
   readonly requiresVision?: boolean;
+  readonly countsAgainstSearchBudget?: boolean;
+  readonly concurrentSafe?: boolean;
+  readonly strict?: true;
   readonly timeoutMs: number;
   readonly maxResultBytes: number;
   readonly cancellation: 'abort-signal';
@@ -46,6 +49,7 @@ export interface ReadOnlyToolDefinition<TArgs = unknown> {
 export interface LoopBudgetPolicy {
   readonly maxToolRounds: number;
   readonly maxToolCalls: number;
+  readonly maxSearches?: number;
   readonly maxImages: number;
   readonly toolTimeMs: number;
 }

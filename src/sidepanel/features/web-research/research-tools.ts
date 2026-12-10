@@ -1,4 +1,5 @@
 import type { ModelRun } from '../../../app/model-gateway.ts';
+import type { ToolParameterSchema } from '../../../types/tools.ts';
 import type { requestGatewayWebFetch, requestGatewayWebSearch, streamChatToolCompletion } from '../../../utils/llm-client.ts';
 
 export type ResearchToolCall = Awaited<ReturnType<typeof streamChatToolCompletion>>['toolCalls'][number];
@@ -55,6 +56,12 @@ type ReadToolResult = {
 export type ResearchToolResult = SearchToolResult | ReadToolResult;
 export type ValidatedToolArguments = { name: ToolName; value: string; fingerprint: string };
 type UnavailableRead = { httpStatus: number; redirectBlocked: boolean };
+type CallOptions = { signal?: AbortSignal; deadlineAt?: number };
+type Operation = { signal: AbortSignal; deadlineAt?: number };
+type ResearchToolSchema = { type: 'function'; function: { name: ToolName; description: string; strict: true; parameters: ToolParameterSchema } };
+export type ReadEvidence = Pick<ToolSource, 'title' | 'url' | 'capturedAt' | 'truncated'> & {
+  domain: string; favicon: string; readStatus: 'body' | 'search-summary'; readError?: 'upstream-unavailable';
+};
 type SearchRequestResult = { result: SearchPayload; fromPublicFallback: boolean };
 type FetchRequestResult = { result: Omit<FetchPayload, 'contentType' | 'pageStatus'> & { pageStatus?: number | null };
   fromPublicFallback: boolean };
@@ -90,7 +97,7 @@ export const RESEARCH_TOOL_CONTRACTS = freeze({
     cancellation: 'stop-waiting-and-abort-request; already-dispatched remote work may continue', retrySafe: true },
 });
 
-const TOOL_SCHEMAS = freeze([
+const TOOL_SCHEMAS = freeze<readonly ResearchToolSchema[]>([
   { type: 'function', function: { name: 'web_search',
     description: '搜索公开网页以获得当前或需要核实的事实。返回带来源标识的搜索摘要或正文，不自动读取每个网页。问题需要近期资料或明确要求联网时使用；请构造 2 至 5 个核心关键词的简洁查询（避免整句或多余精确引号），若某次查询返回 0 条结果，可精简/换词或切换中英文名称重试，随后根据资料缺口决定是否读取来源。',
     strict: true, parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: MAX_QUERY_CHARS, description: '具体搜索查询，优先 2 至 5 个核心关键词，保留所需日期或赛事等范围。' } }, required: ['query'], additionalProperties: false } } },
@@ -102,6 +109,14 @@ const TOOL_SCHEMAS = freeze([
 /** The preview and request budget share the exact enabled tool definitions. */
 export function researchToolSchemas(fetchEnabled = true) {
   return TOOL_SCHEMAS.filter(item => fetchEnabled || item.function.name !== 'read_webpage');
+}
+
+export function readEvidenceFor(source: ToolSource): ReadEvidence | null {
+  if (source.readStatus === 'unavailable' || source.readStatus === 'unread-user-link') return null;
+  const url = new URL(source.resolvedUrl || source.url);
+  return { title: source.title, url: url.href, domain: url.hostname, favicon: `${url.origin}/favicon.ico`,
+    capturedAt: source.capturedAt, readStatus: source.readStatus, truncated: source.truncated === true,
+    ...(source.readError === 'upstream-unavailable' ? { readError: source.readError } : {}) };
 }
 
 function error(code: string, message: string, name = 'Error') {
@@ -270,14 +285,16 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     if (deadlineAt !== undefined && now() >= deadlineAt) throw new DOMException('本轮检索超时。', 'TimeoutError');
   }
 
-  function request(purpose: 'web-search', fields: ResearchRequestFields): Promise<SearchRequestResult>;
-  function request(purpose: 'web-fetch', fields: ResearchRequestFields): Promise<FetchRequestResult>;
-  async function request(purpose: ResearchPurpose, fields: ResearchRequestFields) {
+  function request(purpose: 'web-search', fields: ResearchRequestFields, operation: Operation): Promise<SearchRequestResult>;
+  function request(purpose: 'web-fetch', fields: ResearchRequestFields, operation: Operation): Promise<FetchRequestResult>;
+  async function request(purpose: ResearchPurpose, fields: ResearchRequestFields, operation: Operation) {
     assertLive();
+    operation.signal.throwIfAborted();
     const child = new AbortController();
-    const abort = () => child.abort(controller.signal.reason);
-    controller.signal.addEventListener('abort', abort, { once: true });
-    const timeoutMs = Math.max(1, Math.min(TOOL_TIMEOUT_MS, deadlineAt === undefined ? Infinity : deadlineAt - now()));
+    const abort = () => child.abort(operation.signal.reason);
+    operation.signal.addEventListener('abort', abort, { once: true });
+    const expiresAt = operation.deadlineAt;
+    const timeoutMs = Math.max(1, Math.min(TOOL_TIMEOUT_MS, expiresAt === undefined ? Infinity : expiresAt - now()));
     const timer = setTimeout(() => child.abort(new DOMException('检索工具请求超时。', 'TimeoutError')), timeoutMs);
     try {
       assertLive();
@@ -285,7 +302,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       let fromPublicFallback = false;
       try {
         const pending = connection!.request({ requestId: `research-tool-${sessionId}-${++requestSequence}`,
-          purpose, ...fields, signal: child.signal, timeoutMs, ...(deadlineAt === undefined ? {} : { deadlineAt }) });
+          purpose, ...fields, signal: child.signal, timeoutMs, ...(expiresAt === undefined ? {} : { deadlineAt: expiresAt }) });
         result = await awaitWithAbort(pending, child.signal);
       } catch (failure) {
         child.signal.throwIfAborted();
@@ -296,7 +313,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         // The same child signal and timer cover the gateway and public fallback.
         // An absent endpoint is the only condition that may change provider.
         result = await awaitWithAbort(fallback((purpose === 'web-search' ? fields.query : fields.url)!,
-          { signal: child.signal, maxResults: fields.maxResults, deadlineAt }), child.signal);
+          { signal: child.signal, maxResults: fields.maxResults, deadlineAt: expiresAt }), child.signal);
         fromPublicFallback = true;
       }
       child.signal.throwIfAborted();
@@ -304,7 +321,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       return { result, fromPublicFallback };
     } finally {
       clearTimeout(timer);
-      controller.signal.removeEventListener('abort', abort);
+      operation.signal.removeEventListener('abort', abort);
     }
   }
 
@@ -322,8 +339,9 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     delivered.set(source.sourceId, structuredClone(source));
   }
 
-  async function search(query: string): Promise<SearchToolResult> {
-    const { result: payload } = await request('web-search', { query, maxResults: MAX_SEARCH_RESULTS });
+  async function search(query: string, operation: Operation): Promise<SearchToolResult> {
+    const { result: payload } = await request('web-search', { query, maxResults: MAX_SEARCH_RESULTS }, operation);
+    operation.signal.throwIfAborted();
     assertLive();
     if (payload?.ok === false || !Array.isArray(payload?.results)) throw error('ERR_RESEARCH_TOOL_EMPTY', '搜索服务返回了无效结果。');
     const entries: { record: ToolSource; isNew: boolean }[] = [], seen = new Set();
@@ -373,8 +391,9 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     return result;
   }
 
-  async function read(sourceId: string): Promise<ReadToolResult> {
+  async function read(sourceId: string, operation: Operation): Promise<ReadToolResult> {
     assertLive();
+    operation.signal.throwIfAborted();
     const source = byId.get(sourceId);
     if (!source) throw error('ERR_RESEARCH_TOOL_SOURCE', '只能读取本轮搜索已返回的来源。');
     if (source.readStatus === 'body' && !source.truncated) {
@@ -403,8 +422,9 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       };
     };
     let fetched, fromPublicFallback;
-    try { ({ result: fetched, fromPublicFallback } = await request('web-fetch', { url: source.url })); }
+    try { ({ result: fetched, fromPublicFallback } = await request('web-fetch', { url: source.url }, operation)); }
     catch (failure) {
+      operation.signal.throwIfAborted();
       assertLive();
       if (['AbortError', 'TimeoutError'].includes((failure as ResearchFailure)?.name) || [401, 429].includes((failure as ResearchFailure)?.status)) throw failure;
       const redirectBlocked = (failure as ResearchFailure)?.code === PUBLIC_RESEARCH_REDIRECT_ERROR;
@@ -426,6 +446,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       publishSource(result.source);
       return result;
     }
+    operation.signal.throwIfAborted();
     assertLive();
     if (fetched?.ok === false || (Number(fetched?.pageStatus) >= 400)) {
       if (source.userProvided) {
@@ -495,20 +516,26 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     return args;
   }
 
-  function execute(call: ResearchToolCall): Promise<ResearchToolResult> {
+  function execute(call: ResearchToolCall, options: CallOptions = {}): Promise<ResearchToolResult> {
     try {
+      const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+      signal.throwIfAborted();
+      const expiresAt = Math.min(deadlineAt ?? Infinity, options.deadlineAt ?? Infinity);
+      const operation: Operation = { signal, ...(Number.isFinite(expiresAt) ? { deadlineAt: expiresAt } : {}) };
+      if (now() >= expiresAt) throw new DOMException('本轮检索超时。', 'TimeoutError');
       const { name, value, fingerprint } = validate(call);
       const previous = calls.get(call.id);
-      if (previous) return previous.promise;
+      if (previous) return options.signal ? awaitWithAbort(previous.promise, signal) : previous.promise;
       let promise = operations.get(fingerprint);
       if (promise && name === 'read_webpage') {
         promise = promise.then(result => {
           assertLive();
+          signal.throwIfAborted();
           const latest = byId.get(value);
           // New commands may reuse a complete body acquired after an outage.
           // The original call ID keeps its original result, with no HTTP replay.
           return result.ok === false && result.code === 'ERR_RESEARCH_SOURCE_UNAVAILABLE'
-            && latest?.readStatus === 'body' && !latest.truncated ? read(value) : result;
+            && latest?.readStatus === 'body' && !latest.truncated ? read(value, operation) : result;
         });
         operations.set(fingerprint, promise);
       }
@@ -516,11 +543,11 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         if (count >= maxCalls || (name === 'web_search' && searchCount >= maxSearches)) throw error('ERR_RESEARCH_TOOL_LIMIT', '本轮检索工具调用次数已达到预算。');
         count += 1;
         if (name === 'web_search') searchCount += 1;
-        promise = Promise.resolve().then<ResearchToolResult>(() => { assertLive(); return name === 'web_search' ? search(value) : read(value); });
+        promise = Promise.resolve().then<ResearchToolResult>(() => { assertLive(); return name === 'web_search' ? search(value, operation) : read(value, operation); });
         operations.set(fingerprint, promise);
       }
       calls.set(call.id, { fingerprint, promise });
-      return promise;
+      return options.signal ? awaitWithAbort(promise, signal) : promise;
     } catch (failure) { return Promise.reject(failure); }
   }
 

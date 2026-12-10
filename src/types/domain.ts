@@ -36,6 +36,11 @@ export interface PageSource extends PageTarget {
   url: string;
   title?: string;
   domain?: string;
+  favicon?: string;
+  requestedUrl?: string;
+  readStatus?: 'body' | 'search-summary';
+  readError?: 'upstream-unavailable';
+  truncated?: boolean;
   kind?: string;
   bodyStatus?: 'read' | 'unavailable';
   capturedAt?: string;

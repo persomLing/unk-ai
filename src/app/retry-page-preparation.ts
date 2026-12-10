@@ -122,7 +122,7 @@ export function createRetryPagePreparation({
     const content = question.displayContent || question.content || '';
     const readingPolicy = readingPolicyForRetry(question);
     const repositoryScope = readingPolicy.reason !== 'explicit-local';
-    const repositoryTools = repositoryScope && owner && !question.fundMode && !question.researchEnabled && usesRepositoryTools?.(target.url, owner);
+    const repositoryTools = repositoryScope && owner && usesRepositoryTools?.(target.url, owner);
     const repositoryQuestion = repositoryScope && Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
     const repository = repositoryQuestion && !repositoryTools;
     let page: PageContext | null = await preparePageReading(content, {

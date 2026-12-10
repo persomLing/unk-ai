@@ -1,5 +1,9 @@
 import type { ModelRun } from '../../../app/model-gateway.ts';
+import type { ReadOnlyToolResult } from '../../../app/readonly-answer-loop.ts';
 import type { TurnRun } from '../../../app/turn-runner.ts';
+import type { PageSource, PageTarget, VisualContextSummary } from '../../../types/domain.ts';
+import type { ReadOnlyToolDefinition, ToolExecutionOutcome } from '../../../types/tools.ts';
+import type { DiagnosticInput } from '../../../utils/diagnostic-schema.ts';
 import type { TokenMessage } from '../../../utils/token-usage.ts';
 import type { FundMcpTool, FundModeConfig } from './fund-mode-config.ts';
 import type { FundToolSchema } from './fund-tool-registry.ts';
@@ -37,9 +41,13 @@ interface FundToolSessionOptions {
 
 type FundSources = { tool: string; label: string; cached: boolean; ok: boolean; durationMs: number }[];
 type FundMeta = { fundSources: FundSources; fundCharts: ChartImage[]; fundSkillId: string };
+type PlannedCall = { call: ToolCall; name: string; budgetReason: string } & (
+  { kind: 'fund'; args: ToolArgs; fingerprint: string }
+  | { kind: 'extra'; tool: ReadOnlyToolDefinition; execute: () => Promise<ToolExecutionOutcome> }
+);
 interface FundAnswerOptions {
   connection: Pick<ModelRun, 'request'>;
-  run: Pick<TurnRun, 'assertCurrent' | 'signal' | 'phase' | 'deadlineAt'>;
+  run: Pick<TurnRun, 'assertCurrent' | 'signal' | 'phase' | 'deadlineAt'> & Partial<Pick<TurnRun, 'runId'>>;
   messages: readonly TokenMessage[];
   createSession?: typeof createFundToolSession;
   hasPageContext?: boolean;
@@ -52,6 +60,15 @@ interface FundAnswerOptions {
   toolBudgetMs?: number;
   now?: () => number;
   requestIdPrefix?: string;
+  extraTools?: readonly ReadOnlyToolDefinition[];
+  extraInstructions?: string;
+  extraReferenceData?: string;
+  pageTarget?: PageTarget;
+  supportsVision?: boolean;
+  initialVisualContextSummary?: VisualContextSummary;
+  onVisualEvidence?(summary: VisualContextSummary): void;
+  onSources?(sources: PageSource[]): void;
+  recordDiagnostic?: (event: DiagnosticInput) => unknown;
   onDelta?(delta: string, full: string): void;
   onReasoning?(delta: string, full: string): void;
   onFundMeta?(meta: FundMeta): void;
@@ -59,7 +76,11 @@ interface FundAnswerOptions {
 }
 
 import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { availableReadOnlyTools, createReadOnlyEvidence, insertReadOnlyReference, mayRunWebInParallel, readOnlyBudgetFor,
+  readOnlyBudgetNotice, readOnlyInstructions, readOnlyToolSchema, shrinkReadOnlyToolResult } from '../../../app/readonly-answer-loop.ts';
+import { createReadOnlyToolExecutor, toolResultJson } from '../../../app/tool-executor.ts';
 import { READING_STYLE_PROMPT } from '../../../utils/context.ts';
+import { PAGE_VISUAL_LIMIT } from '../../../utils/page-visual-context.ts';
 import { estimateRequestTokens, inputTokenBudget } from '../../../utils/token-usage.ts';
 import {
   createYingmiMcpClient,
@@ -149,7 +170,7 @@ function expandLocalChartTokens(text: string, charts: LocalChart[] = []) {
   return text.replace(/\[\[chart:([a-z0-9-]+)\]\]/gi, (full, id) => byId.get(id) || full);
 }
 
-function requestCost(messages: readonly TokenMessage[], tools: readonly FundToolSchema[]) {
+function requestCost(messages: readonly TokenMessage[], tools: readonly unknown[]) {
   return estimateRequestTokens({ messages, tools }).used;
 }
 
@@ -178,7 +199,7 @@ export function fundContextReserve({ now = Date.now() } = {}) {
   return estimateRequestTokens({ messages: sampleMessages, tools: [discoverToolsSchema()] }).used + 3600;
 }
 
-function fitFundToolContext(messages: TokenMessage[], tools: FundToolSchema[], budget: number) {
+function fitFundToolContext(messages: TokenMessage[], tools: readonly unknown[], budget: number, readOnlyMessages: ReadonlySet<TokenMessage>) {
   while (requestCost(messages, tools) > budget) {
     let largest: (TokenMessage & { content: string }) | null = null;
     for (const message of messages) {
@@ -190,6 +211,10 @@ function fitFundToolContext(messages: TokenMessage[], tools: FundToolSchema[], b
     }
     if (!largest) {
       throw new Error('基金工具返回资料超过模型上下文容量，请精简问题或调大上下文窗口。');
+    }
+    if (readOnlyMessages.has(largest)) {
+      shrinkReadOnlyToolResult(largest);
+      continue;
     }
     try {
       const parsed = JSON.parse(largest.content);
@@ -546,6 +571,7 @@ export async function createFundToolSession({
     endpoint: mcpClient.endpoint,
     totalToolCount: allTools.length,
     getTools,
+    knownToolNames: () => [...allByName.keys(), DISCOVER_TOOLS_NAME, PORTFOLIO_MATH_TOOL_NAME, FUND_METRICS_MATH_TOOL_NAME, LOCAL_RENDER_ECHART_TOOL],
     isAllowed,
     fingerprint,
     isCached,
@@ -574,6 +600,15 @@ export async function runFundResearchAnswer({
   toolBudgetMs = DEFAULT_TOOL_BUDGET_MS,
   now = Date.now,
   requestIdPrefix = '',
+  extraTools = [],
+  extraInstructions = '',
+  extraReferenceData,
+  pageTarget,
+  supportsVision = false,
+  initialVisualContextSummary,
+  onVisualEvidence,
+  onSources,
+  recordDiagnostic,
   onDelta,
   onReasoning,
   onFundMeta,
@@ -614,11 +649,20 @@ export async function runFundResearchAnswer({
   const systemPrompt = buildFundModeSystemPrompt({ now: now(), hasPageContext, skillId: resolvedSkillId });
   const systemMessage = { role: 'system', content: '' };
   const history: TokenMessage[] = [systemMessage, ...nonSystemMessages];
+  const offeredExtras = extraTools.filter(tool => !tool.requiresVision || supportsVision);
+  const byExtraName = new Map(offeredExtras.map(tool => [tool.name, tool]));
+  const hasWebSearch = offeredExtras.some(tool => tool.countsAgainstSearchBudget);
+  const evidence = createReadOnlyEvidence({ initialVisualContextSummary, maxImages: supportsVision ? PAGE_VISUAL_LIMIT : 0, onSources, onVisualEvidence });
+  const readOnlyMessages = new Set<TokenMessage>();
+  let extras: ReturnType<typeof createReadOnlyToolExecutor> | undefined;
+  const readOnlySchemas = () => extras ? availableReadOnlyTools(offeredExtras, extras, evidence.remainingImages()).map(readOnlyToolSchema) : [];
   const syncSystemPrompt = (roundNum: number, isExhausted: boolean) => {
     systemMessage.content = [
       baseSystemContent,
       systemPrompt,
       budgetInstructions(remoteCallsUsed, roundNum, isExhausted, { maxToolRounds, maxRemoteCalls }),
+      ...(extras ? [readOnlyInstructions(extraInstructions), readOnlyBudgetNotice({ calls: isExhausted || !extras.remainingToolMs() ? 0 : extras.remainingCalls(),
+        images: isExhausted ? 0 : evidence.remainingImages(), searches: hasWebSearch ? isExhausted ? 0 : extras.remainingSearches() : undefined })] : []),
     ].filter(Boolean).join('\n\n');
   };
 
@@ -638,9 +682,19 @@ export async function runFundResearchAnswer({
   const executedFingerprints = new Set();
 
   try {
+    run.assertCurrent();
+    if (offeredExtras.length) {
+      const reservedNames = [...(session.knownToolNames?.() ?? []), ...session.getTools().map(tool => tool.function.name),
+        ...offeredExtras.filter(tool => session.isAllowed(tool.name)).map(tool => tool.name)];
+      extras = createReadOnlyToolExecutor({ tools: offeredExtras, reservedNames, budget: readOnlyBudgetFor(offeredExtras), now, recordDiagnostic,
+        context: { runId: run.runId ?? 'fund', signal: toolController.signal, deadlineAt: run.deadlineAt, pageTarget, supportsVision } });
+      insertReadOnlyReference(history, extraReferenceData);
+    }
     for (let round = 0; round <= maxToolRounds; round++) {
       run.assertCurrent();
-      const available = session.getTools();
+      const fundTools = session.getTools();
+      extras?.assertNoNameConflicts(fundTools.map(tool => tool.function.name));
+      const available = [...fundTools, ...readOnlySchemas()];
       const timeExhausted = Number.isFinite(remainingToolMs) && remainingToolMs <= 0;
       const exhausted = forceFinal
         || round === maxToolRounds
@@ -649,7 +703,8 @@ export async function runFundResearchAnswer({
         || !available.length;
       const tools = exhausted ? [] : available;
       syncSystemPrompt(round, exhausted);
-      fitFundToolContext(history, tools, budget);
+      fitFundToolContext(history, tools, budget, readOnlyMessages);
+      evidence.syncSources();
 
       run.phase('waiting-model');
       const prefix = content;
@@ -665,7 +720,7 @@ export async function runFundResearchAnswer({
         const attemptTools = retryForceFinal ? [] : tools;
         if (retryForceFinal) {
           syncSystemPrompt(round, true);
-          fitFundToolContext(history, attemptTools, budget);
+          fitFundToolContext(history, attemptTools, budget, readOnlyMessages);
         }
         let attemptContent = '';
         let attemptReasoning = '';
@@ -750,18 +805,26 @@ export async function runFundResearchAnswer({
           content = expanded;
           onDelta?.('', content);
         }
-        return { content, reasoning, sources: [] as [], fundSources, fundCharts, fundSkillId: resolvedSkillId };
+        return { content, reasoning, ...evidence.result(), fundSources, fundCharts, fundSkillId: resolvedSkillId };
       }
 
       const ids = new Set();
-      const validated = calls.map(call => {
+      const validated = calls.map((call): PlannedCall => {
         const name = call?.function?.name;
-        if (!call?.id || ids.has(call.id) || !session.isAllowed(name)) {
+        const extraTool = byExtraName.get(name);
+        if (!call?.id || ids.has(call.id) || !extraTool && !session.isAllowed(name)) {
           throw new Error(`模型请求了未开放的基金工具：${name || '未知'}`);
         }
         ids.add(call.id);
+        if (extraTool && extras) {
+          const execute = extraTool.requiresVision && !evidence.remainingImages()
+            ? async () => ({ ok: false, payload: {}, errorCode: 'TOOL_UNAVAILABLE' })
+            : extras.prepare(name, typeof call.function.arguments === 'string' ? call.function.arguments : JSON.stringify(call.function.arguments ?? {}));
+          return { kind: 'extra', call, name, tool: extraTool, execute, budgetReason: '' };
+        }
         const args = parseToolArgs(call);
         return {
+          kind: 'fund',
           call,
           name,
           args,
@@ -773,6 +836,7 @@ export async function runFundResearchAnswer({
       let plannedRemote = remoteCallsUsed;
       const plannedFingerprints = new Set(roundResults.keys());
       for (const entry of validated) {
+        if (entry.kind === 'extra') continue;
         const isFree = entry.name === DISCOVER_TOOLS_NAME
           || entry.name === PORTFOLIO_MATH_TOOL_NAME
           || entry.name === FUND_METRICS_MATH_TOOL_NAME
@@ -797,7 +861,8 @@ export async function runFundResearchAnswer({
       });
 
       const executable = validated.filter(entry => !entry.budgetReason);
-      const hasNewWork = executable.some(entry => !executedFingerprints.has(entry.fingerprint));
+      const hasNewFundWork = executable.some(entry => entry.kind === 'fund' && !executedFingerprints.has(entry.fingerprint));
+      const startingExtraCalls = extras?.remainingCalls();
       if (executable.length) {
         onToolStart?.();
         const progressLabel = executable.length === 1
@@ -806,9 +871,19 @@ export async function runFundResearchAnswer({
         run.phase('web-research', progressLabel);
       }
 
-      for (let index = 0; index < validated.length; index += MAX_BATCH_CONCURRENCY) {
+      const extraResults: ReadOnlyToolResult[] = [];
+      for (let index = 0; index < validated.length;) {
         run.assertCurrent();
-        const batch = validated.slice(index, index + MAX_BATCH_CONCURRENCY);
+        const first = validated[index]!;
+        let end = index + 1;
+        if (first.kind === 'fund') {
+          while (end < validated.length && end - index < MAX_BATCH_CONCURRENCY && validated[end]!.kind === 'fund') end++;
+        } else if (mayRunWebInParallel(first.tool)) {
+          const next = validated[end];
+          if (next?.kind === 'extra' && mayRunWebInParallel(next.tool)) end++;
+        }
+        const batch = validated.slice(index, end);
+        index = end;
         if (Number.isFinite(remainingToolMs) && remainingToolMs <= 0) {
           for (const entry of batch) {
             if (!entry.budgetReason && entry.name !== DISCOVER_TOOLS_NAME) entry.budgetReason = 'time-limit';
@@ -831,10 +906,13 @@ export async function runFundResearchAnswer({
           batchResults = await awaitWithAbort(Promise.all(batch.map(async entry => {
             run.assertCurrent();
             if (entry.budgetReason) return null;
+            if (entry.kind === 'extra') return { kind: 'extra' as const, outcome: await entry.execute() };
             if (roundResults.has(entry.fingerprint)) {
-              return roundResults.get(entry.fingerprint);
+              return { kind: 'fund' as const, outcome: roundResults.get(entry.fingerprint)! };
             }
             const outcome = await session.execute(entry.name, entry.args, { signal: toolController.signal });
+            run.assertCurrent();
+            toolController.signal.throwIfAborted();
             executedFingerprints.add(entry.fingerprint);
             if (!outcome.local && !outcome.cached) {
               remoteCallsUsed++;
@@ -842,7 +920,7 @@ export async function runFundResearchAnswer({
             if (outcome.ok && !outcome.local) {
               roundResults.set(entry.fingerprint, { ...outcome, cached: true, durationMs: 0 });
             }
-            return outcome;
+            return { kind: 'fund' as const, outcome };
           })), toolController.signal);
         } finally {
           if (timer !== null) clearTimeout(timer);
@@ -854,8 +932,8 @@ export async function runFundResearchAnswer({
         run.assertCurrent();
         for (let offset = 0; offset < batch.length; offset++) {
           const entry = batch[offset]!;
-          const outcome = batchResults[offset];
-          if (entry.budgetReason || !outcome) {
+          const executed = batchResults[offset];
+          if (entry.budgetReason || !executed) {
             history.push({
               role: 'tool',
               tool_call_id: entry.call.id,
@@ -863,6 +941,14 @@ export async function runFundResearchAnswer({
             });
             continue;
           }
+          if (executed.kind === 'extra') {
+            const message: ReadOnlyToolResult['message'] = { role: 'tool', tool_call_id: entry.call.id, content: toolResultJson(executed.outcome) };
+            history.push(message);
+            readOnlyMessages.add(message);
+            extraResults.push({ message, outcome: executed.outcome });
+            continue;
+          }
+          const { outcome } = executed;
           history.push({
             role: 'tool',
             tool_call_id: entry.call.id,
@@ -888,7 +974,16 @@ export async function runFundResearchAnswer({
           onFundMeta?.({ fundSources: [...fundSources], fundCharts: [...fundCharts], fundSkillId: resolvedSkillId });
         }
       }
-      if (!hasNewWork && executable.length) {
+      if (extraResults.length) {
+        const nextFundTools = session.getTools();
+        extras?.assertNoNameConflicts(nextFundTools.map(tool => tool.function.name));
+        const nextTools = forceFinal || round + 1 >= maxToolRounds || remoteCallsUsed >= maxRemoteCalls || remainingToolMs <= 0
+          ? [] : [...nextFundTools, ...readOnlySchemas()];
+        fitFundToolContext(history, nextTools, budget, readOnlyMessages);
+        evidence.publish(history, extraResults, nextTools, budget);
+      }
+      const hasNewExtraWork = extras?.remainingCalls() !== startingExtraCalls;
+      if (!hasNewFundWork && !hasNewExtraWork && executable.length) {
         stalledRounds++;
         if (stalledRounds >= MAX_STALLED_ROUNDS) forceFinal = true;
       } else {
@@ -897,6 +992,7 @@ export async function runFundResearchAnswer({
     }
     throw new Error('基金研究工具循环未返回完整回答，请重试。');
   } finally {
+    toolController.abort();
     session.dispose();
     run.signal.removeEventListener('abort', cancel);
   }
