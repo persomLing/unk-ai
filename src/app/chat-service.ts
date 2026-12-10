@@ -1,5 +1,7 @@
-import type { BackgroundAssistantSnapshot, Conversation, Message, PageSource, RequestProfile, TurnRef } from '../types/domain.ts';
+import type { BackgroundAssistantSnapshot, Conversation, Message, PageSource, RequestProfile, TurnRef, VisualContextSummary } from '../types/domain.ts';
 import type { PageCommandDescriptor } from '../types/slots.ts';
+import type { PageReadToolPlan } from '../types/tools.ts';
+import type { DiagnosticInput } from '../utils/diagnostic-schema.ts';
 import type { createConversationRepository } from './conversation-repository.ts';
 import type { createTurnRunner } from './turn-runner.ts';
 import type { createModelGateway } from './model-gateway.ts';
@@ -30,6 +32,7 @@ type GenerateOptions = {
   run?: Run;
   modelRun?: ModelRun;
   favicon?: string;
+  pageTools?: PageReadToolPlan | null;
   assertOwner?: () => void;
 };
 type ChatDependencies = {
@@ -39,6 +42,7 @@ type ChatDependencies = {
   contextAssembler?: ReturnType<typeof createContextAssembler> | null;
   researchTools?: ResearchToolSession | null;
   fundTools?: FundToolSession | null;
+  recordDiagnostic?: (event: DiagnosticInput) => unknown;
   replyPolicyFor?: (user: Message) => ChatPolicy;
   suggestionsEnabled?: () => boolean;
   onSuggestionTask?: (task: Promise<void>) => void;
@@ -50,6 +54,7 @@ type ChatDependencies = {
 type AnswerResult = {
   content: string;
   sources: (PageSource & { favicon?: string; domain?: string })[];
+  visualContextSummary?: VisualContextSummary;
   fundSkillId?: string;
   fundSources?: unknown[];
   fundCharts?: unknown[];
@@ -82,7 +87,10 @@ import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features
 import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.ts';
 import { appendProviderContext, requiredContextReserve } from './context-request.ts';
 import { awaitWithAbort } from '../utils/abortable.ts';
+import { assertPageTarget } from '../utils/page-target.ts';
+import { summarizeVisualContext } from '../utils/page-visual-context.ts';
 import { ContextProviderError } from './context-assembler.ts';
+import { readOnlyContextReserve, runReadOnlyAnswerLoop } from './readonly-answer-loop.ts';
 export { appendProviderContext } from './context-request.ts';
 
 function friendlyError<T>(error: T): T | Error {
@@ -96,6 +104,7 @@ function friendlyError<T>(error: T): T | Error {
 export function createChatService({ repository, runner, modelGateway, contextAssembler,
   researchTools = null,
   fundTools = null,
+  recordDiagnostic,
   replyPolicyFor = () => ({}),
   suggestionsEnabled = () => true,
   onSuggestionTask = () => {},
@@ -139,7 +148,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
   }
 
   async function executeGeneration({ conversation, assistant, profile, contextWindow, run, modelRun,
-    favicon = '', assertOwner = () => {} }: GenerateOptions & { run: Run }): Promise<GeneratedReply | null> {
+    favicon = '', pageTools, assertOwner = () => {} }: GenerateOptions & { run: Run }): Promise<GeneratedReply | null> {
     let connection: ModelRun | undefined, timer: ReturnType<typeof setInterval> | null = null;
     try {
       if (disposed) { run.cancel(); return null; }
@@ -172,6 +181,14 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       const question = user.displayContent || user.content || '';
       const userResearchUrls = researchEnabled && fixedProfile.webFetchEnabled !== false ? extractUserPublicUrls(question) : [];
       connection = modelRun || modelGateway.createRun({ runId: run.runId, profile: fixedProfile, signal: run.signal, deadlineAt: run.deadlineAt });
+      const initialVisualContextSummary = submittedUser.includeVisual ? summarizeVisualContext(submittedUser.attachments) : undefined;
+      const hasViewport = initialVisualContextSummary?.items.some(item => item.kind === 'viewport');
+      const activePageTools = !fundModeEnabled && !researchEnabled && !submittedUser.fundMode && !submittedUser.pageCommand
+        && submittedUser.pageContextEnabled === true && requestPage ? pageTools : null;
+      if (activePageTools) assertPageTarget(activePageTools.target, requestPage!);
+      const readOnlyTools = activePageTools?.tools.filter(tool => (!tool.requiresVision || connection!.modelInfo.supportsVision === true)
+        && (!hasViewport || tool.name !== 'capture_page_viewport')) ?? [];
+      const readOnlySetup = activePageTools && readOnlyTools.length ? { tools: readOnlyTools, instructions: activePageTools.instructions } : null;
       let reasoningStartedAt = 0, reasoningFinishedAt = 0, reasoning = '';
       let reasoningElapsedMs = 0, reasoningSegmentAt: number | null = null;
       const duration = () => reasoningStartedAt ? Math.max(1, Math.round((reasoningElapsedMs
@@ -189,7 +206,8 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         assertCurrent();
         const requestReserve = Number(fixedProfile.maxTokens || 0)
           + (fundModeEnabled ? fundContextReserve({ now: now() })
-            : researchEnabled ? researchContextReserve({ fetchEnabled: fixedProfile.webFetchEnabled !== false, now: now(), userUrls: userResearchUrls }) : 0);
+            : researchEnabled ? researchContextReserve({ fetchEnabled: fixedProfile.webFetchEnabled !== false, now: now(), userUrls: userResearchUrls })
+              : readOnlySetup ? readOnlyContextReserve(readOnlySetup) : 0);
         const requestConversation = policy.isolated ? { messages: [submittedUser, assistant] } : conversation;
         let contextInput: PrepareInput = { question, selection: submittedUser.selection || null, attachments: submittedUser.attachments || [] };
         if (policy.prepareContext) {
@@ -254,7 +272,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         timer = every(() => {
           if (reasoningSegmentAt !== null) run.update({ reasoningSeconds: duration() });
         }, 1000);
-        let receivedOutput = false;
+        let receivedOutput = false, pageToolStarted = false;
         const callbacks = {
           onDelta: (_delta: string, full: string) => {
             if (!full) return;
@@ -295,14 +313,30 @@ export function createChatService({ repository, runner, modelGateway, contextAss
                 run.assertCurrent();
                 if (run.update({ sources: [...pageSources, ...values] })) repository.schedule(ref);
               } })
-            : connection!.request({ requestId: `${requestIdPrefix}answer`, purpose: 'answer', messages: currentMessages, ...callbacks })
-              .then((content): AnswerResult => ({ content, sources: [] })));
+            : readOnlySetup
+              ? runReadOnlyAnswerLoop({ ...readOnlySetup, connection: connection!,
+                run: { runId: run.runId, signal: run.signal, deadlineAt: run.deadlineAt, phase: run.phase, assertCurrent },
+                context: { pageTarget: activePageTools?.target, supportsVision: connection!.modelInfo.supportsVision === true },
+                messages: currentMessages, contextWindow, maxTokens: fixedProfile.maxTokens, now, requestIdPrefix, recordDiagnostic,
+                initialVisualContextSummary, ...callbacks,
+                onToolStart: () => {
+                  pageToolStarted = true;
+                  pauseReasoning();
+                  run.update({ reasoningFinishedAt: reasoningFinishedAt || undefined, reasoningSeconds: duration() });
+                },
+                onVisualEvidence: summary => {
+                  assertCurrent();
+                  if (run.update({ visualContextSummary: summary })) repository.schedule(ref);
+                } })
+              : connection!.request({ requestId: `${requestIdPrefix}answer`, purpose: 'answer', messages: currentMessages, ...callbacks })
+                .then((content): AnswerResult => ({ content, sources: [] })));
         let result: AnswerResult;
         try {
           result = await runAnswerAttempt(messages, '');
         } catch (error) {
           assertCurrent();
-          if ((error as Error & { code: string } | null | undefined)?.code !== 'ERR_MODEL_CONTEXT_LENGTH' || receivedOutput || policy.isolated) throw error;
+          if ((error as Error & { code: string } | null | undefined)?.code !== 'ERR_MODEL_CONTEXT_LENGTH'
+            || receivedOutput || pageToolStarted || policy.isolated) throw error;
           run.phase('compressing', '上下文超出模型上限，正在整理较早记录…');
           const compacted = await compress(conversation, assistant.id, { manual: true, signal: run.signal,
             profile: fixedProfile, modelRun: connection, reserveTokens: baseReserve, contextWindow, page: requestPage });
@@ -315,7 +349,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         assertCurrent();
         const answerMs = Math.max(0, now() - answerStartedAt);
         pauseReasoning();
-        const sources = [...pageSources, ...result.sources];
+        const sources = [...pageSources, ...result.sources.filter(source => !readOnlySetup || !pageSources.some(page => page.url === source.url))];
         if (requestPage && conversation.repository?.url === requestPage.url && !sources.some(source => source.url === requestPage.url)) {
           const repo = conversation.repository;
           sources.push({ title: `${repo.owner}/${repo.name}`, url: repo.url, domain: 'github.com', favicon: 'https://github.githubassets.com/favicons/favicon.svg' });
@@ -338,6 +372,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           : null;
         return { content: formatContent(result.content), reasoning, reasoningSeconds: duration(), sources,
           pageSource: pageSourceFor(requestPage),
+          ...(result.visualContextSummary ? { visualContextSummary: result.visualContextSummary } : {}),
           ...(providerTokenUsage ? { tokenUsage: providerTokenUsage } : {}),
           ...(fundModeEnabled ? {
             fundMode: true,

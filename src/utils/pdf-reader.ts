@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy, PDFPageProxy, getDocument } from 'pdfjs-dist';
 import type { CanvasDocument, CanvasSurface } from './canvas-surface.ts';
+import { VISUAL_THUMB_MAX_EDGE, visualThumbnailDataUrl } from './page-visual-context.ts';
 
 interface PdfTextItem {
   str?: string;
@@ -33,6 +34,7 @@ interface PdfRenderOptions {
   maxPages?: number;
   maxEdge?: number;
   maxTotalBytes?: number;
+  includeThumbnails?: boolean;
   signal?: AbortSignal;
   readBytesImpl?: typeof readPdfBytes;
   openDocumentImpl?: typeof openPdfDocument;
@@ -41,6 +43,7 @@ interface PdfRenderOptions {
 
 interface PdfPageImage {
   dataUrl: string;
+  thumbnailDataUrl?: string;
   pageNumber: number;
   width: number;
   height: number;
@@ -518,10 +521,34 @@ function dataUrlByteLength(dataUrl: string): number {
   return Math.floor((dataUrl.length - comma - 1) * 0.75);
 }
 
+function pdfRenderCanvas(width: number, height: number, createCanvas: PdfRenderOptions['createCanvas']): CanvasSurface {
+  const canvas = createCanvas ? createCanvas(width, height)
+    : (globalThis as typeof globalThis & { document?: CanvasDocument }).document?.createElement?.('canvas') as CanvasSurface | undefined;
+  if (!canvas) throw new Error('当前环境无法创建 PDF 渲染画布。');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+function pdfPageThumbnail(source: CanvasSurface, createCanvas: PdfRenderOptions['createCanvas']): string | undefined {
+  try {
+    const scale = Math.min(1, VISUAL_THUMB_MAX_EDGE / Math.max(source.width, source.height));
+    const canvas = pdfRenderCanvas(Math.max(1, Math.round(source.width * scale)), Math.max(1, Math.round(source.height * scale)), createCanvas);
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.drawImage(source, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.82, 0.6, 0.4]) {
+      const thumbnail = visualThumbnailDataUrl(canvas.toDataURL?.('image/jpeg', quality));
+      if (thumbnail) return thumbnail;
+    }
+  } catch { /* Full PDF pixels are still available for the model. */ }
+}
+
 export async function renderPdfPagesToImages(url: string, pageNumbers: unknown[] | null | undefined, {
   maxPages = 2,
   maxEdge = 1600,
   maxTotalBytes = 8 * 1024 * 1024,
+  includeThumbnails = false,
   signal,
   readBytesImpl = readPdfBytes,
   openDocumentImpl = openPdfDocument,
@@ -557,18 +584,14 @@ export async function renderPdfPagesToImages(url: string, pageNumbers: unknown[]
       signal?.throwIfAborted?.();
       const pdfPage = await pdfDoc.getPage(pageNumber);
       try {
+        signal?.throwIfAborted();
         const baseViewport = pdfPage.getViewport({ scale: 1 });
         const longest = Math.max(1, Number(baseViewport?.width) || 1, Number(baseViewport?.height) || 1);
         const scale = Math.min(2, maxEdge / longest);
         const viewport = pdfPage.getViewport({ scale });
         const width = Math.max(1, Math.round(Number(viewport?.width) || 1));
         const height = Math.max(1, Math.round(Number(viewport?.height) || 1));
-        const canvas = createCanvas
-          ? createCanvas(width, height)
-          : (globalThis as typeof globalThis & { document?: CanvasDocument }).document?.createElement?.('canvas') as CanvasSurface | undefined;
-        if (!canvas) throw new Error('当前环境无法创建 PDF 渲染画布。');
-        canvas.width = width;
-        canvas.height = height;
+        const canvas = pdfRenderCanvas(width, height, createCanvas);
         const context = canvas.getContext?.('2d');
         if (!context) throw new Error('无法获取 PDF 画布上下文。');
         if (typeof context.fillRect === 'function') {
@@ -588,8 +611,10 @@ export async function renderPdfPagesToImages(url: string, pageNumbers: unknown[]
         }
         if (totalBytes + bytesUsed > maxTotalBytes) break;
         totalBytes += bytesUsed;
+        const thumbnailDataUrl = includeThumbnails ? pdfPageThumbnail(canvas, createCanvas) : undefined;
         images.push({
           dataUrl,
+          ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
           pageNumber,
           width,
           height,

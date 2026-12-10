@@ -1,4 +1,5 @@
 import { createRequestedPageReader } from './features/page-reading/requested-page-reader.ts';
+import { createPageReadTools } from './features/page-reading/page-read-tools.ts';
 import type { Attachment, Conversation, ImageAttachment, ProviderConfig, TurnRef } from '../types/domain.ts';
 import type { ConversationState, SubmissionOptions } from '../app/conversation-service.ts';
 import type { ModelEvent } from '../app/model-gateway.ts';
@@ -2307,9 +2308,38 @@ const composerSubmission = createComposerSubmission({
   },
 });
 
+const conversationBrowser = {
+  queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab || null),
+  sendMessage: <T = unknown>(message: object): Promise<T> => chrome.runtime.sendMessage(message),
+  connect: (options: chrome.runtime.ConnectInfo) => chrome.runtime.connect(options),
+};
+const pageReadTools = createPageReadTools({ ...conversationBrowser,
+  renderPdfPages: renderPdfPagesToImages,
+  readDeep: options => readCurrentPageForRequest('', options),
+  watchTarget(target, windowId, onChanged) {
+    const onActivated = (info: chrome.tabs.OnActivatedInfo) => {
+      if (info.windowId === windowId && info.tabId !== target.tabId) onChanged();
+    };
+    const onUpdated = (tabId: number, change: chrome.tabs.OnUpdatedInfo) => {
+      if (tabId === target.tabId && (change.status === 'loading' || (change.url && change.url !== target.expectedUrl))) onChanged();
+    };
+    const onRemoved = (tabId: number) => { if (tabId === target.tabId) onChanged(); };
+    const onReplaced = (_newId: number, oldId: number) => onRemoved(oldId);
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.onReplaced.addListener(onReplaced);
+    return () => {
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      chrome.tabs.onReplaced.removeListener(onReplaced);
+    };
+  },
+});
 const application = createSidepanelApplication({
   state, conversationSaver, agentSlot, modelGateway, recordDiagnostic,
-  backgroundReply: backgroundReplyClient,
+  backgroundReply: backgroundReplyClient, pageReadTools,
   suggestionsEnabled: () => nextExplorationEnabled,
   autoTitleEnabled: () => true,
   loadConversation,
@@ -2317,11 +2347,7 @@ const application = createSidepanelApplication({
   updateConversation: updateConversationByStorage,
   isManuallyRenamed: id => Boolean(historyOrganization?.titles?.[id!]),
   onAutoTitleUpdated: projectConversationAutoTitle,
-  browser: {
-    queryActiveTab: () => chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab || null),
-    sendMessage: message => chrome.runtime.sendMessage(message),
-    connect: options => chrome.runtime.connect(options),
-  },
+  browser: conversationBrowser,
   ensureConversation, ensureConfigured, saveCurrent, scheduleSave, getDirectoryInfo,
   promoteTemporaryConversation: (conversation, { signal } = {}) => conversationSaver.enqueue(() => {
     signal?.throwIfAborted();

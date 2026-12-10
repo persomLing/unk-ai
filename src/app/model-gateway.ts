@@ -402,7 +402,7 @@ export function createModelGateway({
         input = freeze(structuredClone({ ...(['web-search', 'web-fetch', 'image-generation'].includes(purpose) ? {} : { messages: options.messages }),
           ...(purpose === 'agent-decision' ? { tools: options.tools || [] } : {}),
           ...(purpose === 'answer' && Array.isArray(options.tools) ? { tools: options.tools,
-            toolChoice: options.toolChoice ?? 'auto' } : {}),
+            ...(options.tools.length || options.toolChoice !== undefined ? { toolChoice: options.toolChoice ?? 'auto' } : {}) } : {}),
           ...(purpose === 'web-search' ? { query: options.query, maxResults: options.maxResults } : {}),
           ...(purpose === 'web-fetch' ? { url: options.url } : {}),
           ...(purpose === 'image-generation' ? { prompt: options.prompt, size: options.size ?? 'auto',

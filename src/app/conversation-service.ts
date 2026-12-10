@@ -15,7 +15,7 @@ import { contextWindowFor } from '../utils/context.ts';
 import { normalizeDraftSource } from '../sidepanel/features/welcome/draft-source.ts';
 import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentVision } from '../utils/agent-reference-images.ts';
 import { assertPageTarget, requireBoundPageTarget } from '../utils/page-target.ts';
-import { captureReadingHistory, readingOptionsAtSubmission } from '../utils/reading-options.ts';
+import { captureReadingHistory, normalizeReadingOptions, readingOptionsAtSubmission } from '../utils/reading-options.ts';
 import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.ts';
 import { selectedSkill } from '../sidepanel/features/skills/skill-context.ts';
 import { effectiveTurnAttachments } from '../sidepanel/features/skills/conversation-skill.ts';
@@ -32,6 +32,7 @@ import { summarizeVisualContext } from '../utils/page-visual-context.ts';
 
 import type { Attachment, BackgroundActiveReply, Conversation, ImageAttachment, Message, PageCommandRequest, PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, TurnRef } from '../types/domain.ts';
 import type { AgentSlot, PageCommandDescriptor } from '../types/slots.ts';
+import type { PageReadToolPlan, PageReadTools } from '../types/tools.ts';
 import type { ReadingPolicy } from '../utils/reading-plan.ts';
 import type { ReferenceImageInput } from '../utils/agent-reference-images.ts';
 import type { Selection } from '../utils/selection.ts';
@@ -156,7 +157,8 @@ export interface ConversationDependencies {
   runner: TurnRunner;
   repository: ConversationRepository;
   modelGateway: ModelGateway;
-  replyService: { generate(input: ReplyInput & { profile: RequestProfile; modelRun: ModelRun; contextWindow: number; favicon: string }): Promise<unknown> };
+  replyService: { generate(input: ReplyInput & { profile: RequestProfile; modelRun: ModelRun; contextWindow: number; favicon: string;
+    pageTools?: PageReadToolPlan | null }): Promise<unknown> };
   agentSlot?: AgentSlot;
   pageCommands?: Record<string, Command>;
   ensureConversation(signal?: AbortSignal): Awaitable<Conversation | null | undefined>;
@@ -167,6 +169,7 @@ export interface ConversationDependencies {
   promoteTemporaryConversation(conversation: Conversation, options?: { signal?: AbortSignal }): Awaitable<Conversation | null>;
   readCurrentPageForRequest(question: string, options?: ReadingCall): Awaitable<PageContext | null>;
   enhancePageReading?(question: string, options: SupplementalReading): Awaitable<PageContext>;
+  pageReadTools?: PageReadTools;
   autoVisualAttachments(question: string, page: PageContext, signal?: AbortSignal, modelRun?: ModelRun): Awaitable<ImageAttachment[]>;
   activeChatProfile(): { id?: string } | null | undefined;
   profileFor(modelId?: string, effort?: string, options?: { allowDefaultModel?: boolean }): RequestProfile | null | undefined;
@@ -238,15 +241,24 @@ export function createConversationService(deps: ConversationDependencies) {
     const summary = summarizeVisualContext(user.attachments);
     if (summary) repository.update(run.ref, { visualContextSummary: summary });
   }
-  async function prepareAutoVisual(question: string, page: PageContext, run: TurnRun) {
+  function planPageTools(page: PageContext | null | undefined, run: TurnRun, fundMode: boolean, allowDeepReading: boolean) {
+    const profile = profiles.get(run.runId);
+    return !fundMode && page && profile ? deps.pageReadTools?.({ page, profile, allowDeepReading }) ?? null : null;
+  }
+  async function prepareAutoVisual(question: string, page: PageContext, run: TurnRun, pageTools: PageReadToolPlan | null) {
+    const directCapture = shouldAutoCaptureViewport(question, page) ? pageTools?.captureViewport : undefined;
+    if (!directCapture && pageTools?.tools.some(tool => tool.requiresVision)) return [];
     // The routing model and capture have independent limits. Bound the whole
     // optional preparation too, including the separate PDF rendering path.
     const timeoutMs = 20000;
     const signal = AbortSignal.any([run.signal, AbortSignal.timeout(timeoutMs)]);
     try {
-      return await waitWithTimeout(autoVisualAttachments(question, page, signal, modelFor(run)), { signal, timeoutMs });
-    } catch {
+      const pending = directCapture ? directCapture(signal) : autoVisualAttachments(question, page, signal, modelFor(run));
+      return await waitWithTimeout(pending, { signal, timeoutMs });
+    } catch (error) {
       run.signal.throwIfAborted();
+      const failure = error as { name?: string; code?: string } | null;
+      if (directCapture && (failure?.name === 'AbortError' || failure?.code === 'PAGE_CHANGED' || failure?.code === 'PAGE_VISUAL_PERMISSION_DENIED')) throw error;
       return [];
     }
   }
@@ -311,7 +323,7 @@ export function createConversationService(deps: ConversationDependencies) {
     send: (content, options) => sendMessage(content, options),
     onChange: renderQueueBar,
   });
-  async function generateReply(assistant: Message, run: TurnRun): Promise<unknown> {
+  async function generateReply(assistant: Message, run: TurnRun, pageTools?: PageReadToolPlan | null): Promise<unknown> {
     run.assertCurrent();
     state.controller = { signal: run.signal, abort: (reason?: unknown) => run.cancel(reason) };
     state.replyOwner = run;
@@ -322,7 +334,7 @@ export function createConversationService(deps: ConversationDependencies) {
     try {
       const profile = profiles.get(run.runId);
       return await replyService.generate({ conversation: repository.get(run.ref)!.conversation, assistant, run,
-        profile: profile!, modelRun: modelFor(run), contextWindow: contextWindowFor(profile, state.config),
+        profile: profile!, modelRun: modelFor(run), contextWindow: contextWindowFor(profile, state.config), pageTools,
         assertOwner: () => {
           if (disposed || state.replyOwner !== run || state.conversation?.id !== run.ref!.conversationId) {
             throw new DOMException('本轮所属会话已切换或执行已被替换。', 'AbortError');
@@ -883,12 +895,14 @@ export function createConversationService(deps: ConversationDependencies) {
       }
       if (!preserveDraft && (!pageContextEnabled || readingPolicy.scope === 'none')) state.pendingPage = null;
       let requestPage: PageContext | null = null;
+      let allowDeepReading = readingOptions.mode !== 'basic';
       if (pageContextEnabled && readingPolicy.scope !== 'none') {
         const target = intendedTab;
         assertSubmission();
         if (target?.id && isReadablePageUrl(target.url)) {
           if (webSelection?.url && normalizePageUrl(webSelection.url) !== normalizePageUrl(target.url)) throw new Error('选中文字来自另一页面，请重新选择后发送。');
           const repository = Boolean(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(content));
+          allowDeepReading &&= !repository;
           setAssistantPhase(earlyAssistantMessage, 'reading');
           if (repository) readingPolicy = { ...readingPolicy, scope: 'page' };
           requestPage = await preparePageReading(content, {
@@ -920,6 +934,7 @@ export function createConversationService(deps: ConversationDependencies) {
         }
       }
       const visualPage = requestPage;
+      const pageTools = planPageTools(requestPage, submissionOwner, fundMode, allowDeepReading);
       if (webSelection?.visuals?.length && !savedSelectedImages.length) {
         setAssistantPhase(earlyAssistantMessage, 'reading');
         const selectedImages = await captureSelectionVisuals({ selection: webSelection,
@@ -938,7 +953,7 @@ export function createConversationService(deps: ConversationDependencies) {
       }
       const mentionsVisual = needsAutoVisual(content, visualPage);
       if (!researchEnabled && mentionsVisual && content && visualPage && !attachments.some((attachment) => attachment.type === 'image')) {
-        const automatic = await prepareAutoVisual(content, visualPage, submissionOwner);
+        const automatic = await prepareAutoVisual(content, visualPage, submissionOwner, pageTools);
         assertSubmission();
         if (automatic.length) {
           for (const item of automatic) {
@@ -949,8 +964,8 @@ export function createConversationService(deps: ConversationDependencies) {
           if (pendingPage) pendingPage.visualCapturedAt = now();
         }
       }
-      // The remaining work uses accepted page data, with no further browser read.
-      pagePreparations.delete(submissionOwner);
+      // Keep the page switch able to cancel turns that can still make a live read.
+      if (!pageTools) pagePreparations.delete(submissionOwner);
       // Capture before ensureConversation(): creating a new conversation clears pendingPage.
       const pendingPage = state.pendingPage;
       const conversation = await waitForPreparation(ensureConversation(submissionController.signal));
@@ -1037,7 +1052,7 @@ export function createConversationService(deps: ConversationDependencies) {
         emit('selection-submitted', { selection: structuredClone(selectionForMessage) });
       }
       if (commandResult?.reply) { submissionOwner.complete(commandResult.reply); renderConversation(); }
-      else await generateReply(earlyAssistantMessage!, submissionOwner);
+      else await generateReply(earlyAssistantMessage!, submissionOwner, pageTools);
       return true;
     } catch (error) {
       const cancelled = (error as Error).name === 'AbortError' || submissionController.signal.aborted;
@@ -1156,6 +1171,7 @@ export function createConversationService(deps: ConversationDependencies) {
     retryTargetPromise.catch(() => {});
     let next: Message | null = null;
     let retryUserMessage: Message | null = null;
+    let pageTools: PageReadToolPlan | null = null;
     const attachedAutoVisualIds = new Set<string>();
     const assertCurrent = () => {
       submissionOwner.assertCurrent();
@@ -1242,10 +1258,15 @@ export function createConversationService(deps: ConversationDependencies) {
         const retryVisualPage = conversation.pageContext;
         const retryContent = retained.user.displayContent || retained.user.content || '';
         const retryAttachments = retained.user.attachments || [];
+        if (target && retained.user.pageContextEnabled && !retained.user.researchEnabled) {
+          const allowDeepReading = normalizeReadingOptions(retained.user.readingOptions).mode !== 'basic'
+            && !(parseRepositoryUrl(target.url) && /源码|代码仓库|仓库结构|source code|repository/i.test(retryContent));
+          pageTools = planPageTools(retryVisualPage, submissionOwner, fundMode, allowDeepReading);
+        }
         if (target && !retained.user.researchEnabled && needsAutoVisual(retryContent, retryVisualPage)
           && retryContent && retryVisualPage && !retryAttachments.some(item => item.type === 'image')
           && typeof autoVisualAttachments === 'function') {
-          const automatic = await prepareAutoVisual(retryContent, retryVisualPage, submissionOwner);
+          const automatic = await prepareAutoVisual(retryContent, retryVisualPage, submissionOwner, pageTools);
           assertCurrent();
           if (automatic.length) {
             for (const item of automatic) {
@@ -1273,7 +1294,7 @@ export function createConversationService(deps: ConversationDependencies) {
         }
         retained.user.includeVisual = true;
       }
-      pagePreparations.delete(submissionOwner);
+      if (!pageTools) pagePreparations.delete(submissionOwner);
       publishVisualContext(submissionOwner, retained.user);
       setAssistantPhase(next, 'saving');
       await waitWithTimeout((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), { signal: submissionController.signal, message: '保存消息超时，尚未请求模型，请重试。' });
@@ -1283,7 +1304,7 @@ export function createConversationService(deps: ConversationDependencies) {
         emit('selection-submitted', { selection: structuredClone(retained.user.selection) });
       }
       if (commandResult?.reply) { submissionOwner.complete(commandResult.reply); renderConversation(); }
-      else await waitForCurrent(generateReply(next, submissionOwner));
+      else await waitForCurrent(generateReply(next, submissionOwner, pageTools));
     } catch (error) {
       const cancelled = submissionController.signal.aborted || (error as Error).name === 'AbortError';
       submissionOwner.fail(cancelled ? new DOMException('请求已取消。', 'AbortError') : error);

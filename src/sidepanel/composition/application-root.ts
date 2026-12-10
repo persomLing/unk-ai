@@ -130,7 +130,7 @@ export function readingDiagnosticEvidence(page: DiagnosticPage | null | undefine
  * descriptors; they never need to change submit/retry or the model stream. */
 export function createSidepanelApplication({ state, conversationSaver, browser, agentSlot,
   modelGateway = createModelGateway(), contextProviders = [],
-  backgroundReply = null,
+  backgroundReply = null, pageReadTools,
   textOnly = false, suggestionsEnabled = () => true,
   autoTitleEnabled = () => false, loadConversation = null, writeConversation = null, updateConversation = null,
   isManuallyRenamed = () => false, onAutoTitleUpdated = () => {},
@@ -221,7 +221,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     createId: ports.makeId, now: ports.now,
     save: conversation => conversationSaver.schedule(conversation),
     onEvent: event => emit(event.type === 'settled' ? { ...event, type: 'compression-settled' } : event) });
-  const chatService = createChatService({ repository, runner, modelGateway, contextAssembler, now: nowMs,
+  const chatService = createChatService({ repository, runner, modelGateway, contextAssembler, now: nowMs, recordDiagnostic,
     replyPolicyFor: textOnly ? () => ({ suggestions: false }) : videoNotes.replyPolicy,
     suggestionsEnabled,
     compress: textOnly ? undefined : contextService.compress,
@@ -234,7 +234,8 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   const generateImage = createImageReply({ repository, getProfile: () => ports.profileFor(undefined, undefined, { allowDefaultModel: true }), makeId: ports.makeId as Parameters<typeof createImageReply>[0]['makeId'] });
   const replyService = { generate: (options: GenerateOptions) => {
     const isImage = !textOnly && directImageForMessage(repository.get(options.run.ref)?.user);
-    if (backgroundReply && !textOnly) {
+    // A live page tool turn owns sidebar browser ports and the in-memory preview cache.
+    if (backgroundReply && !textOnly && !options.pageTools) {
       const conversationId = options.run.ref?.conversationId;
       return backgroundReply.execute({
         ...options,
@@ -253,7 +254,11 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     return isImage ? generateImage(options) : chatService.generate(options);
   } };
   const conversationService = createConversationService({ state, browser, agentSlot, runner, repository,
-    modelGateway, replyService, ...observedPorts, pageCommands: pageCommands as ServiceDependencies['pageCommands'] });
+    modelGateway, replyService, ...observedPorts, pageCommands: pageCommands as ServiceDependencies['pageCommands'],
+    pageReadTools: !textOnly && pageReadTools ? options => {
+      if (researchTools && options.profile.webSearchEnabled !== false) return null;
+      return pageReadTools(options);
+    } : undefined });
   conversationService.subscribe(emit);
   const getIllustrationConfig = () => ({ ...state.config,
     selectedModelId: state.selectedModelId || state.config?.selectedModelId,
