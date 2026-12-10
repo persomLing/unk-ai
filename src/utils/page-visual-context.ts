@@ -1,4 +1,5 @@
 import type { Attachment, FigureCaptureMethod, PageFigureType, PageVisualKind, VisualContextItem, VisualContextSummary } from '../types/domain.ts';
+import { stripInlineUrlsForPreview } from './link-display.ts';
 
 export const PAGE_VISUAL_LIMIT = 3;
 export const PAGE_VISUAL_MAX_EDGE = 1600;
@@ -60,6 +61,11 @@ export function safePageImageSource(value: unknown, allowData = false): string {
   } catch { return ''; }
 }
 
+export function safeHttpsImageSource(value: unknown): string {
+  const src = safePageImageSource(value);
+  return src.startsWith('https://') ? src : '';
+}
+
 export function visualRasterBytes(value: unknown): number {
   if (typeof value !== 'string' || value.length > 17 * 1024 * 1024
     || !/^data:image\/(?:png|jpe?g|webp);base64,[a-z0-9+/]+={0,2}$/i.test(value)) return 0;
@@ -92,7 +98,7 @@ export function visualThumbnailDataUrl(value: unknown): string {
 }
 
 function previewText(value: unknown, limit: number): string {
-  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
+  return stripInlineUrlsForPreview(value).slice(0, limit).trimEnd();
 }
 
 function normalizeVisualItem(value: unknown): VisualContextItem | null {

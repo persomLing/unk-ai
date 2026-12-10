@@ -1,7 +1,7 @@
 type Point = { x: number; y: number };
 type ViewportState = Point & { width: number; height: number; imageWidth: number; imageHeight: number; scale: number; fit: boolean };
 type DragState = Point & { id: number; startX: number; startY: number; moved: boolean };
-type ViewportOptions = { viewport: HTMLElement; image: HTMLImageElement; onClose?: () => void };
+type ViewportOptions = { viewport: HTMLElement; image: HTMLImageElement; onClose?: () => void; onNavigate?: (delta: -1 | 1) => boolean };
 type PointerState = { id: number; allowClick: boolean };
 type DragEndOptions = { allowClick?: boolean } & Partial<FocusEvent>;
 
@@ -12,7 +12,7 @@ const DRAG_THRESHOLD = 4;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 /** Local image navigation only. Owns no attachment, conversation or storage data. */
-export function createImagePreviewViewport({ viewport, image, onClose = () => {} }: ViewportOptions) {
+export function createImagePreviewViewport({ viewport, image, onClose = () => {}, onNavigate }: ViewportOptions) {
   const window = viewport.ownerDocument.defaultView as Window & typeof globalThis | null;
   const removers: (() => void)[] = [];
   let disposed = false;
@@ -73,11 +73,11 @@ export function createImagePreviewViewport({ viewport, image, onClose = () => {}
     render();
   }
   function measure() {
-    if (disposed) return;
+    if (disposed || !image.complete) return;
     const width = viewport.clientWidth, height = viewport.clientHeight;
     const imageWidth = image.naturalWidth, imageHeight = image.naturalHeight;
     if (!(width > 0 && height > 0 && imageWidth > 0 && imageHeight > 0)) return;
-    if (!state) {
+    if (!state || imageWidth !== state.imageWidth || imageHeight !== state.imageHeight) {
       state = { width, height, imageWidth, imageHeight, x: 0, y: 0, scale: 1, fit: true };
       fit();
     } else if (width !== state.width || height !== state.height) {
@@ -171,6 +171,14 @@ export function createImagePreviewViewport({ viewport, image, onClose = () => {}
       return;
     }
     if (!state) return;
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.shiftKey && onNavigate) {
+      const canPanX = state.imageWidth * state.scale > state.width - PADDING * 2;
+      if (!canPanX && onNavigate(event.key === 'ArrowLeft' ? -1 : 1)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
     const step = event.shiftKey ? 120 : 40;
     const movement = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[event.key as 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'];
     if (movement) {
@@ -195,12 +203,25 @@ export function createImagePreviewViewport({ viewport, image, onClose = () => {}
   observer?.observe(viewport);
   measure();
 
-  return { dispose() {
-    if (disposed) return;
-    disposed = true;
-    removers.forEach(remove => remove());
-    observer?.disconnect();
-    endDrag();
-    state = null;
-  } };
+  return {
+    measure,
+    reset() {
+      if (disposed) return;
+      endDrag();
+      completedPointer = null;
+      state = null;
+      viewport.classList.remove('is-ready', 'can-pan');
+      image.style.width = '';
+      image.style.height = '';
+      image.style.transform = '';
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      removers.forEach(remove => remove());
+      observer?.disconnect();
+      endDrag();
+      state = null;
+    },
+  };
 }

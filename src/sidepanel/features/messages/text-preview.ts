@@ -148,7 +148,11 @@ export function createTextPreview({ document = globalThis.document, onError = ()
   }
   function openTarget(target: Element) {
     const content = target.querySelector('[data-text-preview-content]');
-    return open({ text: content?.textContent, title: target.getAttribute('data-text-preview-title') || '完整消息', trigger: target });
+    const text = Array.from(content?.childNodes || [], node => {
+      const element = node.nodeType === 1 ? node as Element : null;
+      return element?.matches('a.inline-compact-link') ? element.getAttribute('href') ?? node.textContent : node.textContent;
+    }).join('');
+    return open({ text, title: target.getAttribute('data-text-preview-title') || '完整消息', trigger: target });
   }
   function onClick(event: MouseEvent) {
     if (event.defaultPrevented || (event.button !== undefined && event.button !== 0)) return;

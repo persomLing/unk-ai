@@ -208,6 +208,7 @@ import { showCopied } from './features/messages/copy-feedback.ts';
 import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.ts';
 import { createTurnNavigator } from './features/messages/turn-navigator.ts';
 import { createImagePreview } from './features/messages/image-preview.ts';
+import { collectImagePreviewGallery } from './features/messages/image-preview-gallery.ts';
 import { visualEvidencePreview } from './features/messages/visual-evidence-view.ts';
 import { createTextPreview } from './features/messages/text-preview.ts';
 import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts';
@@ -601,7 +602,12 @@ const messageRewind = createMessageRewind({
 });
 const conversationExport = createExportController({ notify: toast,
   download: createExportDownloader({ download: options => chrome.downloads.download(options) }) });
-const imagePreview = createImagePreview({ document, onError: toast, fallbackFocus: () => input });
+const imagePreview = createImagePreview({ document, onError: toast, fallbackFocus: () => input,
+  collectGallery: trigger => collectImagePreviewGallery(trigger, {
+    attachmentList: $('#attachment-list'),
+    getVisualContextSummary: id => state.conversation?.messages.find(message => message.id === id)?.visualContextSummary,
+  }),
+});
 const textPreview = createTextPreview({ document, onError: toast, fallbackFocus: () => input });
 // Like the existing textarea, this is the current sidebar draft until explicitly
 // submitted or replaced. Its hidden spans are always included in state.draft.

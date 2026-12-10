@@ -66,6 +66,7 @@ import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark.css';
 import { renderMarkdown } from '../../../utils/markdown.ts';
 import { imageAttachmentLoadError, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { formatCompactUrlLabel, linkifyPlainTextToHtml } from '../../../utils/link-display.ts';
 import { escapeHtml } from '../../core/dom.ts';
 import { formatTime } from '../../core/format.ts';
 import { hydrateIcons, icon } from '../../icons.ts';
@@ -198,8 +199,19 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
   }
   if (!streaming && container.hasAttribute('data-message-content')) bindTableCellTooltips(container);
   container.querySelectorAll('a').forEach((link) => {
+    if (link.closest('pre, code')) return;
     link.target = '_blank';
     link.rel = 'noopener noreferrer nofollow';
+    if (link.querySelector('code')) return;
+    const visibleText = link.textContent?.trim() ?? '';
+    const visibleLabel = formatCompactUrlLabel(visibleText);
+    if (!visibleLabel) return;
+    const href = link.getAttribute('href') ?? '';
+    const label = href === visibleText ? visibleLabel : formatCompactUrlLabel(href);
+    if (!label) return;
+    link.textContent = label;
+    if (!link.title) link.title = href;
+    link.classList.add('inline-compact-link');
   });
   if (!streaming) {
     container.querySelectorAll<HTMLElement>('pre code').forEach((block) => {
@@ -241,9 +253,10 @@ function userMessageMarkup(message: RenderedMessage) {
   const operation = messageOperation(message);
   const operationHeader = operation ? `<header class="user-operation-header"><span class="user-operation-icon">${icon(operation.iconName)}</span><span><small>快捷操作 · ${operation.type}</small><strong>${operation.title}</strong></span></header>` : '';
   const bodyText = operation ? operation.text : message.displayContent ?? message.content;
+  const bodyHtml = bodyText ? linkifyPlainTextToHtml(bodyText, escape).replace(/\r/g, '&#13;') : '';
   const body = !bodyText ? '' : shouldCollapseMessageText(bodyText)
-    ? `<div class="user-text-preview" data-text-preview-candidate><div class="message-content user-text-preview-content" data-text-preview-content>${escape(bodyText).replace(/\r/g, '&#13;')}</div><span class="user-text-preview-more" aria-hidden="true" hidden>查看全文 ${icon('external')}</span></div>`
-    : `<div class="message-content">${escapeHtml(bodyText)}</div>`;
+    ? `<div class="user-text-preview" data-text-preview-candidate><div class="message-content user-text-preview-content" data-text-preview-content>${bodyHtml}</div><span class="user-text-preview-more" aria-hidden="true" hidden>查看全文 ${icon('external')}</span></div>`
+    : `<div class="message-content">${bodyHtml}</div>`;
   const quoteBundle = message.selection?.sourceVersion === 2 ? articleQuotes(message.selection) : [];
   const selection = userSelectionCardsMarkup(message, { quoteBundle });
   const actions = `<div class="user-message-actions" role="group" aria-label="提问操作">
@@ -315,11 +328,13 @@ function sourcesMarkup(message: RenderedMessage) {
   };
   const favicons = sources.slice(0, 3).map(s => sourceIcon(s, true)).join('');
   const listItems = sources.map((s) => {
-    let host = s.domain || '';
+    const domain = typeof s.domain === 'string' ? s.domain.trim() : '';
+    let host = formatCompactUrlLabel(domain) || domain;
     if (!host && s.url) {
       try { host = new URL(s.url).hostname; } catch {}
     }
-    const title = s.title || host || '引用信源';
+    const sourceTitle = typeof s.title === 'string' ? s.title.trim() : '';
+    const title = formatCompactUrlLabel(sourceTitle) || sourceTitle || (domain ? host : formatCompactUrlLabel(s.url || '')) || host || '引用信源';
     const unavailable = readUnavailable(s);
     const evidence = s.readStatus === 'body' ? (unavailable ? '已有正文' : '已读正文')
       : ['search-summary', 'snippet'].includes(s.readStatus!) ? '搜索摘要' : '读取状态未知';

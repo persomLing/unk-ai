@@ -233,7 +233,7 @@
         const alt = getAttribute(node, "alt");
         const src = getAttribute(node, "src") || getAttribute(node, "data-src");
         if (alt) own.text += alt;
-        if (!alt && src && !src.startsWith("data:")) own.text += `[图片：${src}]`;
+        if (!alt && src && !src.startsWith("data:")) own.text += "[图片]";
       }
 
       for (const child of childrenOf(node)) walk(child, own);

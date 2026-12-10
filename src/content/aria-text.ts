@@ -87,7 +87,7 @@
       if (role === "img" || tag === "IMG") {
         const alt = getAttribute(node, "alt");
         const src = getAttribute(node, "src") || getAttribute(node, "data-src");
-        const label = alt || (src && !src.startsWith("data:") ? `[图片:${src}]` : "");
+        const label = alt || (src && !src.startsWith("data:") ? "[图片]" : "");
         if (label) {
           lines.push(`${indentOf(depth)}- img "${label}"`);
           totalChars += label.length;
