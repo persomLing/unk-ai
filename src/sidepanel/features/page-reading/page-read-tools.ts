@@ -156,7 +156,7 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
 
     if (figures.length) {
       const readFigures: ReadOnlyToolDefinition<number[]> = { ...TOOL_POLICY, name: 'read_page_figures', requiresVision: true,
-        description: '按当前页主体图索引读取一个或多个指定的图，包括视口外的图。',
+        description: '按当前页主体图索引读取一个或多个指定的图，包括视口外的图。核对图表数据、架构图或图中文字时优先使用；纯文字总结不要调用。',
         parameters: numberedParameters('figures', figures.length, PAGE_VISUAL_LIMIT), timeoutMs: PAGE_VISUAL_TIMEOUT_MS, maxResultBytes: VISUAL_RESULT_BYTES,
         validateArgs: input => validateNumbers(input, 'figures', figures.length, PAGE_VISUAL_LIMIT),
         canonicalKey: numbers => numbers.join(','),
@@ -171,7 +171,7 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
     const captureViewport = canCapture ? (signal: AbortSignal) => capture('viewport', AbortSignal.any([signal, AbortSignal.timeout(PAGE_VISUAL_TIMEOUT_MS)])) : undefined;
     if (captureViewport) {
       const viewport: ReadOnlyToolDefinition<true> = { ...TOOL_POLICY, name: 'capture_page_viewport', requiresVision: true,
-        description: '读取当前可见的页面视口画面，包含可见视频帧或视觉布局。',
+        description: '读取当前可见的页面视口画面，包含可见视频帧或视觉布局。仅在需要整屏布局、视频画面或没有合适主体图索引时调用；纯文字总结不要调用。',
         parameters: EMPTY_PARAMETERS, timeoutMs: PAGE_VISUAL_TIMEOUT_MS, maxResultBytes: VISUAL_RESULT_BYTES,
         validateArgs: noArguments, canonicalKey: () => 'viewport',
         async execute(_args, { signal, pageTarget }) {
@@ -185,7 +185,7 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
     const pageCount = pdf && typeof pdf === 'object' && 'pageCount' in pdf ? pdf.pageCount : undefined;
     if (profile.supportsVision === true && renderPdfPages && typeof pageCount === 'number' && Number.isSafeInteger(pageCount) && pageCount > 0) {
       const renderPages: ReadOnlyToolDefinition<number[]> = { ...TOOL_POLICY, name: 'render_pdf_pages', requiresVision: true,
-        description: '渲染当前 PDF 指定页的图像。用于正文章节中的公式、表格、扫描页或图。',
+        description: '渲染当前 PDF 指定页的图像。仅在提取文字看不清公式、表格、扫描页或图时调用。',
         parameters: numberedParameters('pages', pageCount, PDF_MAX_PAGES), timeoutMs: DEEP_TIMEOUT_MS, maxResultBytes: VISUAL_RESULT_BYTES,
         validateArgs: input => validateNumbers(input, 'pages', pageCount, PDF_MAX_PAGES),
         canonicalKey: numbers => numbers.join(','),
@@ -224,7 +224,7 @@ export function createPageReadTools({ queryActiveTab, sendMessage, watchTarget, 
       && page.readingAssessment?.mode !== 'basic' && !page.readingAssessment?.attempted?.includes('deep')
       && deepMetadata(page)?.source !== 'cdp' && page.semanticTreeSource !== 'cdp-ax') {
       const readPage: ReadOnlyToolDefinition<true> = { ...TOOL_POLICY, name: 'deep_read_page',
-        description: '补读当前页的可访问性树和 DOM 结构。适用于正文里缺失的标题、表格或控件状态。',
+        description: '补读当前页的可访问性树和 DOM 结构。仅在已提供正文疑似漏掉标题、动态表格或控件状态时调用；正文足够时不要调用。',
         parameters: EMPTY_PARAMETERS, timeoutMs: DEEP_TIMEOUT_MS, maxResultBytes: DEEP_RESULT_BYTES,
         validateArgs: noArguments, canonicalKey: () => 'deep',
         async execute(_args, { signal, pageTarget, deadlineAt }): Promise<ToolExecutionOutcome> {

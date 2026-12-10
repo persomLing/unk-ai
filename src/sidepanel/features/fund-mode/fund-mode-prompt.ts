@@ -3,6 +3,12 @@ import { disclaimerForSkill, FUND_DISCLAIMERS, getFundSkill } from './fund-skill
 export const FUND_DISCLAIMER_TEXT = FUND_DISCLAIMERS.research;
 export { disclaimerForSkill };
 
+/** Added only when page, image or public-web read-only tools join a fund turn. */
+export const FUND_SOURCE_PRIORITY_PROMPT = '【多来源数据优先级】净值、收益率、回撤、估值、费率、规模和持仓等基金数据以盈米 MCP 返回结果为准。'
+  + '当前网页、页面图像和公网检索只用于识别标的、补充公告与市场背景、核对网页说法。'
+  + '它们与 MCP 数据冲突时采用 MCP 数据，并注明网页说法及其日期；不要用网页中的旧数字覆盖 MCP 结果。'
+  + 'MCP 未返回的信息可引用网页或公网来源，但须注明出处与日期。';
+
 export function buildFundModeSystemPrompt({ now = Date.now(), hasPageContext = false, skillId = '' }: { now?: number; hasPageContext?: boolean; skillId?: string } = {}) {
   const dateText = new Date(now).toLocaleDateString('zh-CN', {
     timeZone: 'Asia/Shanghai',

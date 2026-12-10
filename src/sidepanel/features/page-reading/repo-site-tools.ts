@@ -75,7 +75,7 @@ export function buildRepoAndSiteTools({ page, target: inputTarget, fetchImpl }: 
     const pathSchema = { type: 'string', maxLength: REPOSITORY_PATH_LIMIT, description: '仓库根目录下的相对路径。' };
     const lineSchema = { type: 'integer', minimum: 1 };
     const tree: ReadOnlyToolDefinition<{ path: string; depth: number }> = { ...repoPolicy, name: 'list_repo_tree',
-      description: '查看当前仓库的目录和文件名。path 省略时从根目录开始，depth 默认为 2。', maxResultBytes: 12288,
+      description: '查看当前仓库的目录和文件名。path 省略时从根目录开始，depth 默认为 2。先查浅层目录定位，再进入相关子目录，不要一次展开整个仓库。', maxResultBytes: 12288,
       parameters: { type: 'object', properties: { path: pathSchema, depth: { type: 'integer', minimum: 1, maximum: 3, default: 2 } },
         required: [], additionalProperties: false },
       validateArgs(input) {
@@ -97,7 +97,8 @@ export function buildRepoAndSiteTools({ page, target: inputTarget, fetchImpl }: 
       },
     };
     const file: ReadOnlyToolDefinition<{ path: string; startLine: number; endLine: number }> = { ...repoPolicy, name: 'read_repo_file',
-      description: `读取当前仓库中的单个 UTF-8 源码文件。行号从 1 开始，每次最多 ${REPOSITORY_FILE_LINES} 行。`, maxResultBytes: 16384,
+      description: `读取当前仓库中的单个 UTF-8 源码文件。行号从 1 开始，每次最多 ${REPOSITORY_FILE_LINES} 行。`
+        + '先借助目录、README 或调用关系定位，再按行号读取关键片段，不要逐段通读大文件。', maxResultBytes: 16384,
       parameters: { type: 'object', properties: { path: { ...pathSchema, minLength: 1 }, startLine: lineSchema, endLine: lineSchema },
         required: ['path'], additionalProperties: false },
       validateArgs(input) {
@@ -124,7 +125,7 @@ export function buildRepoAndSiteTools({ page, target: inputTarget, fetchImpl }: 
   const documents = foundDocuments(page);
   if (!documents.length) return empty;
   const site: ReadOnlyToolDefinition<number> = { ...READ_ONLY, name: 'read_same_site_link', scope: 'site',
-    description: '按照本轮关联页目录的编号读取一篇同站文档正文。', timeoutMs: 8000, maxResultBytes: 12288,
+    description: '按照本轮关联页目录的编号读取一篇同站文档正文。仅在当前页正文不足且目录标题与问题相关时调用。', timeoutMs: 8000, maxResultBytes: 12288,
     parameters: { type: 'object', properties: { index: { type: 'integer', minimum: 1, maximum: documents.length } }, required: ['index'], additionalProperties: false },
     validateArgs(input) {
       const index = argsFor(input, ['index'])?.index;

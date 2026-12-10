@@ -114,7 +114,7 @@ import {
   toOpenAiToolSchema,
   trimToolPayload,
 } from './fund-tool-registry.ts';
-import { buildFundModeSystemPrompt } from './fund-mode-prompt.ts';
+import { buildFundModeSystemPrompt, FUND_SOURCE_PRIORITY_PROMPT } from './fund-mode-prompt.ts';
 import {
   computeFundMetricsAnalysis,
   computePortfolioMath,
@@ -192,7 +192,7 @@ function budgetInstructions(remoteCallsUsed = 0, round = 0, exhausted = false, {
 
 export function fundContextReserve({ now = Date.now() } = {}) {
   const sampleMessages = [
-    { role: 'system', content: buildFundModeSystemPrompt({ now, hasPageContext: true }) },
+    { role: 'system', content: `${buildFundModeSystemPrompt({ now, hasPageContext: true })}\n\n${FUND_SOURCE_PRIORITY_PROMPT}` },
     { role: 'system', content: budgetInstructions() },
   ];
   // Reserve room for ~20 core tool schemas + system instructions.
@@ -661,7 +661,7 @@ export async function runFundResearchAnswer({
       baseSystemContent,
       systemPrompt,
       budgetInstructions(remoteCallsUsed, roundNum, isExhausted, { maxToolRounds, maxRemoteCalls }),
-      ...(extras ? [readOnlyInstructions(extraInstructions), readOnlyBudgetNotice({ calls: isExhausted || !extras.remainingToolMs() ? 0 : extras.remainingCalls(),
+      ...(extras ? [FUND_SOURCE_PRIORITY_PROMPT, readOnlyInstructions(extraInstructions), readOnlyBudgetNotice({ calls: isExhausted || !extras.remainingToolMs() ? 0 : extras.remainingCalls(),
         images: isExhausted ? 0 : evidence.remainingImages(), searches: hasWebSearch ? isExhausted ? 0 : extras.remainingSearches() : undefined })] : []),
     ].filter(Boolean).join('\n\n');
   };
