@@ -3,77 +3,167 @@
   const disclosure = toc.querySelector('.toc-disclosure');
   const summary = toc.querySelector('.toc-toggle');
   const currentTitle = toc.querySelector('.toc-current');
-  const menu = toc.querySelector('.toc-menu');
-  const mobile = window.matchMedia('(max-width: 850px)');
-  const chapters = [...toc.querySelectorAll('nav a')].map(link => ({
-    link,
-    heading: document.getElementById(link.hash.slice(1)),
-  }));
-  if (!chapters.length) return;
-
+  const mobile = window.matchMedia('(max-width: 840px)');
+  const chapters = [...toc.querySelectorAll('nav a')].map(link => ({ link, heading: document.getElementById(link.hash.slice(1)) }));
+  const note = document.querySelector('#guide-note');
+  const noteContent = note.querySelector('.note-content');
+  const closeButton = note.querySelector('.note-close');
   let activeLink = null;
-  let activationOffset = 0;
-  let frame = 0;
+  let activeHotspot = null;
+  let pinned = false;
+  let restoreFocus = false;
+  let hideTimer = 0;
+  let renderFrame = 0;
 
-  function keepActiveLinkVisible() {
-    if (!activeLink || !disclosure.open) return;
-    const scrollArea = mobile.matches ? menu : toc;
-    const area = scrollArea.getBoundingClientRect();
-    const link = activeLink.getBoundingClientRect();
-    if (link.top < area.top || link.bottom > area.bottom) {
-      scrollArea.scrollTop += link.top - area.top - (area.height - link.height) / 2;
-    }
-  }
-
-  function updateLocation() {
-    frame = 0;
+  function updateChapter() {
     let nextLink = null;
+    const offset = (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0) + 24;
     for (const { link, heading } of chapters) {
-      if (heading.getBoundingClientRect().top > activationOffset) break;
+      if (heading.getBoundingClientRect().top > offset) break;
       nextLink = link;
     }
-    if (nextLink === activeLink) return;
-    activeLink?.removeAttribute('aria-current');
-    activeLink = nextLink;
-    activeLink?.setAttribute('aria-current', 'location');
-    currentTitle.textContent = activeLink?.textContent || '';
-    keepActiveLinkVisible();
+    if (nextLink !== activeLink) {
+      activeLink?.removeAttribute('aria-current');
+      activeLink = nextLink;
+      activeLink?.setAttribute('aria-current', 'location');
+      currentTitle.textContent = activeLink?.textContent || '';
+      if (activeLink && !mobile.matches) {
+        const menu = toc.getBoundingClientRect();
+        const entry = activeLink.getBoundingClientRect();
+        if (entry.bottom > menu.bottom) toc.scrollTop += entry.bottom - menu.bottom;
+        if (entry.top < menu.top) toc.scrollTop -= menu.top - entry.top;
+      }
+    }
   }
 
-  function scheduleLocationUpdate() {
-    if (!frame) frame = window.requestAnimationFrame(updateLocation);
+  function positionNote() {
+    if (!activeHotspot) return;
+    const bounds = activeHotspot.getBoundingClientRect();
+    const outer = 12;
+    const gap = 10;
+    const viewportWidth = document.documentElement.clientWidth;
+    const viewportHeight = window.innerHeight;
+    const visibleTop = mobile.matches ? toc.getBoundingClientRect().bottom : 0;
+    if (bounds.bottom <= visibleTop || bounds.top >= viewportHeight || bounds.right <= 0 || bounds.left >= viewportWidth) {
+      hideNote();
+      return;
+    }
+    const minTop = Math.max(0, visibleTop) + outer;
+    note.style.maxHeight = `${viewportHeight - minTop - outer}px`;
+    const width = note.offsetWidth;
+    const height = note.offsetHeight;
+    let left = bounds.left + (bounds.width - width) / 2;
+    let top = bounds.bottom + gap;
+    if (viewportWidth - bounds.right >= width + outer + gap) {
+      left = bounds.right + gap;
+      top = bounds.top - 8;
+    } else if (bounds.left >= width + outer + gap) {
+      left = bounds.left - width - gap;
+      top = bounds.top - 8;
+    } else if (viewportHeight - bounds.bottom < height + outer + gap && bounds.top >= height + minTop + gap) {
+      top = bounds.top - height - gap;
+    }
+    note.style.left = `${Math.max(outer, Math.min(viewportWidth - width - outer, left))}px`;
+    note.style.top = `${Math.max(minTop, Math.min(viewportHeight - height - outer, top))}px`;
   }
 
-  function measureViewport() {
-    const padding = getComputedStyle(document.documentElement).scrollPaddingTop;
-    const margin = getComputedStyle(chapters[0].heading).scrollMarginTop;
-    activationOffset = (parseFloat(padding) || 0) + (parseFloat(margin) || 0) + 20;
-    scheduleLocationUpdate();
+  function scheduleLayout() {
+    if (renderFrame) return;
+    renderFrame = requestAnimationFrame(() => {
+      renderFrame = 0;
+      updateChapter();
+      positionNote();
+    });
   }
 
-  function syncLayout() {
-    disclosure.open = !mobile.matches;
-    measureViewport();
+  function clearHideTimer() { clearTimeout(hideTimer); }
+
+  function hideNote(returnFocus = false) {
+    clearHideTimer();
+    const button = activeHotspot;
+    button?.setAttribute('aria-expanded', 'false');
+    activeHotspot = null;
+    pinned = false;
+    note.hidden = true;
+    if (returnFocus && button) {
+      restoreFocus = true;
+      button.focus({ preventScroll: true });
+      restoreFocus = false;
+    }
   }
 
-  disclosure.addEventListener('toggle', keepActiveLinkVisible);
-  disclosure.addEventListener('click', event => {
-    if (mobile.matches && event.target.closest('a[href^="#"]')) disclosure.open = false;
-  });
+  function openNote(button, keepOpen = false) {
+    clearHideTimer();
+    if (activeHotspot !== button) {
+      activeHotspot?.setAttribute('aria-expanded', 'false');
+      activeHotspot = button;
+      const explanation = document.getElementById(button.dataset.hotspot);
+      noteContent.replaceChildren(explanation.content.cloneNode(true));
+      note.scrollTop = 0;
+    }
+    button.setAttribute('aria-expanded', 'true');
+    pinned = keepOpen;
+    note.hidden = false;
+    positionNote();
+  }
+
+  function dismissLater(event) {
+    if (pinned || !activeHotspot) return;
+    if (activeHotspot.contains(event.relatedTarget) || note.contains(event.relatedTarget)) return;
+    clearHideTimer();
+    hideTimer = setTimeout(() => {
+      if (!note.matches(':hover, :focus-within') && !activeHotspot?.matches(':hover, :focus-visible')) hideNote();
+    }, 170);
+  }
+
+  for (const button of document.querySelectorAll('[data-hotspot]')) {
+    button.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'touch' && !pinned) openNote(button);
+    });
+    button.addEventListener('pointerleave', dismissLater);
+    button.addEventListener('focus', () => {
+      if (!restoreFocus && activeHotspot !== button) openNote(button);
+    });
+    button.addEventListener('focusout', dismissLater);
+    button.addEventListener('click', () => {
+      if (pinned && activeHotspot === button) hideNote();
+      else openNote(button, true);
+    });
+  }
+  note.addEventListener('pointerenter', clearHideTimer);
+  note.addEventListener('pointerleave', dismissLater);
+  note.addEventListener('focusout', dismissLater);
+  closeButton.addEventListener('click', () => hideNote(true));
   document.addEventListener('pointerdown', event => {
+    if (activeHotspot && !note.contains(event.target) && !event.target.closest('[data-hotspot]')) hideNote();
     if (mobile.matches && disclosure.open && !toc.contains(event.target)) disclosure.open = false;
   });
-  toc.addEventListener('keydown', event => {
-    if (mobile.matches && disclosure.open && event.key === 'Escape') {
+  document.addEventListener('focusin', event => {
+    if (activeHotspot && !note.contains(event.target) && !event.target.closest('[data-hotspot]')) hideNote();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (activeHotspot) {
+      event.preventDefault();
+      hideNote(note.contains(document.activeElement));
+    } else if (mobile.matches && disclosure.open) {
       event.preventDefault();
       disclosure.open = false;
       summary.focus({ preventScroll: true });
     }
   });
-  window.addEventListener('scroll', scheduleLocationUpdate, { passive: true });
-  window.addEventListener('hashchange', scheduleLocationUpdate);
-  window.addEventListener('resize', measureViewport);
-  window.addEventListener('load', scheduleLocationUpdate, { once: true });
+  function syncLayout() {
+    disclosure.open = !mobile.matches;
+    scheduleLayout();
+  }
+  toc.addEventListener('click', event => {
+    if (activeHotspot) hideNote();
+    if (mobile.matches && event.target.closest('a[href^="#"]')) disclosure.open = false;
+  });
+  window.addEventListener('scroll', scheduleLayout, { passive: true });
+  window.addEventListener('hashchange', scheduleLayout);
+  window.addEventListener('resize', scheduleLayout);
+  window.addEventListener('load', scheduleLayout, { once: true });
   mobile.addEventListener('change', syncLayout);
   document.documentElement.classList.add('toc-ready');
   syncLayout();
