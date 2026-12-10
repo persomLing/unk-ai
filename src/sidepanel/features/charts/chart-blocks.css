@@ -219,8 +219,9 @@
 .unk-chart-skeleton-bars i {
   flex: 1;
   border-radius: 4px 4px 2px 2px;
-  background: color-mix(in srgb, var(--teal) 15%, var(--surface));
-  animation: unkChartPulse 1.35s ease-in-out infinite;
+  background: color-mix(in srgb, var(--teal) 18%, var(--surface));
+  transform-origin: bottom;
+  animation: unkChartPulse 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .unk-chart-skeleton-bars i:nth-child(1) { height: 42%; }
@@ -230,8 +231,46 @@
 .unk-chart-skeleton-bars i:nth-child(5) { height: 66%; animation-delay: 480ms; }
 
 @keyframes unkChartPulse {
-  0%, 100% { opacity: 0.48; }
-  50% { opacity: 0.96; }
+  0%, 100% { opacity: 0.44; transform: scaleY(0.86); }
+  50% { opacity: 0.96; transform: scaleY(1); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .unk-chart-card {
+    animation: unk-chart-settle 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .unk-chart-stage:not([hidden]),
+  .unk-chart-source:not([hidden]) {
+    animation: unk-chart-fade 160ms ease-out both;
+  }
+
+  .unk-chart-preview-dialog[open] {
+    animation: unk-chart-dialog-lift 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .unk-chart-preview-dialog[open]::backdrop {
+    animation: unk-chart-fade 180ms ease-out both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unk-chart-skeleton-bars i { animation: none; }
+}
+
+@keyframes unk-chart-settle {
+  from { opacity: 0; transform: translateY(5px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes unk-chart-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes unk-chart-dialog-lift {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 /* Interactive Lightbox Preview Dialog */

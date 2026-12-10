@@ -10,6 +10,7 @@ export interface Appearance {
   companionDoze: boolean;
   companionScroll: boolean;
   companionAccents: boolean;
+  showContextMeter: boolean;
 }
 
 type AppearanceInput = Partial<Record<keyof Appearance | 'grain', unknown>>;
@@ -27,6 +28,7 @@ export const DEFAULT_APPEARANCE: Readonly<Appearance> = Object.freeze({
   companionDoze: true,
   companionScroll: true,
   companionAccents: true,
+  showContextMeter: false,
 });
 
 const FONTS = new Set(['system', 'humanist', 'serif', 'rounded']);
@@ -56,6 +58,7 @@ export function normalizeAppearance(value: AppearanceInput | null | undefined): 
     companionDoze: value.companionDoze !== false,
     companionScroll: value.companionScroll !== false,
     companionAccents: value.companionAccents !== false,
+    showContextMeter: value.showContextMeter === true,
   };
 }
 
@@ -73,6 +76,7 @@ export function applyAppearance(document: Pick<Document, 'documentElement' | 'de
   for (const key of ['companionDoze', 'companionScroll', 'companionAccents'] as const) {
     root.dataset[key] = appearance[key] ? 'on' : 'off';
   }
+  root.dataset.showContextMeter = appearance.showContextMeter ? 'on' : 'off';
   root.dataset.grain = appearance.texture === 'grain' ? 'on' : 'off';
   try { document.defaultView!.localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance)); } catch {}
   return appearance;

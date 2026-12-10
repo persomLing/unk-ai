@@ -180,6 +180,7 @@ let appearancePreferences = normalizeAppearance({
   companionDoze: document.documentElement.dataset.companionDoze !== 'off',
   companionScroll: document.documentElement.dataset.companionScroll !== 'off',
   companionAccents: document.documentElement.dataset.companionAccents !== 'off',
+  showContextMeter: document.documentElement.dataset.showContextMeter === 'on',
   accent: document.documentElement.dataset.accent,
   texture: document.documentElement.dataset.texture || (document.documentElement.dataset.grain === 'on' ? 'grain' : 'none'),
   leafSeed: Number.parseInt(document.documentElement.style.getPropertyValue('--leaf-seed'), 10),
@@ -197,6 +198,11 @@ companionDetails.addEventListener('change', ({ target }) => {
   if ((target as HTMLInputElement).dataset.companionSetting) void updateAppearance({ [(target as HTMLInputElement).dataset.companionSetting!]: (target as HTMLInputElement).checked });
 });
 
+const showContextMeterToggle = document.querySelector<HTMLInputElement>('#appearance-show-context-meter');
+showContextMeterToggle?.addEventListener('change', () => {
+  void updateAppearance({ showContextMeter: showContextMeterToggle.checked });
+});
+
 function applySettingsAppearance(value: unknown): void {
   appearancePreferences = applyAppearance(document, value);
   document.querySelector<HTMLSelectElement>('#appearance-font')!.value = appearancePreferences.font;
@@ -204,6 +210,7 @@ function applySettingsAppearance(value: unknown): void {
   document.querySelector<HTMLSelectElement>('#appearance-density')!.value = appearancePreferences.density;
   document.querySelector<HTMLSelectElement>('#appearance-texture')!.value = appearancePreferences.texture;
   document.querySelector<HTMLSelectElement>('#appearance-companion')!.value = appearancePreferences.companion;
+  if (showContextMeterToggle) showContextMeterToggle.checked = appearancePreferences.showContextMeter;
   syncCompanionControls();
   document.querySelectorAll<HTMLElement>('[data-appearance-texture]').forEach(button => {
     button.setAttribute('aria-pressed', String(button.dataset.appearanceTexture === appearancePreferences.texture));

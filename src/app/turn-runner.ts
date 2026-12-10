@@ -72,6 +72,7 @@ interface RunOptions {
 }
 
 import { awaitWithAbort } from '../utils/abortable.ts';
+import { ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const PHASES = new Set(['preparing', 'reading', 'reading-index', 'reading-related', 'checking-evidence', 'reading-deep', 'reading-network', 'researching', 'checking-research', 'web-research', 'saving', 'compressing', 'collecting-context', 'waiting-model', 'reasoning', 'answering', 'scanning-video', 'recognizing-video', 'generating-image']);
@@ -97,7 +98,7 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
     }
   }
 
-  function begin({ commandId = createId(), mode = 'chat', timeoutMs = 240000, runId = createId(), startedAt = now(), deadlineAt }: RunOptions = {}): TurnRun {
+  function begin({ commandId = createId(), mode = 'chat', timeoutMs = ANSWER_TIMEOUT_MS, runId = createId(), startedAt = now(), deadlineAt }: RunOptions = {}): TurnRun {
     if (disposed) throw new DOMException('本次会话运行环境已关闭。', 'AbortError');
     if (commands.has(commandId)) return commands.get(commandId)!;
     if (active) throw new Error('当前回合尚未结束，请先停止或排队。');
@@ -249,7 +250,14 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
       if (oldest === active) break;
       commands.delete(key);
     }
-    timer = setTimer(() => run.cancel(new DOMException('本轮执行超时，已保留生成内容，请重试。', 'TimeoutError')), remaining);
+    timer = setTimer(() => {
+      const message = '本轮执行超时，已保留生成内容，请重试。';
+      if (mode === 'chat' && ['waiting-model', 'reasoning', 'answering'].includes(phase)) {
+        run.fail(Object.assign(new Error(message), { name: 'TimeoutError', code: 'ERR_MODEL_TIMEOUT' }));
+      } else {
+        run.cancel(new DOMException(message, 'TimeoutError'));
+      }
+    }, remaining);
     emit('started');
     return run;
   }

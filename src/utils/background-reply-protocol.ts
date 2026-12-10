@@ -1,4 +1,5 @@
 import type { BackgroundAssistantSnapshot } from '../types/domain.ts';
+import { normalizeVisualContextSummary } from './page-visual-context.ts';
 
 interface SidepanelRuntime {
   runtime?: Pick<typeof chrome.runtime, 'id' | 'getURL'>;
@@ -27,6 +28,7 @@ export const ASSISTANT_SYNC_FIELDS = Object.freeze([
   'suggestions',
   'selectionUsed',
   'includeVisual',
+  'visualContextSummary',
   'errorMessage',
   'errorDetail',
   'errorCode',
@@ -74,6 +76,11 @@ export function safeAssistantSnapshot(assistant: BackgroundAssistantSnapshot | n
   if (typeof assistant.createdAt === 'string') snapshot.createdAt = assistant.createdAt;
   for (const field of ASSISTANT_SYNC_FIELDS) {
     if (!Object.hasOwn(assistant, field) || assistant[field] === undefined) continue;
+    if (field === 'visualContextSummary') {
+      const summary = normalizeVisualContextSummary(assistant.visualContextSummary);
+      if (summary) snapshot.visualContextSummary = summary;
+      continue;
+    }
     try {
       (snapshot as Record<string, unknown>)[field] = structuredClone(assistant[field]);
     } catch {

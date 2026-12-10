@@ -14,6 +14,7 @@ interface RewindDraft {
 }
 interface RewindOptions {
   getConversation(): EditableConversation | null | undefined;
+  getConversationSkillId?(): string | undefined;
   getBlockReason?(message?: EditableMessage): string;
   applyDraft(draft: RewindDraft): void;
   saveConversation(conversation: EditableConversation): unknown;
@@ -23,14 +24,14 @@ interface RewindOptions {
 
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { stripAutoVisualAttachments } from '../../../utils/attachments.ts';
-import { VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
+import { VIDEO_FRAME_LABEL, VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
 import { isSplitVideoQueueItem } from '../video-notes/video-draft-plan.ts';
 import { hasVideoTranscript } from '../video-notes/video-request.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
 import { captureRewoundCommand } from './rewound-command.ts';
 
 /** One edit action captures its conversation before touching the draft or save queue. */
-export function createMessageRewind({ getConversation, getBlockReason = () => '', applyDraft,
+export function createMessageRewind({ getConversation, getConversationSkillId, getBlockReason = () => '', applyDraft,
   saveConversation, onChanged = () => {}, timeoutMs = 10000 }: RewindOptions) {
   let active: { conversation: EditableConversation } | null = null;
 
@@ -45,15 +46,20 @@ export function createMessageRewind({ getConversation, getBlockReason = () => ''
     if (!conversation || !messages || !message) return { ok: false };
     // Clone before truncating: pixels, document text and capture origin belong
     // to the removed question and must survive as an independent editable draft.
-    const attachments = structuredClone(stripAutoVisualAttachments(message.attachments));
+    const conversationSkillId = getConversationSkillId?.();
+    const restoredAttachments = stripAutoVisualAttachments(message.attachments);
+    const attachments = structuredClone(conversationSkillId
+      ? restoredAttachments.filter(item => item.type !== 'skill' || item.skill?.id !== conversationSkillId)
+      : restoredAttachments);
     const rewoundCommand = captureRewoundCommand(message, conversation.id);
     const request = rewoundCommand?.pageCommand;
-    const videoDraft: VideoDraft | null = request?.target && !request.frameFallback && !request.rejectionReason && !hasVideoTranscript(attachments)
+    const videoDraft: VideoDraft | null = request?.target && !request.rejectionReason && !hasVideoTranscript(attachments)
       ? { target: structuredClone(request.target), illustration: request.illustration,
         ...(request.explicitTarget ? { explicitTarget: true } : {}),
         ...(isSplitVideoQueueItem(message, request) ? { splitQueueItem: true } : {}) } : null;
     const text = message.displayContent || message.content || '';
-    const draft: RewindDraft = { text: videoDraft && text.trim() === VIDEO_NOTES_LABEL ? '' : text,
+    const isDefaultVideoLabel = text.trim() === VIDEO_NOTES_LABEL || text.trim() === VIDEO_FRAME_LABEL;
+    const draft: RewindDraft = { text: videoDraft && isDefaultVideoLabel ? '' : text,
       videoDraft,
       rewoundCommand: videoDraft ? null : rewoundCommand,
       requestSource: normalizeDraftSource(message.requestSource),

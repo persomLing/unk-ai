@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.11-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.12-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.11**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.12**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -43,6 +43,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 阅读、对比与视频笔记
 - **网页阅读、按次引用与双向定位**：结合当前网页、PDF 或 GitHub 源码提问，支持视频/图表视觉主导页的视口画面与评论区自动感知；PDF 图表问答按需渲染页图为视觉模型识图，AI 回答支持点击 `原文 §N` / `第 N 页` 反向定位原文或跳页；支持通过「＋ → 引用 / 对比标签页」（`/compare`）勾选 1–4 个标签或在输入框键入 `@` 按次快速引用（发完即释、不绑定持续共享）。
+- **按需读取网页原图**。开启「基于当前页」并使用视觉模型时，只问「讲解一下」也可由模型判断是否读取网页中可定位的主体图。
 - **B 站视频笔记**：从当前视频或完整链接整理笔记。可指定分集范围，最多合并 5 集或逐集排队整理 10 集。打开相应分集后可点击时间码定位，当前视频也支持截帧配图。
 - **联网与页面操作**：按需搜索、核对来源（收尾协议异常时原地恢复重试，不重复检索）；在授权范围内辅助点击、输入和导航。
 
@@ -52,20 +53,21 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 快捷交互与资料整理
 - **快捷输入、选区定位与右键直达**：输入框键入 `/` 可选快捷指令、键入 `@` 可按次引用可读标签页；网页选区卡片支持点击「定位」滚回高亮原文，右键菜单可直接解释、中英互译或提炼核心要点。
+- **优化提示词**：点击输入框的魔法棒，按当前任务润色草稿。发送前可继续编辑，或点击「还原」恢复原文。
 - **图片、文档与生图**：支持上传与粘贴资料；图片可滚轮缩放、拖动查看、单击关闭预览，长文本可预览和编辑；支持聊天生图与参考图引用生图。
 - **引用追问与 Skill 指南**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；内置不可删除的「专注学习」技能，也支持导入单文件 `SKILL.md` 并一键设为「常驻本对话」或「仅本轮」，与基金、生图、页面操作、视频笔记等专属模式严格互斥。
-- **图表、分步 SVG 与流程图**：在回答中查看 ECharts、Mermaid 和支持渐进翻页的 SVG 分步示意图，可放大、逐步推演或复制源码，也可下载静态 `.svg` 文件或导出离线交互 HTML。
+- 在回答中查看 **ECharts 图表、Mermaid 流程图与 SVG 图解**。分步 SVG 可逐步推演，动态 SVG 可播放、暂停和放大查看。离线 HTML 保留 SVG 动效和分步翻页，也可单独下载 `.svg` 文件或复制源码。
 
 ### 视觉体验与本地会话管理
 - **界面外观**：可调整主题色、纹理、字号和间距。输入框搭子小笺支持动态陪读、静态插画和关闭。
 - **会话管理与回合导航**：会话可自动命名、分组和搜索，并记住所用模型。长对话提供右侧轮次预览，可导出 Markdown、图片、PDF 或保留交互图表的离线 HTML。
-- **容量提示与自动整理**：查看下一次提问预估和最近请求的 Token 分类与环形容量圈，按输入预算自动整理较早记录。
+- **容量提示与自动整理**：可在界面外观设置中开启侧栏底部的容量入口，查看下一次提问和最近请求的 Token 估算。对话按输入预算自动整理较早记录。
 
 ## 开始使用
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.11.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.12.zip`。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。

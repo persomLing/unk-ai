@@ -52,6 +52,7 @@ interface TransportInput {
   onReasoning?: StreamOptions['onReasoning'];
   onUsage?: StreamOptions['onUsage'];
   onDiagnostic?: StreamOptions['onDiagnostic'];
+  onStreamActivity?: StreamOptions['onStreamActivity'];
 }
 
 type PurposeResult<P extends ModelPurpose> =
@@ -150,15 +151,18 @@ import {
 } from '../utils/llm-client.ts';
 import { requestTokenUsage, reconcileActualTokenUsage } from '../utils/token-usage.ts';
 import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.ts';
+import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
+  'prompt-optimize',
 ] as const);
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
-  answer: 120000, 'agent-decision': 60000, 'visual-decision': 8000,
+  answer: ANSWER_TIMEOUT_MS, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
   'research-decision': 8000, 'web-search': 25000, 'web-fetch': 25000, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
   'video-summary': 60000, 'video-frame-transcript': 45000, 'image-generation': IMAGE_TURN_TIMEOUT_MS, 'illustration-plan': 15000,
+  'prompt-optimize': 15000,
 });
 
 const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
@@ -166,10 +170,12 @@ const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
   'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'] as const;
 // These requests use small classification budgets by default. Video outlining
 // may explicitly use reasoning under the frozen model's supported settings.
-const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title']);
+const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize']);
+const PROMPT_OPTIMIZE_MAX_TOKENS = 1200;
 const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', ...MODEL_FIELDS] as const;
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
   'fallback', 'body-started', 'body-completed', 'completed', 'failed', 'cancelled'].map(value => `transport.${value}`));
+const STREAM_ACTIVITY_EVENTS = new Set(['transport.first-byte', 'transport.progress', 'transport.first-reasoning', 'transport.first-content']);
 const DIAGNOSTIC_REASONS = new Set(['complete', 'empty', 'reasoning-only', 'truncated', 'malformed', 'error-event',
   'rate-limit', 'unsupported-parameter', 'missing-body', 'http-error', 'network', 'stream-error', 'aborted', 'timeout']);
 const DIAGNOSTIC_NUMBERS = ['attempt', 'firstByteMs', 'firstReasoningMs', 'firstContentMs', 'byteCount', 'chunkCount', 'eventCount'] as const;
@@ -254,11 +260,11 @@ function cancellation(reason: FailureDetails | null | undefined) {
 
 /** Keep existing SSE and Agent compatibility fallbacks at the transport layer. */
 export function createModelTransport({ fetchImpl }: { fetchImpl?: typeof fetch } = {}): ModelTransport {
-  return ({ purpose, profile, request, signal, onDelta, onReasoning, onUsage, onDiagnostic }) => {
+  return ({ purpose, profile, request, signal, onDelta, onReasoning, onUsage, onDiagnostic, onStreamActivity }) => {
     const input = { ...profile, ...request, signal, onDiagnostic, ...(fetchImpl ? { fetchImpl } : {}) };
     if (purpose === 'answer') {
       const complete = Array.isArray(request.tools) ? streamChatToolCompletion : streamChatCompletion;
-      return complete({ ...input, includeUsage: true, onDelta, onReasoning, ...(onUsage ? { onUsage } : {}) });
+      return complete({ ...input, includeUsage: true, onDelta, onReasoning, onStreamActivity, ...(onUsage ? { onUsage } : {}) });
     }
     if (purpose === 'agent-decision') return requestAgentDecision(input);
     if (purpose === 'image-generation') return requestImageGeneration({ ...input, model: profile.imageProfile?.model });
@@ -373,13 +379,19 @@ export function createModelGateway({
         || (options.deadlineAt !== undefined && !Number.isFinite(options.deadlineAt))) {
         return Promise.reject(new TypeError('Model request timeout/deadline must be finite.'));
       }
-      const timeoutMs = purpose === 'image-generation' ? Math.min(requestedTimeout, IMAGE_TURN_TIMEOUT_MS) : requestedTimeout;
+      const streamsAnswer = purpose === 'answer';
+      const timeoutMs = streamsAnswer || purpose === 'image-generation' || purpose === 'prompt-optimize'
+        ? Math.min(requestedTimeout, DEFAULT_MODEL_TIMEOUTS[purpose]) : requestedTimeout;
       const defaultTokens = ['answer', 'agent-decision', 'suggestions'].includes(purpose) ? config.maxTokens
         : purpose === 'visual-decision' ? 400
           : purpose === 'conversation-title' ? 80
             : purpose === 'research-decision' ? 120
               : purpose === 'illustration-plan' ? 1000
                 : config.maxTokens ? Math.min(4000, config.maxTokens) : undefined;
+      const maxTokens = purpose === 'prompt-optimize'
+        ? Math.min(PROMPT_OPTIMIZE_MAX_TOKENS, ...[config.maxTokens, options.maxTokens].filter(
+          (limit): limit is number => typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0))
+        : Object.hasOwn(options, 'maxTokens') ? options.maxTokens : defaultTokens;
       const defaultTemperature = purpose === 'compression' ? undefined
         : (NON_REASONING_PURPOSES.has(purpose) || ['agent-decision', 'research-decision'].includes(purpose)) ? 0 : config.temperature;
       const reasoningOverride = config.reasoningEnabled === true && purpose === 'video-summary'
@@ -396,7 +408,7 @@ export function createModelGateway({
           ...(purpose === 'image-generation' ? { prompt: options.prompt, size: options.size ?? 'auto',
             ...(options.referenceImage !== undefined ? { referenceImage: options.referenceImage } : {}) } : {}),
           ...(['web-search', 'web-fetch', 'image-generation'].includes(purpose) ? {} : {
-            maxTokens: Object.hasOwn(options, 'maxTokens') ? options.maxTokens : defaultTokens,
+            maxTokens,
             temperature: Object.hasOwn(options, 'temperature') ? options.temperature : defaultTemperature,
           }),
           ...(reasoningOverride ? { reasoningEnabled: true, reasoningEffort: options.reasoningEffort }
@@ -413,6 +425,7 @@ export function createModelGateway({
 
       const startedAt = now();
       const deadline = Math.min(startedAt + timeoutMs, runDeadline ?? Infinity, options.deadlineAt ?? Infinity);
+      let idleDeadline = streamsAnswer ? startedAt + ANSWER_IDLE_TIMEOUT_MS : Infinity;
       const requestController = new AbortController();
       const entry: RequestEntry = { id: requestId, purpose, fingerprint, startedAt, settled: false, timer: null, promise: null,
         inputUsage: null, providerUsage: null,
@@ -426,6 +439,7 @@ export function createModelGateway({
         if (entry.settled) return;
         entry.settled = true;
         if (entry.timer !== null) unschedule(entry.timer);
+        entry.timer = null;
         signal?.removeEventListener('abort', cancelRequest);
         controller.signal.removeEventListener('abort', cancelRun);
         if (error) {
@@ -448,18 +462,20 @@ export function createModelGateway({
           resolveResult(value);
         }
       }
-      const timeout = () => settle(errorWith('ERR_MODEL_TIMEOUT', '模型请求超时。', 'TimeoutError'));
       const cancelRequest = () => settle(cancellation(signal!.reason));
       const cancelRun = () => settle(cancellation(controller.signal.reason));
 
       const observes = typeof globalObserver === 'function' || typeof onEvent === 'function';
       function onDiagnostic(event: TransportTelemetry): void {
-        if (entry.settled || controller.signal.aborted || signal?.aborted || now() >= deadline || !TRANSPORT_EVENTS.has(event?.type!)) return;
-        const firstSignal = ['transport.first-content', 'transport.first-reasoning', 'transport.first-byte'].includes(event.type!);
-        if (firstSignal && entry.firstSignals.has(event.type!)) return;
-        if (firstSignal) entry.firstSignals.add(event.type!);
+        const type = event?.type;
+        if (!type || !TRANSPORT_EVENTS.has(type) || !live()) return;
+        if (streamsAnswer && STREAM_ACTIVITY_EVENTS.has(type)) idleDeadline = now() + ANSWER_IDLE_TIMEOUT_MS;
+        if (!observes) return;
+        const firstSignal = ['transport.first-content', 'transport.first-reasoning', 'transport.first-byte'].includes(type);
+        if (firstSignal && entry.firstSignals.has(type)) return;
+        if (firstSignal) entry.firstSignals.add(type);
         Object.assign(entry.diagnostics, diagnosticFields(event));
-        emit(`model.${event.type}`, entry);
+        emit(`model.${type}`, entry);
       }
       function firstOutput(kind: "content" | "reasoning", args: readonly unknown[]): void {
         if (observes && args.slice(0, 2).some(value => typeof value === 'string' && value.length > 0)) {
@@ -468,17 +484,35 @@ export function createModelGateway({
         }
       }
 
-      function live() {
+      function live(at = now()) {
         if (entry.settled) return false;
         if (controller.signal.aborted) { cancelRun(); return false; }
         if (signal?.aborted) { cancelRequest(); return false; }
-        if (now() >= deadline) { timeout(); return false; }
+        if (at >= Math.min(deadline, idleDeadline)) {
+          const message = at >= deadline ? '模型请求超时。' : '模型流式响应超时，连续 90 秒未收到数据。';
+          settle(errorWith('ERR_MODEL_TIMEOUT', message, 'TimeoutError'));
+          return false;
+        }
         return true;
+      }
+      function streamActivity(): boolean {
+        const at = now();
+        if (!live(at)) return false;
+        idleDeadline = at + ANSWER_IDLE_TIMEOUT_MS;
+        return true;
+      }
+      // Activity moves the idle deadline. One timer checks the earlier deadline
+      // and rearms only when the stream has made progress since it was scheduled.
+      function checkDeadlines(): void {
+        const at = now();
+        if (!live(at)) return;
+        const remaining = Math.min(deadline, idleDeadline) - at;
+        if (Number.isFinite(remaining)) entry.timer = schedule(checkDeadlines, remaining);
       }
       signal?.addEventListener('abort', cancelRequest, { once: true });
       controller.signal.addEventListener('abort', cancelRun, { once: true });
-      if (!live()) return entry.promise;
-      if (Number.isFinite(deadline)) entry.timer = schedule(timeout, Math.max(0, deadline - now()));
+      checkDeadlines();
+      if (entry.settled) return entry.promise;
       // Publish only numbers from the final frozen request, after providers,
       // tools and trimming. Auxiliary requests cannot replace answer usage.
       const inputUsage = purpose === 'answer' ? freeze(requestTokenUsage({ messages: input.messages,
@@ -488,10 +522,11 @@ export function createModelGateway({
       Promise.resolve().then(() => {
         if (!live()) return undefined;
         return transport({ purpose, profile: config, request: input, signal: requestController.signal,
-          ...(observes ? { onDiagnostic } : {}),
-          ...(purpose === 'answer' ? {
-            onDelta: (...args) => { if (live()) { firstOutput('content', args); onDelta?.(...args); } },
-            onReasoning: (...args) => { if (live()) { firstOutput('reasoning', args); onReasoning?.(...args); } },
+          ...(observes || streamsAnswer ? { onDiagnostic } : {}),
+          ...(streamsAnswer ? {
+            onStreamActivity: streamActivity,
+            onDelta: (...args) => { if (streamActivity()) { firstOutput('content', args); if (live()) onDelta?.(...args); } },
+            onReasoning: (...args) => { if (streamActivity()) { firstOutput('reasoning', args); if (live()) onReasoning?.(...args); } },
             onUsage: usage => { if (live() && usage && typeof usage === 'object') entry.providerUsage = { ...usage }; },
           } : {}),
         });

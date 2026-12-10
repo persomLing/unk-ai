@@ -117,7 +117,6 @@ const MAX_PROTOCOL_RETRIES = 5;
 const MAX_TIMEOUT_RETRIES = 1;
 const MAX_STALLED_ROUNDS = 3;
 const SINGLE_TOOL_TIMEOUT_MS = 45000;
-const MODEL_REQUEST_TIMEOUT_MS = 180000;
 const DSML_ARTIFACT_RE = /<\/?\s*[|｜]\s*[|｜]?\s*DSML\s*[|｜]\s*[|｜]?\s*[^>]*>/gi;
 
 const sharedFundCache = createFundToolCache<CachedToolResult>();
@@ -677,7 +676,6 @@ export async function runFundResearchAnswer({
             messages: history,
             tools: attemptTools,
             toolChoice: (exhausted || retryForceFinal) ? 'none' : 'auto',
-            timeoutMs: MODEL_REQUEST_TIMEOUT_MS,
             onDelta: (delta, full) => {
               run.assertCurrent();
               attemptContent = full;

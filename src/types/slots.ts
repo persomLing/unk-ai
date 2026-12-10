@@ -35,9 +35,10 @@ export interface ReadingSlot {
 
 export type VisualDecision =
   | { screenshot: false; scope: 'none'; reason: string; direct?: never }
-  | { screenshot: true; scope: 'page' | 'viewport'; reason: string; direct?: boolean };
+  | { screenshot: true; scope: 'page' | 'viewport' | 'figure' | 'both'; figures?: number[]; reason: string; direct?: boolean };
 
 interface TextModelRun {
+  readonly runId?: string;
   readonly signal: AbortSignal;
   readonly modelInfo: Readonly<{ model?: string; supportsVision?: boolean | null }>;
   request(options: {

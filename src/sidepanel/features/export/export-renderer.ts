@@ -29,10 +29,6 @@ interface RenderOptions {
   signal?: AbortSignal;
   onProgress?: (value: { phase: 'preparing' | 'rendering' | 'encoding'; page: number; totalPages: number }) => void;
 }
-type RenderContent = (element: HTMLElement, text: string, streaming: boolean, options: {
-  fundMode: boolean; exportMode: 'html' | true; renderStaticChartSvg: typeof renderEChartSvgString;
-}) => void;
-
 const katexFontModules = import.meta.glob<string>('/node_modules/katex/dist/fonts/*.woff2', {
   eager: true,
   query: '?inline',
@@ -132,7 +128,7 @@ export function buildExportDocument(snapshot: ExportSnapshot, { document: target
     if (turn.assistant?.content) {
       const isFund = Boolean(turn.assistant.fundMode);
       content = textElement(doc, 'div', isFund ? 'export-markdown export-fund-markdown' : 'export-markdown', '');
-      (renderMessageContent as unknown as RenderContent)(content, String(turn.assistant.content), false, {
+      renderMessageContent(content, String(turn.assistant.content), false, {
         fundMode: isFund,
         exportMode: format === 'html' ? 'html' : true,
         renderStaticChartSvg: renderEChartSvgString,

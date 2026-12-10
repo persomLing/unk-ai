@@ -30,7 +30,10 @@
   --mermaid-bg: var(--surface);
   --mermaid-muted: var(--muted);
 }
-.export-paper *, .export-paper *::before, .export-paper *::after { box-sizing: border-box; animation: none !important; transition: none !important; }
+.export-paper *, .export-paper *::before, .export-paper *::after { box-sizing: border-box; transition: none !important; }
+.export-paper :not(:where(.export-mode-html .svg-vis-card[data-svg-motion] > .svg-vis-stage :is(.svg-vis-svg, .svg-vis-svg *))),
+.export-paper *::before,
+.export-paper *::after { animation: none !important; }
 .export-paper .export-heading { margin: 0 0 30px; padding-bottom: 22px; border-bottom: 2px solid #dfe6df; }
 .export-paper .export-brand { margin: 0 0 10px; color: #20685d; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
 .export-paper .export-title { margin: 0 0 8px; color: #1d2d24; font-size: 27px; font-weight: 700; line-height: 1.4; }
@@ -342,6 +345,24 @@
 .export-paper .svg-vis-stage { padding: 10px 12px; text-align: center; background: #fff; border-radius: 9px; }
 .export-paper .mermaid-vis-svg,
 .export-paper .svg-vis-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.export-paper.export-mode-html .svg-vis-card[data-svg-motion="paused"] > .svg-vis-stage :is(.svg-vis-svg, .svg-vis-svg *) {
+  animation-play-state: paused !important;
+}
+@media screen {
+  .export-paper.export-mode-html .svg-vis-card[data-svg-motion] > .svg-vis-header {
+    display: flex !important; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--surface-alt);
+    color: var(--ink-secondary); font-size: 12px;
+  }
+  .export-paper.export-mode-html .svg-vis-header .svg-vis-meta { display: flex; gap: 8px; min-width: 0; }
+  .export-paper.export-mode-html .svg-vis-header .svg-vis-badge { color: var(--teal); white-space: nowrap; font-weight: 650; }
+  .export-paper.export-mode-html .svg-vis-header .svg-vis-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media print {
+  .export-paper.export-mode-html .svg-vis-card[data-svg-motion] > .svg-vis-stage :is(.svg-vis-svg, .svg-vis-svg *) {
+    animation: none !important;
+  }
+}
 .export-paper .svg-vis-stage > img.export-svg-raster { max-height: none; }
 .export-paper .svg-vis-svg [data-say-state="past"] { opacity: 0.34; }
 .export-paper .svg-vis-svg [data-step-state="hidden"],

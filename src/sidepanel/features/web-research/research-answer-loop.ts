@@ -180,7 +180,7 @@ export async function runResearchAnswer({ connection, run, messages, createTools
         let attemptReasoning = '';
         try {
           result = await awaitWithAbort(connection.request({ requestId, purpose: 'answer',
-            messages: history, tools: attemptTools, toolChoice: (exhausted || retryForceFinal) ? 'none' : 'auto', timeoutMs: 120000,
+            messages: history, tools: attemptTools, toolChoice: (exhausted || retryForceFinal) ? 'none' : 'auto',
             onDelta: (delta, full) => { run.assertCurrent(); attemptContent = full; onDelta?.(delta, joined(prefix, full)); },
             onReasoning: (delta, full) => { run.assertCurrent(); attemptReasoning = full; onReasoning?.(delta, joined(reasoningPrefix, full)); },
           }), run.signal);

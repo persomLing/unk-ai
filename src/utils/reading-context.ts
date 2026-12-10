@@ -26,6 +26,7 @@ type ReferenceAttachment = ImageAttachment & { figureId?: string; section?: stri
 type CaptureInput = {
   dataUrl?: string; pageTitle?: unknown; pageUrl?: unknown; figureId?: unknown; caption?: unknown; label?: unknown;
   section?: unknown; sectionPath?: unknown; nearby?: unknown; scope?: unknown; fullPage?: unknown; pageNumber?: number;
+  width?: unknown; height?: unknown; figureType?: unknown; method?: unknown; src?: unknown; thumbnailDataUrl?: unknown; truncated?: unknown;
 };
 type VisualCaptureInput = CaptureInput & { images?: (CaptureInput | string | null)[]; page?: { title?: unknown; url?: unknown } };
 
@@ -33,6 +34,7 @@ import { normalizeResearch, researchContextForModel } from './research-context.t
 import { normalizeReadingPolicy } from './reading-plan.ts';
 import { normalizeReadingAssessment, readingAssessmentForModel } from './reading-assessment.ts';
 import { normalizeNetworkReading, networkReadingForModel } from './network-reading-context.ts';
+import { isFigureCaptureMethod, isPageFigureId, isPageFigureType, safePageImageSource, visualThumbnailDataUrl } from './page-visual-context.ts';
 
 const MAX_SECTIONS = 120;
 const MAX_TREE_NODES = 160;
@@ -159,16 +161,25 @@ function normalizeLinks(value: unknown) {
 }
 
 function normalizeFigures(value: unknown) {
-  return list<InputObject>(value).slice(0, MAX_FIGURES).map((figure, index) => ({
-    id: text(figure?.id, 80) || `figure-${index + 1}`,
+  return list<InputObject>(value).slice(0, MAX_FIGURES).filter(figure => figure && typeof figure === 'object').map((figure, index) => ({
+    id: text(figure.id, 80) || (isPageFigureId(figure.figureId) ? figure.figureId : `figure-${index + 1}`),
+    ...(isPageFigureId(figure.figureId) ? { figureId: figure.figureId } : {}),
     type: text(figure?.type || figure?.tag || 'image', 40) || 'image',
     section: sectionPath(figure?.section || figure?.sectionPath),
     caption: text(figure?.caption || figure?.figcaption, 500),
     alt: text(figure?.alt, 300),
     title: text(figure?.title || figure?.label, 300),
     nearby: text(figure?.nearby || figure?.context || figure?.figureText, 600),
-    src: text(figure?.src || figure?.url, 800),
-  })).filter((figure) => figure.caption || figure.alt || figure.title || figure.nearby || figure.src);
+    src: safePageImageSource(figure.src || figure.url, true),
+    ...(imageDimension(figure.width) ? { width: imageDimension(figure.width) } : {}),
+    ...(imageDimension(figure.height) ? { height: imageDimension(figure.height) } : {}),
+    ...(typeof figure.inViewport === 'boolean' ? { inViewport: figure.inViewport } : {}),
+    ...(typeof figure.frameId === 'number' ? { frameId: figure.frameId } : {}),
+  })).filter((figure) => figure.figureId || figure.caption || figure.alt || figure.title || figure.nearby || figure.src);
+}
+
+function imageDimension(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : undefined;
 }
 
 function normalizeVideoPlayer(value: InputObject | null | undefined) {
@@ -301,7 +312,8 @@ export function normalizePageContext(value: PageContextInput | null | undefined)
     links: normalizeLinks(value.links || value.linkIndex || value.structure?.links),
     figures: normalizeFigures(value.figures || value.images || value.structure?.figures),
     structure: value.structure && typeof value.structure === 'object'
-      ? { ...value.structure, ...(value.structure.research ? { research } : {}) }
+      ? { ...value.structure, ...(value.structure.research ? { research } : {}),
+        ...(Array.isArray(value.structure.figures) ? { figures: normalizeFigures(value.structure.figures) } : {}) }
       : null,
     deepRoleCounts: value.deepRoleCounts && typeof value.deepRoleCounts === 'object'
       ? value.deepRoleCounts
@@ -484,7 +496,7 @@ export function pageContextForModel(page: PageContextInput | null | undefined): 
 function scoreFigure(figure: ReturnType<typeof normalizeFigures>[number], pick: FigurePicker | null | undefined): number {
   const needle = text(pick?.figureId || pick?.label || pick?.caption || pick?.title, 500).toLowerCase();
   if (!needle) return 0;
-  if (pick?.figureId && figure.id === pick.figureId) return 100;
+  if (pick?.figureId && (figure.id === pick.figureId || figure.figureId === pick.figureId)) return 100;
   const candidates = [figure.caption, figure.alt, figure.title, figure.nearby]
     .map((value) => text(value, 600).toLowerCase())
     .filter(Boolean);
@@ -559,12 +571,18 @@ export function normalizeVisualCapture(value: VisualCaptureInput | null | undefi
       dataUrl,
       pageTitle: text(item!.pageTitle || value.page?.title || fallback.pageTitle, 300),
       pageUrl: text(item!.pageUrl || value.page?.url || fallback.pageUrl, 1000),
-      figureId: text(item!.figureId, 80),
+      figureId: isPageFigureId(item!.figureId) ? item!.figureId : '',
       caption: text(item!.caption || item!.label, 500),
       section: sectionPath(item!.section || item!.sectionPath),
       nearby: text(item!.nearby, 600),
       scope: text(item!.scope || value.scope || fallback.scope || 'page', 40),
       fullPage: Boolean(item!.fullPage ?? value.fullPage ?? fallback.fullPage),
+      width: imageDimension(item!.width), height: imageDimension(item!.height),
+      figureType: isPageFigureType(item!.figureType) ? item!.figureType : undefined,
+      method: isFigureCaptureMethod(item!.method) ? item!.method : undefined,
+      thumbnailDataUrl: visualThumbnailDataUrl(item!.thumbnailDataUrl),
+      src: safePageImageSource(item!.src),
+      truncated: item!.truncated === true,
       ...(Number.isInteger(item!.pageNumber) && item!.pageNumber! > 0 ? { pageNumber: item!.pageNumber } : {}),
     });
     if (captures.length >= 3) break;

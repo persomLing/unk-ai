@@ -18,7 +18,7 @@ export interface RenderedMessage extends Message {
 interface MessageContentOptions {
   textOnly?: boolean;
   fundMode?: boolean;
-  exportMode?: boolean;
+  exportMode?: boolean | 'html';
   hasImageModel?: boolean;
   renderStaticChartSvg?: NonNullable<Parameters<typeof enhanceFundMarkdown>[1]>['renderStaticChartSvg'];
   citationContext?: Parameters<typeof decoratePageCitations>[1] | null;
@@ -86,12 +86,13 @@ import { shouldCollapseMessageText } from './text-preview.ts';
 import { videoAttachmentName } from '../video-notes/video-notes-presentation.ts';
 import { videoNotesDetailsMarkup } from '../video-notes/video-notes-details.ts';
 import { directImageForMessage } from '../../../utils/image-generation-command.ts';
+import { visualEvidenceView } from './visual-evidence-view.ts';
 import { decorateCodeBlocks } from './code-blocks.ts';
 import { decorateChartBlocks, disposeChartsIn, disposeReplacedCharts, mountChartBlocks, preserveMountedCharts } from '../charts/chart-blocks.ts';
 import '../charts/chart-blocks.css';
 import { decorateMermaidBlocks } from './mermaid-blocks.ts';
 import './mermaid-blocks.css';
-import { decorateSvgBlocks } from './svg-blocks.ts';
+import { decorateSvgBlocks, mountSvgBlocks } from './svg-blocks.ts';
 import './svg-blocks.css';
 import { bindReadingInteractions, enhanceReadingBlocks } from './reading-enhancements.ts';
 import './reading-enhancements.css';
@@ -174,8 +175,8 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
   decorateChartBlocks(fragment, { streaming, exportMode, renderStaticSvg: renderStaticChartSvg });
   if (fundMode) enhanceFundMarkdown(fragment, { streaming, useECharts: true, exportMode, renderStaticChartSvg });
   decorateMermaidBlocks(fragment, { streaming, exportMode });
-  decorateSvgBlocks(fragment, { streaming, exportMode });
-  enhanceReadingBlocks(fragment, { streaming, exportMode });
+  decorateSvgBlocks(fragment, { streaming, exportMode, previous: container });
+  enhanceReadingBlocks(fragment, { streaming, exportMode: Boolean(exportMode) });
   decorateImageHandoffBlocks(fragment, { streaming, exportMode: Boolean(exportMode || textOnly), hasImageModel });
   if (citationContext || exportMode || String(content || '').includes('[[')) {
     decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
@@ -192,6 +193,7 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
     disposeReplacedCharts(previousStages);
     if (fundMode) bindFundMarkdownInteractions(container);
     bindReadingInteractions(container);
+    mountSvgBlocks(container);
     void mountChartBlocks(container);
   }
   if (!streaming && container.hasAttribute('data-message-content')) bindTableCellTooltips(container);
@@ -303,7 +305,8 @@ function fundMetaMarkup(message: RenderedMessage) {
 
 function sourcesMarkup(message: RenderedMessage) {
   const sources = Array.isArray(message.sources) ? message.sources : [];
-  if (!sources.length) return '';
+  const visual = message.visualContextSummary ? visualEvidenceView(message.visualContextSummary) : null;
+  if (!sources.length && !visual) return '';
   const readUnavailable = (source: RenderedSource) => source.readError === 'upstream-unavailable';
   const allRead = sources.every(source => source.readStatus === 'body' && !readUnavailable(source));
   const sourceIcon = (source: RenderedSource, mini = false) => {
@@ -329,14 +332,15 @@ function sourcesMarkup(message: RenderedMessage) {
       </div>
     </a>`;
   }).join('');
+  const label = [sources.length ? `${allRead ? '已读取 ' : ''}${sources.length} 个来源` : '', visual?.label].filter(Boolean).join(' · ');
   return `<div class="message-sources" data-sources-for="${message.id}">
-    <button type="button" class="sources-pill" data-action="toggle-sources" aria-expanded="false" title="查看来源及读取状态">
-      <span class="sources-favicons">${favicons}</span>
-      <span class="sources-count">${allRead ? '已读取 ' : ''}${sources.length} 个来源</span>
+    <button type="button" class="sources-pill${visual ? ' has-visual-evidence' : ''}" data-action="toggle-sources" aria-expanded="false" title="查看来源及读取状态">
+      ${favicons ? `<span class="sources-favicons">${favicons}</span>` : `<span class="source-icon-mini" aria-hidden="true">${icon('image')}</span>`}
+      <span class="sources-count">${escapeHtml(label)}</span>
       <i class="sources-chevron" data-icon="chevron-down"></i>
     </button>
     <div class="sources-popover ui-popover" hidden>
-      <div class="sources-popover-list">${listItems}</div>
+      <div class="sources-popover-list">${visual?.cards || ''}${listItems}</div>
     </div>
   </div>`;
 }

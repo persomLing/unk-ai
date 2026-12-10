@@ -11,7 +11,9 @@ type WebSelection = ConversationState['webpageSelection'];
 type SelectionState = Pick<ConversationState, 'pageSelection' | 'webpageSelection' | 'suppressedWebSelection' | 'conversation' | 'activePageSignal'> & {
   articleQuoteDraftOwnerId?: string | null;
   selectionPoll?: ReturnType<typeof setInterval> | null;
+  restoredWebSelection?: boolean;
 };
+type SetSelectionOptions = { restored?: boolean; fromSync?: boolean };
 type SelectionPorts = {
   state: SelectionState;
   document: Document;
@@ -37,14 +39,16 @@ export function createPageSelectionControls({ state, document, window, browser: 
   setTimeout = globalThis.setTimeout, setInterval = globalThis.setInterval, clearInterval = globalThis.clearInterval }: SelectionPorts) {
   let selectionSyncGeneration = 0;
 
-  function setPageSelection(value: SelectionInput) {
+  function setPageSelection(value: SelectionInput, options: SetSelectionOptions = {}) {
     if (isClearing() && value && value.source !== 'conversation') return;
     let next = normalizePageSelection(value);
+    if (options.fromSync && !next && state.restoredWebSelection) return;
     if (next?.source === 'conversation') {
       const { webpageSelection: attachedWeb, ...quoteOnly } = next;
       if (attachedWeb) {
         state.webpageSelection = attachedWeb;
         state.suppressedWebSelection = null;
+        if (options.restored) state.restoredWebSelection = true;
       } else if (state.pageSelection && state.pageSelection.source !== 'conversation') {
         state.webpageSelection = state.pageSelection;
       }
@@ -55,10 +59,11 @@ export function createPageSelectionControls({ state, document, window, browser: 
       return;
     }
     const canCheckTabOwnership = hasActiveTab();
-    if (canCheckTabOwnership && next && !pageSelectionBelongsToTab(next, state.activePageSignal)) {
+    if (!options.restored && canCheckTabOwnership && next && !pageSelectionBelongsToTab(next, state.activePageSignal)) {
       next = null;
     }
-    if (!next && canCheckTabOwnership && state.webpageSelection
+    if (options.fromSync && !next && state.restoredWebSelection) return;
+    if (!next && !state.restoredWebSelection && canCheckTabOwnership && state.webpageSelection
       && !pageSelectionBelongsToTab(state.webpageSelection, state.activePageSignal)) {
       state.webpageSelection = null;
       state.suppressedWebSelection = null;
@@ -72,10 +77,12 @@ export function createPageSelectionControls({ state, document, window, browser: 
     }
     if (!next) {
       state.suppressedWebSelection = null;
+      state.restoredWebSelection = false;
     } else if (state.suppressedWebSelection) {
       if (pageSelectionMatches(next, state.suppressedWebSelection)) return;
       state.suppressedWebSelection = null;
     }
+    if (next) state.restoredWebSelection = Boolean(options.restored);
     if (state.pageSelection?.source === 'conversation') {
       if (JSON.stringify(next) === JSON.stringify(state.webpageSelection || null)) return;
       state.webpageSelection = next as WebSelection;
@@ -101,6 +108,7 @@ export function createPageSelectionControls({ state, document, window, browser: 
       ? normalizePageSelection(targetSelection)
       : null;
     setClearing(true);
+    state.restoredWebSelection = false;
     state.webpageSelection = null;
     state.suppressedWebSelection = (submittedTarget || null) as WebSelection;
     if (state.pageSelection?.source !== 'conversation') {
@@ -142,7 +150,7 @@ export function createPageSelectionControls({ state, document, window, browser: 
     const refreshTabSelection = async (tab: ReadableTab | null | undefined) => {
       const generation = ++selectionSyncGeneration;
       if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
-        setPageSelection(null);
+        setPageSelection(null, { fromSync: true });
         return;
       }
       try {
@@ -154,15 +162,15 @@ export function createPageSelectionControls({ state, document, window, browser: 
         if (generation !== selectionSyncGeneration) return;
         if (state.activePageSignal?.tabId !== tab.id || state.activePageSignal?.url !== tab.url) return;
         if (result?.error === 'PAGE_CHANGED') {
-          setPageSelection(null);
+          setPageSelection(null, { fromSync: true });
           return;
         }
         const selection = result?.selection || null;
         if (!selection || !pageSelectionBelongsToTab(selection, tab)) {
-          setPageSelection(null);
+          setPageSelection(null, { fromSync: true });
           return;
         }
-        setPageSelection(selection);
+        setPageSelection(selection, { fromSync: true });
       } catch {
         // A transient worker restart is not proof that the selection is gone.
         // Keep the last good selection if it still belongs to the active tab.
@@ -183,7 +191,7 @@ export function createPageSelectionControls({ state, document, window, browser: 
         if (tabId === state.activePageSignal?.tabId) {
           pageQuestionChoice.clear();
           if (state.pageSelection && state.pageSelection.source !== 'conversation') {
-            setPageSelection(null);
+            setPageSelection(null, { fromSync: true });
           }
         }
       }
@@ -221,11 +229,11 @@ export function createPageSelectionControls({ state, document, window, browser: 
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
-          setPageSelection(null);
+          setPageSelection(null, { fromSync: true });
           return;
         }
         const result = await chrome.runtime.sendMessage({ type: 'GET_PAGE_SELECTION', tabId: tab.id }) as SelectionReply | undefined;
-        setPageSelection(result?.selection || null);
+        setPageSelection(result?.selection || null, { fromSync: true });
       } catch {
         // Keep the last good capture if the tab is mid-navigation.
       }

@@ -90,6 +90,7 @@ import { createChatService } from '../app/chat-service.ts';
 import { createContextService } from '../app/context-service.ts';
 import { createContextAssembler } from '../app/context-assembler.ts';
 import { createModelGateway } from '../app/model-gateway.ts';
+import { ANSWER_TIMEOUT_MS } from '../app/model-timeouts.ts';
 import { createSkillContextProvider } from '../sidepanel/features/skills/skill-context.ts';
 import { createVideoContextProvider } from '../sidepanel/features/video-notes/transcript-context.ts';
 import { createVideoNotesCommand } from '../sidepanel/features/video-notes/video-notes-command.ts';
@@ -371,7 +372,7 @@ export function createBackgroundReplyService({
     const conversation = structuredClone(payload.conversation);
     const profile = structuredClone(payload.profile);
     const startedAt = Number.isFinite(payload.startedAt) ? payload.startedAt! : now();
-    const timeoutMs = Number.isFinite(payload.timeoutMs) && payload.timeoutMs! > 0 ? payload.timeoutMs! : 240000;
+    const timeoutMs = Number.isFinite(payload.timeoutMs) && payload.timeoutMs! > 0 ? payload.timeoutMs! : ANSWER_TIMEOUT_MS;
     const commandId = typeof payload.commandId === 'string' && payload.commandId ? payload.commandId : ref.assistantId;
 
     const assistantIndex = Array.isArray(conversation.messages)

@@ -1,0 +1,2 @@
+export const ANSWER_TIMEOUT_MS = 600_000;
+export const ANSWER_IDLE_TIMEOUT_MS = 90_000;

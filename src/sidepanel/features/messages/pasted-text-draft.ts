@@ -1,4 +1,15 @@
 interface PastedTextPart { id: string; at: number; text: string }
+export type PastedTextAnchor = Pick<PastedTextPart, 'id' | 'at'>;
+export interface EditableDraft {
+  text: string;
+  anchors: readonly PastedTextAnchor[];
+}
+
+export interface PastedTextWriteOptions {
+  preservePastedText?: boolean;
+  anchors?: readonly PastedTextAnchor[];
+}
+
 interface PastedTextInputSnapshot { value: string; start: number; end: number; type?: string }
 interface PastedTextDraftOptions {
   input: HTMLTextAreaElement;
@@ -233,10 +244,28 @@ export function createPastedTextDraft({ input, container, onChange = () => {},
       reconcile();
       return compose();
     },
-    setValue(value: unknown) {
+    getEditableDraft(): EditableDraft {
+      if (!disposed) reconcile();
+      return { text: input.value, anchors: parts.map(({ id, at }) => ({ id, at })) };
+    },
+    setValue(value: unknown, { preservePastedText = false, anchors }: PastedTextWriteOptions = {}) {
       if (disposed) return;
       reconcile();
       const next = String(value ?? '');
+      if (preservePastedText) {
+        beforeInput = null;
+        input.value = next;
+        reconcile();
+        if (anchors) {
+          for (const part of parts) {
+            const anchor = anchors.find(item => item.id === part.id);
+            if (anchor) part.at = bounded(anchor.at, visible.length);
+          }
+          parts.sort((first, second) => first.at - second.at);
+          render();
+        }
+        return;
+      }
       if (next === compose()) return;
       parts = [];
       visible = next;

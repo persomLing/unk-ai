@@ -25,7 +25,9 @@ import { assertImageCommand, directImageForMessage, IMAGE_TURN_TIMEOUT_MS } from
 import { FUND_TURN_TIMEOUT_MS } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
 import { createRetryPagePreparation } from './retry-page-preparation.ts';
 import { createConversationQueue } from './conversation-queue.ts';
-import { mentionsPageVisual, shouldAutoCaptureViewport } from '../utils/visual-intent.ts';
+import { ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
+import { needsVisualPreflight, shouldAutoCaptureViewport } from '../utils/visual-intent.ts';
+import { summarizeVisualContext } from '../utils/page-visual-context.ts';
 
 
 import type { Attachment, BackgroundActiveReply, Conversation, ImageAttachment, Message, PageCommandRequest, PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, TurnRef } from '../types/domain.ts';
@@ -223,7 +225,7 @@ export function createConversationService(deps: ConversationDependencies) {
     visualPage?.readingAssessment?.visualRecommended === true
     || shouldAutoCaptureViewport(questionText, visualPage)
     || Boolean(visualPage?.structure?.pdf && /(?:第\s*\d+\s*页|p\.?\s*\d+|page\s*\d+|公式|图|表|画面|chart|figure|diagram|formula)/i.test(questionText))
-    || mentionsPageVisual(questionText),
+    || needsVisualPreflight(questionText, visualPage),
   );
   const releaseRunAutoVisual = (userMessage: Message | null, ref: TurnRef | null, attachedIds: Set<string>) => {
     if (!attachedIds?.size) return;
@@ -231,6 +233,23 @@ export function createConversationService(deps: ConversationDependencies) {
     const live = ref ? repository.get(ref)?.user : null;
     if (live && live !== userMessage) stripAutoVisualFromMessage(live, attachedIds);
   };
+  function publishVisualContext(run: TurnRun, user: Message | null) {
+    if (!run.ref || !user?.includeVisual) return;
+    const summary = summarizeVisualContext(user.attachments);
+    if (summary) repository.update(run.ref, { visualContextSummary: summary });
+  }
+  async function prepareAutoVisual(question: string, page: PageContext, run: TurnRun) {
+    // The routing model and capture have independent limits. Bound the whole
+    // optional preparation too, including the separate PDF rendering path.
+    const timeoutMs = 20000;
+    const signal = AbortSignal.any([run.signal, AbortSignal.timeout(timeoutMs)]);
+    try {
+      return await waitWithTimeout(autoVisualAttachments(question, page, signal, modelFor(run)), { signal, timeoutMs });
+    } catch {
+      run.signal.throwIfAborted();
+      return [];
+    }
+  }
   const extractWebSelection = (value: Selection | null | undefined): PageSelection | null => (value?.source === 'conversation' ? (value.webpageSelection || null) : (value?.text ? value : null));
   const setPageSelection = (value: Selection | null, meta: { restored?: boolean } = {}) => {
     if (value?.source === 'conversation') {
@@ -327,7 +346,7 @@ export function createConversationService(deps: ConversationDependencies) {
       runId: activeRun.ref.runId,
       startedAt: activeRun.startedAt,
       deadlineAt: activeRun.deadlineAt,
-      timeoutMs: Math.max(1000, activeRun.remainingTimeoutMs || 240000),
+      timeoutMs: Math.max(1000, activeRun.remainingTimeoutMs || ANSWER_TIMEOUT_MS),
     });
     run.bind({ conversation, user, assistant });
     if (activeRun.phase) run.phase(activeRun.phase, activeRun.phaseDetail);
@@ -919,7 +938,7 @@ export function createConversationService(deps: ConversationDependencies) {
       }
       const mentionsVisual = needsAutoVisual(content, visualPage);
       if (!researchEnabled && mentionsVisual && content && visualPage && !attachments.some((attachment) => attachment.type === 'image')) {
-        const automatic = await waitForPreparation(autoVisualAttachments(content, visualPage, submissionController.signal, modelFor(submissionOwner)), '读取页面图片超时，请重试。');
+        const automatic = await prepareAutoVisual(content, visualPage, submissionOwner);
         assertSubmission();
         if (automatic.length) {
           for (const item of automatic) {
@@ -962,7 +981,8 @@ export function createConversationService(deps: ConversationDependencies) {
       const messageText = messageWithSelection(content, selectionForMessage);
       const turnSource = pageSourceFor(requestPage);
       const includeVisual = attachments.some((attachment) => attachment.type === 'image')
-        && (webSelection?.visuals?.length ? profiles.get(submissionOwner.runId)?.supportsVision === true : hasVision());
+        && (webSelection?.visuals?.length || attachedAutoVisualIds.size
+          ? profiles.get(submissionOwner.runId)?.supportsVision === true : hasVision());
       if (earlyAssistantMessage) earlyAssistantMessage.selectionUsed = selectionForMessage;
       if (earlyUserMessage && conversation.messages.includes(earlyUserMessage)) {
         earlyUserMessage.pageSource = turnSource;
@@ -1008,6 +1028,7 @@ export function createConversationService(deps: ConversationDependencies) {
       if (!options.fromQueue && !preserveDraft) state.attachments = [];
       renderAttachments();
       if (earlyUserMessage && earlyAssistantMessage) finalizePendingTurn(conversation, earlyUserMessage.id, earlyAssistantMessage.id);
+      publishVisualContext(submissionOwner, earlyUserMessage);
       renderConversation({ scroll: !alreadyDisplayed });
       setAssistantPhase(conversation.messages.at(-1), 'saving');
       await waitForPreparation((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), '保存消息超时，尚未请求模型，请重试。');
@@ -1224,16 +1245,14 @@ export function createConversationService(deps: ConversationDependencies) {
         if (target && !retained.user.researchEnabled && needsAutoVisual(retryContent, retryVisualPage)
           && retryContent && retryVisualPage && !retryAttachments.some(item => item.type === 'image')
           && typeof autoVisualAttachments === 'function') {
-          const automatic = await waitWithTimeout(autoVisualAttachments(retryContent, retryVisualPage, submissionController.signal, modelFor(submissionOwner)), {
-            signal: submissionController.signal, message: '读取页面图片超时，请重试。',
-          });
+          const automatic = await prepareAutoVisual(retryContent, retryVisualPage, submissionOwner);
           assertCurrent();
           if (automatic.length) {
             for (const item of automatic) {
               if (isAutoVisualAttachment(item) && item.id) attachedAutoVisualIds.add(item.id);
             }
             retained.user.attachments = boundTurnAttachments([...retryAttachments, ...automatic]);
-            retained.user.includeVisual = profiles.get(submissionOwner.runId)?.supportsVision === true || hasVision();
+            retained.user.includeVisual = profiles.get(submissionOwner.runId)?.supportsVision === true;
             if (conversation.pageContext) conversation.pageContext.visualCapturedAt = now();
           }
         }
@@ -1255,6 +1274,7 @@ export function createConversationService(deps: ConversationDependencies) {
         retained.user.includeVisual = true;
       }
       pagePreparations.delete(submissionOwner);
+      publishVisualContext(submissionOwner, retained.user);
       setAssistantPhase(next, 'saving');
       await waitWithTimeout((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), { signal: submissionController.signal, message: '保存消息超时，尚未请求模型，请重试。' });
       assertCurrent();

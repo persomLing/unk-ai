@@ -270,6 +270,7 @@ export interface SidepanelTeardown {
   selectionExplainAction: Disposable;
   contextUsageTracker: Disposable;
   composerAddMenu?: Disposable | null;
+  promptOptimizer?: Disposable;
   slashCommands?: Disposable;
   tabMention?: Disposable;
   multiTabCompare?: Disposable;
@@ -317,7 +318,7 @@ export interface SidepanelTeardown {
 export function disposeSidepanel({
   latestLayoutObserver, messagesElement, disposeChartsIn, disposeNextExploration, conversationMotion,
   sendMotion, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,
-  contextUsageTracker, composerAddMenu, slashCommands, tabMention, multiTabCompare, fundModeUi,
+  contextUsageTracker, composerAddMenu, promptOptimizer, slashCommands, tabMention, multiTabCompare, fundModeUi,
   videoNotesEntry, videoFrameActions, videoTimestampNavigation, pageCitationNavigator, skillLibraryView,
   skillLibrary, articleSelectionMenu, articleQuoteView, selectionChats, markSelectionChatsDisposed,
   selectionChatSessions, imagePreview, textPreview, pastedText, sourceIcons, conversationExportMenu,
@@ -338,6 +339,7 @@ export function disposeSidepanel({
   selectionExplainAction.dispose();
   contextUsageTracker.dispose();
   composerAddMenu?.dispose();
+  promptOptimizer?.dispose();
   if (typeof slashCommands !== 'undefined') slashCommands.dispose();
   if (typeof tabMention !== 'undefined') tabMention.dispose();
   if (typeof multiTabCompare !== 'undefined') multiTabCompare.dispose();

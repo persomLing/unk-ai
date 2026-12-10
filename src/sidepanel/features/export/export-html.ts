@@ -1,4 +1,5 @@
 import { createSvgStepper } from '../messages/svg-stepper.ts';
+import { createSvgMotionControls, SVG_MOTION_ICONS } from '../messages/svg-motion.ts';
 import { handleQuizOptionClick } from '../messages/reading-quiz-interaction.ts';
 
 export function escapeHtml(value: unknown): string {
@@ -464,7 +465,7 @@ html, body {
 }
 `.trim();
 
-const EXPORT_BOOT_SCRIPT = `(function(createSvgStepper, handleQuizOptionClick){
+const EXPORT_BOOT_SCRIPT = `(function(createSvgStepper, handleQuizOptionClick, createSvgMotionControls, motionIcons){
   var root = document.documentElement;
   var toggleBtn = document.getElementById('unk-export-theme-toggle');
   var iconEl = toggleBtn ? toggleBtn.querySelector('.export-theme-icon') : null;
@@ -568,17 +569,29 @@ const EXPORT_BOOT_SCRIPT = `(function(createSvgStepper, handleQuizOptionClick){
     }
   }
 
-  function bindQuizzes() {
+  function bindInteractions() {
     var stepper = createSvgStepper();
+    var motion = createSvgMotionControls(motionIcons);
+    var motionCardSelector = '.export-mode-html .svg-vis-card[data-svg-motion]';
+    var toolbarButtonSelector = ':scope > .svg-vis-header > .svg-vis-actions > ' + motion.buttonSelector;
+    var initialMotion = motion.preferredState(window);
+    for (var card of document.querySelectorAll(motionCardSelector)) {
+      var control = card.querySelector(toolbarButtonSelector);
+      if (control) motion.setState(card, initialMotion, control);
+    }
     document.addEventListener('click', function(event) {
       var target = event && event.target;
       var el = target && target.nodeType === 3 ? target.parentElement : target;
+      var motionButton = el && el.closest ? el.closest(motion.buttonSelector) : null;
+      var motionCard = motionButton ? motionButton.closest(motionCardSelector) : null;
+      if (motionCard && motionCard.querySelector(toolbarButtonSelector) === motionButton
+        && motion.toggleState(motionCard, motionButton)) return;
       var button = el && el.closest ? el.closest('[data-action^="svg-step-"]') : null;
       if (!stepper.handleStepButton(button)) handleQuizOptionClick(event);
     });
   }
 
-  bindQuizzes();
+  bindInteractions();
   syncThemeUi(readSavedTheme());
   if (toggleBtn) {
     toggleBtn.addEventListener('click', function() {
@@ -592,7 +605,7 @@ const EXPORT_BOOT_SCRIPT = `(function(createSvgStepper, handleQuizOptionClick){
   } else {
     hydrateCharts();
   }
-})(${createSvgStepper.toString()}, ${handleQuizOptionClick.toString()});`;
+})(${createSvgStepper.toString()}, ${handleQuizOptionClick.toString()}, ${createSvgMotionControls.toString()}, ${JSON.stringify(SVG_MOTION_ICONS)});`;
 
 /** Assemble an offline single-file HTML export with strict offline CSP, theme toggle, and optional interactive ECharts runtime. */
 export function assembleStandaloneHtml({

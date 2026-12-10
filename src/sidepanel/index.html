@@ -262,47 +262,9 @@
               </div>
             </div>
             <div class="composer-trailing">
-              <div id="context-control" class="context-control">
-                <button id="context-meter-button" class="context-meter-button" type="button" aria-label="会话整理，查看容量与压缩详情" aria-expanded="false" aria-controls="context-popover" title="会话整理 · 查看容量与压缩详情" data-tooltip="会话整理 · 查看容量与压缩详情">
-                  <i data-icon="layers"></i>
-                  <span id="context-meter-label" class="sr-only">0%</span>
-                  <span class="context-attention-dot" aria-hidden="true"></span>
-                </button>
-                <div id="context-popover" class="context-popover ui-popover" hidden>
-                  <div class="context-popover-header">
-                    <span class="context-popover-title">会话整理</span>
-                    <span id="context-model-name" class="context-model-name"></span>
-                  </div>
-                  <select id="context-usage-scope" class="context-usage-scope" aria-label="Token 统计范围">
-                    <option value="preview">下一次提问 · 预估</option>
-                    <option id="context-request-option" value="request" disabled>最近请求 · 估算</option>
-                  </select>
-                  <div class="context-percent-row">
-                    <strong id="context-used-percent">0% 输入估算</strong>
-                    <span id="context-remaining-percent">（100% 可用）</span>
-                  </div>
-                  <div id="context-token-count" class="context-token-count"></div>
-                  <div class="context-progress" aria-hidden="true"><i id="context-progress-bar"></i></div>
-                  <dl class="context-token-breakdown" aria-label="输入 Token 估算组成">
-                    <div><dt title="系统消息与以系统消息携带的历史摘要">系统提示</dt><dd id="context-tokens-system"></dd></div>
-                    <div><dt title="工具定义、工具调用与工具返回内容">工具</dt><dd id="context-tokens-tools"></dd></div>
-                    <div><dt title="提问、历史回答、页面正文、文档、Skill 和视频字幕等消息内容">消息与资料</dt><dd id="context-tokens-messages"></dd></div>
-                    <div><dt title="消息格式开销、图片估算与其他已知元数据；未知的文件内容会另行说明">其他</dt><dd id="context-tokens-other"></dd></div>
-                  </dl>
-                  <div id="context-reserve-label" class="context-reserve-label"></div>
-                  <small id="context-threshold-label"></small>
-                  <p id="context-estimate-note" class="context-estimate-note"></p>
-                  <div id="context-summary-row" class="context-summary-row" hidden>
-                    <span>已整理较早记录 <time id="context-summary-time"></time></span>
-                    <span id="context-summary-count" class="context-summary-count"></span>
-                    <p id="context-summary-preview"></p>
-                  </div>
-                  <div id="context-page-row" class="context-page-row" hidden>
-                    <span class="context-page-heading"><i data-icon="article"></i>已读取页面</span>
-                    <strong id="context-page-title"></strong>
-                    <p id="context-page-detail"></p>
-                  </div>
-                </div>
+              <div class="prompt-optimize-group">
+                <button id="undo-optimize-prompt-button" class="prompt-optimize-undo" type="button" aria-label="撤回优化，还原原文" title="还原优化前的原文" hidden><i data-icon="undo"></i><span>还原</span></button>
+                <button id="optimize-prompt-button" class="prompt-optimize-control" type="button" aria-label="优化提示词" title="输入框尚未就绪" disabled><i data-icon="wand"></i></button>
               </div>
               <div class="composer-send-controls">
                 <button id="send-message" class="send-button" type="button" aria-label="发送消息" title="发送消息" disabled><i data-icon="arrow-up"></i></button>
@@ -310,11 +272,58 @@
               </div>
             </div>
           </div>
+          <div id="composer-optimize-status" class="composer-optimize-status" role="status" aria-live="polite" hidden>
+            <span class="composer-optimize-orb" aria-hidden="true"></span>
+            <span id="composer-optimize-label" class="composer-optimize-label">正在润色提示词…</span>
+            <button id="cancel-optimize-prompt-button" class="composer-optimize-cancel" type="button">取消</button>
+          </div>
           <div id="composer-page-status" class="composer-page-status" role="status" hidden></div>
         </div>
         <div class="conversation-status">
           <span id="storage-badge" class="storage-badge" role="status"><i data-storage-symbol aria-hidden="true"></i><span data-storage-label>临时对话 · 浏览器</span></span>
           <button id="save-conversation" class="save-conversation" type="button" hidden><i data-icon="folder"></i><span>保存到本地</span></button>
+          <div id="context-control" class="context-control">
+            <button id="context-meter-button" class="context-meter-button" type="button" aria-label="会话整理，查看容量与压缩详情" aria-expanded="false" aria-controls="context-popover" title="会话整理 · 查看容量与压缩详情" data-tooltip="会话整理 · 查看容量与压缩详情">
+              <i data-icon="layers"></i>
+              <span id="context-meter-label" class="context-meter-percent">0%</span>
+              <span class="context-attention-dot" aria-hidden="true"></span>
+            </button>
+            <div id="context-popover" class="context-popover ui-popover" hidden>
+              <div class="context-popover-header">
+                <span class="context-popover-title">会话整理</span>
+                <span id="context-model-name" class="context-model-name"></span>
+              </div>
+              <select id="context-usage-scope" class="context-usage-scope" aria-label="Token 统计范围">
+                <option value="preview">下一次提问 · 预估</option>
+                <option id="context-request-option" value="request" disabled>最近请求 · 估算</option>
+              </select>
+              <div class="context-percent-row">
+                <strong id="context-used-percent">0% 输入估算</strong>
+                <span id="context-remaining-percent">（100% 可用）</span>
+              </div>
+              <div id="context-token-count" class="context-token-count"></div>
+              <div class="context-progress" aria-hidden="true"><i id="context-progress-bar"></i></div>
+              <dl class="context-token-breakdown" aria-label="输入 Token 估算组成">
+                <div><dt title="系统消息与以系统消息携带的历史摘要">系统提示</dt><dd id="context-tokens-system"></dd></div>
+                <div><dt title="工具定义、工具调用与工具返回内容">工具</dt><dd id="context-tokens-tools"></dd></div>
+                <div><dt title="提问、历史回答、页面正文、文档、Skill 和视频字幕等消息内容">消息与资料</dt><dd id="context-tokens-messages"></dd></div>
+                <div><dt title="消息格式开销、图片估算与其他已知元数据；未知的文件内容会另行说明">其他</dt><dd id="context-tokens-other"></dd></div>
+              </dl>
+              <div id="context-reserve-label" class="context-reserve-label"></div>
+              <small id="context-threshold-label"></small>
+              <p id="context-estimate-note" class="context-estimate-note"></p>
+              <div id="context-summary-row" class="context-summary-row" hidden>
+                <span>已整理较早记录 <time id="context-summary-time"></time></span>
+                <span id="context-summary-count" class="context-summary-count"></span>
+                <p id="context-summary-preview"></p>
+              </div>
+              <div id="context-page-row" class="context-page-row" hidden>
+                <span class="context-page-heading"><i data-icon="article"></i>已读取页面</span>
+                <strong id="context-page-title"></strong>
+                <p id="context-page-detail"></p>
+              </div>
+            </div>
+          </div>
           <span class="composer-shortcut" aria-hidden="true"><kbd>Enter</kbd> 发送</span>
         </div>
         <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>

@@ -1,10 +1,14 @@
-(function (root: typeof globalThis | undefined, factory: () => UnkContentExtractor) {
-  const api = factory();
+(function (root: typeof globalThis | undefined, factory: (index: UnkPageFigureIndex) => UnkContentExtractor) {
+  const index = root?.__unkAiPageFigureIndex ?? {
+    prefix: Math.random().toString(36).slice(2), sequence: 0, elements: new WeakMap(), ids: new Map(),
+  };
+  if (root) root.__unkAiPageFigureIndex = index;
+  const api = factory(index);
   if (typeof module === "object" && module.exports) module.exports = api;
   // The worker reinjects this file for a fresh read. Replace an older loaded
   // implementation as well, so retrying after an extension update uses it.
   if (root) root.__unkAiExtractor = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (figureIndex) {
   "use strict";
 
   type ExtractNode = Node & Partial<Pick<HTMLElement, "attributes" | "children" | "getAttribute" | "getBoundingClientRect" | "hidden" | "isContentEditable" | "querySelectorAll" | "style" | "tagName">> & Partial<Pick<HTMLInputElement, "indeterminate" | "checked">> & Partial<Pick<HTMLOptionElement, "selected">> & { data?: string };
@@ -676,30 +680,13 @@
       if (tag === "FORM" && output.forms.length < limits.forms) {
         output.forms.push({ ...collectForm(node, doc, limits), section });
       }
-      const figureHasMedia = tag === "FIGURE" &&
-        matchingElements(node, "img,canvas,svg").length > 0;
-      if (["IMG", "FIGURE", "CANVAS", "SVG"].includes(tag) &&
-          !figureHasMedia &&
-          output.figures.length < limits.figures) {
-        const owner = tag === "FIGURE"
-          ? node
-          : nearestAncestor(node, container, (item) => tagOf(item) === "FIGURE");
-        output.figures.push({
-          index: output.figures.length,
-          type: tag.toLowerCase(),
-          alt: tag === "IMG" ? trimmedText(getAttribute(node, "alt"), TEXT_LIMITS.label) : "",
-          title: trimmedText(
-            getAttribute(node, "aria-label") || getAttribute(node, "title") || "",
-            TEXT_LIMITS.label,
-          ),
-          src: resolvePageUrl(
-            getAttribute(node, "currentSrc") || getAttribute(node, "src") || getAttribute(node, "data-src"),
-            doc,
-          ),
-          caption: figureCaption(node, container, doc),
-          section,
-          figureText: owner ? textOf(owner, doc, TEXT_LIMITS.caption) : "",
-        });
+      if (output.figures.length < limits.figures && ["IMG", "CANVAS", "SVG"].includes(tag)) {
+        const figure = describePageFigure(node, container, doc, section);
+        if (figure) output.figures.push({ ...figure, index: output.figures.length });
+      } else if (output.figures.length < limits.figures && tag === "FIGURE" && !matchingElements(node, "img,canvas,svg").length) {
+        output.figures.push({ index: output.figures.length, type: "figure", section,
+          title: trimmedText(getAttribute(node, "aria-label") || getAttribute(node, "title")),
+          caption: figureCaption(node, container, doc), figureText: textOf(node, doc, TEXT_LIMITS.caption) });
       }
 
       const role = roleOf(node);
@@ -760,12 +747,93 @@
   }
 
   function figureCaption(node: ExtractNode, container: ExtractNode | null | undefined, doc: Document | null | undefined): string {
-    const figure = nearestAncestor(node, container, (element) =>
+    const figure = tagOf(node) === "FIGURE" ? node : nearestAncestor(node, container, (element) =>
       tagOf(element) === "FIGURE" || tagOf(element) === "FIELDSET");
     if (!figure) return "";
     const caption = matchingElements(figure as ExtractNode, "figcaption")[0];
     const text = caption ? collectText(caption, doc) : collectText(figure, doc);
     return text.replace(/\s+/g, " ").trim().slice(0, 500);
+  }
+
+  const FIGURE_ATTRIBUTE = "data-unk-figure-id";
+  const FIGURE_DECORATION = /(?:^|[^a-z0-9])(?:avatar\d*|useravatar|profile[-_ ]?(?:pic|photo|image)|gravatar|favicon|emoji|icons?|logo|sprite|tracking[-_ ]?pixel)(?:$|[^a-z0-9])/i;
+
+  function imageSource(node: ExtractNode, doc: Document | null | undefined): string {
+    const raw = (node as HTMLImageElement).currentSrc || getAttribute(node, "currentSrc") || getAttribute(node, "src") || getAttribute(node, "data-src");
+    if (!raw) return "";
+    try { return new URL(raw, doc?.baseURI || doc?.location?.href).href; } catch { return ""; }
+  }
+
+  function decorativeFigure(node: ExtractNode, boundary: Node | null | undefined): boolean {
+    let ancestor: Node | null = node;
+    for (let depth = 0; ancestor && ancestor !== boundary && depth < 5; depth += 1, ancestor = ancestor.parentNode) {
+      const labels = ["class", "id", "data-testid", "role"].map(name => getAttribute(ancestor!, name)).join(" ");
+      if (FIGURE_DECORATION.test(labels) || getAttribute(ancestor, "role") === "presentation") return true;
+    }
+    return false;
+  }
+
+  function figureDimensions(node: ExtractNode, tag: string, rect: DOMRect | undefined) {
+    const image = node as HTMLImageElement;
+    const native = tag === "IMG" ? { width: image.naturalWidth, height: image.naturalHeight }
+      : tag === "CANVAS" ? { width: (node as HTMLCanvasElement).width, height: (node as HTMLCanvasElement).height }
+        : tag === "SVG" && !rect?.width ? (node as SVGSVGElement).viewBox?.baseVal : undefined;
+    const width = native?.width || rect?.width || Number(getAttribute(node, "width"));
+    const height = native?.height || rect?.height || Number(getAttribute(node, "height"));
+    return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+      ? { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) } : undefined;
+  }
+
+  function figureIdFor(node: ExtractNode, source: string): string {
+    const element = node as Element;
+    if (typeof element.setAttribute !== "function" || !element.isConnected) return "";
+    let record = figureIndex.elements.get(node);
+    if (!record || record.source !== source) {
+      record = { id: `figure-${figureIndex.prefix}-${++figureIndex.sequence}`, source };
+      figureIndex.elements.set(node, record);
+    }
+    if (element.getAttribute(FIGURE_ATTRIBUTE) !== record.id) element.setAttribute(FIGURE_ATTRIBUTE, record.id);
+    figureIndex.ids.delete(record.id);
+    figureIndex.ids.set(record.id, new WeakRef(element));
+    if (figureIndex.ids.size > 240) figureIndex.ids.delete(figureIndex.ids.keys().next().value!);
+    return record.id;
+  }
+
+  function findPageFigure(doc: Document, id: string): Element | null {
+    const element = figureIndex.ids.get(id)?.deref();
+    if (!element?.isConnected || element.ownerDocument !== doc || element.getAttribute(FIGURE_ATTRIBUTE) !== id
+      || isHidden(element, doc) || decorativeFigure(element, doc.body)) return null;
+    const bounds = element.getBoundingClientRect();
+    if (bounds.width < 1 || bounds.height < 1) return null;
+    const record = figureIndex.elements.get(element);
+    if (record?.id !== id || (tagOf(element) === "IMG" && imageSource(element, doc) !== record.source)) return null;
+    return element;
+  }
+
+  function describePageFigure(node: ExtractNode, container: ExtractNode, doc: Document | null | undefined, section: string[]): ExtractedFigure | null {
+    const tag = tagOf(node);
+    const rect = node.getBoundingClientRect?.();
+    if (rect && (!rect.width || !rect.height)) return null;
+    const dimensions = figureDimensions(node, tag, rect);
+    const source = tag === "IMG" ? imageSource(node, doc) : "";
+    const threshold = tag === "IMG" ? 120 : 48;
+    if (decorativeFigure(node, container) || (dimensions && dimensions.width < threshold && dimensions.height < threshold)) return null;
+    const figureId = figureIdFor(node, source);
+    const view = doc?.defaultView;
+    const vv = view?.visualViewport;
+    const left = vv?.offsetLeft || 0, top = vv?.offsetTop || 0;
+    const inViewport = rect && view?.innerWidth && view.innerHeight
+      ? rect.right > left && rect.bottom > top && rect.left < left + (vv?.width || view.innerWidth)
+        && rect.top < top + (vv?.height || view.innerHeight)
+      : undefined;
+    const svgTitle = tag === "SVG" ? matchingElements(node, "title")[0] : undefined;
+    const nearby = nearestAncestor(node, container, element => ["FIGURE", "P", "LI", "SECTION", "DIV"].includes(tagOf(element)));
+    const safeSource = source.length <= 2048 && /^(?:https?:\/\/|data:image\/(?:png|jpe?g|webp|gif|avif);base64,)/i.test(source) ? source : "";
+    return { type: tag.toLowerCase(), section, caption: figureCaption(node, container, doc),
+      title: (svgTitle ? textOf(svgTitle, doc) : "") || trimmedText(getAttribute(node, "aria-label") || getAttribute(node, "title")),
+      ...(tag === "IMG" ? { alt: trimmedText(getAttribute(node, "alt")), src: safeSource } : {}),
+      nearby: nearby ? textOf(nearby, doc, 600) : "", ...dimensions, ...(figureId ? { figureId } : {}),
+      ...(typeof inViewport === "boolean" ? { inViewport } : {}) };
   }
 
   /**
@@ -801,27 +869,8 @@
       }
 
       if (figures.length < 80 && (tag === "IMG" || tag === "CANVAS" || tag === "SVG")) {
-        const figure = { type: tag.toLowerCase(), section: sectionPath() } as ExtractedFigure;
-        if (tag === "IMG") {
-          figure.alt = String(getAttribute(node, "alt") || "").replace(/\s+/g, " ").trim().slice(0, 300);
-          figure.title = String(getAttribute(node, "title") || "").replace(/\s+/g, " ").trim().slice(0, 300);
-          figure.src = resolvePageUrl(
-            getAttribute(node, "currentSrc") || getAttribute(node, "src") || getAttribute(node, "data-src"),
-            doc,
-          );
-        } else {
-          const label = getAttribute(node, "aria-label") || getAttribute(node, "title") || "";
-          figure.title = String(label).replace(/\s+/g, " ").trim().slice(0, 300);
-          if (tag === "SVG") {
-            const svgTitle = matchingElements(node, "title")[0];
-            if (svgTitle) figure.title = collectText(svgTitle, doc).replace(/\s+/g, " ").trim().slice(0, 300) || figure.title;
-          }
-        }
-        figure.caption = figureCaption(node, container, doc);
-        const nearby = nearestAncestor(node, container, (element) =>
-          ["FIGURE", "P", "LI", "SECTION", "DIV"].includes(tagOf(element)));
-        figure.nearby = nearby ? collectText(nearby, doc).replace(/\s+/g, " ").trim().slice(0, 600) : "";
-        figures.push(figure);
+        const figure = describePageFigure(node, container!, doc, sectionPath());
+        if (figure) figures.push(figure);
       }
 
       for (const child of childrenOf(node)) walk(child);
@@ -1334,6 +1383,7 @@
     extractPageContent,
     collectSemanticStructure,
     collectAriaAwareText,
+    findPageFigure,
     normalizeExtractOptions,
     materializeLazyContent,
   };

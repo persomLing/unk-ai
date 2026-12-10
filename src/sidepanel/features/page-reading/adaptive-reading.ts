@@ -28,6 +28,7 @@ type Plan = { mode: ReadingMode; reason: string; deep: boolean; required: boolea
 type Decision = { action: 'none' | 'visual' | 'network' } | { action: 'deep'; gap: string };
 
 import { awaitWithAbort } from '../../../utils/abortable.ts';
+import { mentionsPageVisual, stripOutputChartRequests } from '../../../utils/visual-intent.ts';
 import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
 import { normalizeReadingAssessment, normalizeReadingMode } from '../../../utils/reading-assessment.ts';
 import { estimateMessagesTokens } from '../../../utils/context.ts';
@@ -41,6 +42,7 @@ const DATA_REQUEST = /数据|数值|数字|表格|列表|排名|排行|总(?:量
 const COVERAGE_REQUEST = /全部|所有|完整|排名|排行|前\s*\d+|最(?:高|低|大|小)|总(?:量|数|计)|\ball\b|\bcomplete\b|\brank(?:ing)?\b|\btotal\b|\bmaximum\b|\bminimum\b/i;
 const FORM_REQUEST = /选(?:中|了|择)|勾选|开关|配置|参数|表单|控件|\bselected\b|\bchecked\b|\bsettings?\b|\bform\b/i;
 const VISUAL_REQUEST = /图表|截图|曲线|柱状|折线|饼图|颜色|配色|布局|图片|画面|坐标|\bchart\b|\bgraph\b|\bscreenshot\b|\bimage\b|\bcolor\b|\blayout\b/i;
+const visualQuestion = (question: string) => mentionsPageVisual(question) || VISUAL_REQUEST.test(stripOutputChartRequests(question));
 const NETWORK_REQUEST = /接口(?:数据|响应|返回|请求)|抓包|网络请求|\bapi (?:response|data|request)\b|\bnetwork (?:response|request)\b/i;
 const TARGET_REQUEST = /哪里|在哪|找(?:到|出|不到)|是否存在|有没有|具体(?:字段|条目|数值)|哪个(?:字段|选项)|\bwhere\b|\bfind\b|\bwhich (?:field|option)\b/i;
 const TEXT_TASK = /总结|概括|翻译|解释|说明|阅读|全文|内容|\bsummari[sz]e\b|\btranslate\b|\bexplain\b|\bread\b/i;
@@ -126,7 +128,7 @@ function localPlan(question: string, page: Page, mode: ReadingMode, feedback: Re
   if (!force && STYLE_FEEDBACK.test(question) && !/算错|数(?:字|据|值).{0,8}(?:错|不对)|漏(?:了|掉)|遗漏/.test(question)) {
     return { ...plan, reason: 'style-feedback', rechecked: false };
   }
-  plan.visualRecommended = VISUAL_REQUEST.test(question);
+  plan.visualRecommended = visualQuestion(question);
   plan.networkRecommended = NETWORK_REQUEST.test(question);
   if (plan.visualRecommended) { plan.gaps.push('visual-evidence'); plan.reason = 'visual-question'; }
   if (plan.networkRecommended) { plan.gaps.push('network-evidence'); plan.reason = 'network-question'; }
@@ -202,7 +204,7 @@ function parseDecision(value: unknown, question: string): Decision | null {
     if (parsed.action === 'deep' && ['structure', 'coverage', 'target'].includes(parsed.gap!)) {
       return { action: 'deep', gap: parsed.gap === 'coverage' ? 'table-coverage' : parsed.gap === 'structure' ? 'form-state' : 'target-missing' };
     }
-    if (parsed.action === 'visual' && parsed.gap === 'visual' && VISUAL_REQUEST.test(question)) return { action: 'visual' };
+    if (parsed.action === 'visual' && parsed.gap === 'visual' && visualQuestion(question)) return { action: 'visual' };
     if (parsed.action === 'network' && parsed.gap === 'network' && (NETWORK_REQUEST.test(question) || DATA_REQUEST.test(question))) return { action: 'network' };
   } catch { /* Invalid model output cannot extend the reading plan. */ }
   return null;

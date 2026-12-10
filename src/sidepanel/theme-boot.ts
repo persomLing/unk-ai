@@ -18,6 +18,7 @@ interface CachedAppearance {
   companionDoze?: boolean;
   companionScroll?: boolean;
   companionAccents?: boolean;
+  showContextMeter?: boolean;
 }
 
 (function applyInitialTheme() {
@@ -53,6 +54,7 @@ interface CachedAppearance {
     for (const key of ['companionDoze', 'companionScroll', 'companionAccents'] as const) {
       root.dataset[key] = preferences?.[key] === false ? 'off' : 'on';
     }
+    root.dataset.showContextMeter = preferences?.showContextMeter === true ? 'on' : 'off';
     root.dataset.grain = texture === 'grain' ? 'on' : 'off';
   } catch {
     document.documentElement.dataset.font = 'system';
@@ -62,6 +64,7 @@ interface CachedAppearance {
     document.documentElement.dataset.texture = 'none';
     document.documentElement.dataset.companion = 'dynamic';
     for (const key of ['companionDoze', 'companionScroll', 'companionAccents'] as const) document.documentElement.dataset[key] = 'on';
+    document.documentElement.dataset.showContextMeter = 'off';
     document.documentElement.dataset.grain = 'off';
   }
   try {

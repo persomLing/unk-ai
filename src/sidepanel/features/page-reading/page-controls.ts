@@ -12,7 +12,11 @@ import { hasVideoTranscript } from '../video-notes/video-request.ts';
 import { isReadablePageUrl, pageContextEnabledForNavigation, pageControlState, pageFaviconUrl } from './page-control-state.ts';
 import { pageSelectionBelongsToTab } from './page-selection-sync.ts';
 
-type PageControlState = ConversationState & { draftPageTarget?: PageTarget | null; videoDraft?: VideoDraft | null };
+type PageControlState = ConversationState & {
+  draftPageTarget?: PageTarget | null;
+  videoDraft?: VideoDraft | null;
+  restoredWebSelection?: boolean;
+};
 type SyncPort = { sync(): void };
 type PageControlsPorts = {
   state: PageControlState;
@@ -210,8 +214,8 @@ export function createPageControls({ state, input, document, find, pastedText, g
     const toggle = $<HTMLInputElement>('#composer-page-toggle');
     if (toggle) toggle.checked = enabled;
     state.activePageSignal = next;
-    const invalidWeb = state.webpageSelection && !pageSelectionBelongsToTab(state.webpageSelection, next);
-    const invalidPage = state.pageSelection && state.pageSelection.source !== 'conversation'
+    const invalidWeb = !state.restoredWebSelection && state.webpageSelection && !pageSelectionBelongsToTab(state.webpageSelection, next);
+    const invalidPage = !state.restoredWebSelection && state.pageSelection && state.pageSelection.source !== 'conversation'
       && !pageSelectionBelongsToTab(state.pageSelection, next);
     if (invalidWeb || invalidPage) {
       if (invalidWeb) state.webpageSelection = null;

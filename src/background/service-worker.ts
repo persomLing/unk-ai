@@ -20,6 +20,8 @@ import { createNetworkReadingService, withPageDebugger } from './network-reading
 import { createVideoReadingService } from './video-reading-service.ts';
 import { createVideoNavigationService } from './video-navigation-service.ts';
 import { createVideoScanService } from './video-scan-service.ts';
+import { createPageVisualCaptureService, pageVisualCaller } from './page-visual-service.ts';
+import { PAGE_VISUAL_MAX_EDGE, PAGE_VISUAL_TIMEOUT_MS } from '../utils/page-visual-context.ts';
 import videoFrameDecoderBundle from '../content/video-frame-decoder-entry.ts?worker&url';
 import { captureSiteResearchDiscovery } from '../utils/site-research.ts';
 import { assertPageTarget, pageTargetFields } from '../utils/page-target.ts';
@@ -35,12 +37,14 @@ import {
 
 import type { PageTarget, SelectionSource } from '../types/domain.ts';
 import type { PageDebuggerSendCommand } from './network-reading-service.ts';
+import type { PageVisualTarget } from './page-visual-service.ts';
 
 type Tab = chrome.tabs.Tab;
 type BoundTab = Tab & { id: number; url: string };
 type Sender = chrome.runtime.MessageSender;
 type BoundPage = { tabId: number; url: string; documentId?: string };
 type ExactPage = BoundPage & { documentId: string };
+let pageVisualCaptureService: ReturnType<typeof createPageVisualCaptureService> | undefined;
 type RegionInput = NonNullable<Parameters<typeof normalizePageRegion>[0]>;
 type CaptureOptions = ReturnType<typeof normalizePageCaptureOptions>;
 type CaptureRequest = PageTarget & RegionInput & { options?: Partial<CaptureOptions>; region?: RegionInput; scope?: string };
@@ -217,6 +221,7 @@ async function documentIdentity(tab: Tab, expected: PageTarget = {}): Promise<Ex
     throw error;
   }
   if (!entry?.result?.url || !entry.documentId) throw new Error('无法确认当前网页文档，请重新读取。');
+  if (entry.frameId !== undefined && entry.frameId !== 0) assertPageTarget({ documentId: entry.documentId }, {});
   const identity = { tabId: tab.id!, documentId: entry.documentId, url: entry.result.url };
   assertPageTarget({ expectedUrl: tab.url, ...pageTargetFields(expected) }, identity);
   return identity;
@@ -1096,6 +1101,66 @@ function screenshotCaptureOptions({ quality = 78 } = {}) {
   return { format: 'jpeg', fromSurface: true, quality, captureBeyondViewport: false };
 }
 
+async function capturePageVisualViewport(identity: PageVisualTarget, signal: AbortSignal): Promise<string> {
+  const tab = await awaitWithAbort(assertCurrentDocument(identity, { visible: true }), signal);
+  let moved = false;
+  const onActivated = ({ tabId, windowId }: chrome.tabs.OnActivatedInfo) => {
+    if (windowId === tab.windowId && tabId !== identity.tabId) moved = true;
+  };
+  const onUpdated = (tabId: number, change: chrome.tabs.OnUpdatedInfo) => {
+    if (tabId === identity.tabId && (change.status === 'loading' || (change.url && change.url !== identity.url))) moved = true;
+  };
+  chrome.tabs.onActivated?.addListener(onActivated);
+  chrome.tabs.onUpdated?.addListener(onUpdated);
+  try {
+    const screenshot = await awaitWithAbort(captureBoundVisible(identity, 84), signal);
+    if (moved) assertPageTarget(identity, {});
+    return screenshot;
+  } finally {
+    chrome.tabs.onActivated?.removeListener(onActivated);
+    chrome.tabs.onUpdated?.removeListener(onUpdated);
+  }
+}
+
+function capturePageVisualOverview(identity: PageVisualTarget, signal: AbortSignal) {
+  return withPageDebugger({ tabId: identity.tabId }, async (_target, sendCommand) => {
+    await awaitWithAbort(assertCurrentDocument(identity), signal);
+    signal.throwIfAborted();
+    const metrics = await awaitWithAbort(sendCommand('Page.getLayoutMetrics'), signal) as {
+      cssContentSize?: { x: number; y: number; width: number; height: number };
+    } | undefined;
+    const bounds = metrics?.cssContentSize;
+    if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)
+      || bounds.width < 1 || bounds.height < 1) throw new Error('无法确定整页截图尺寸。');
+    const width = Math.min(12000, bounds.width), height = Math.min(12000, bounds.height);
+    const truncated = width < bounds.width || height < bounds.height;
+    const scale = Math.min(1, PAGE_VISUAL_MAX_EDGE / Math.max(width, height));
+    await awaitWithAbort(assertCurrentDocument(identity), signal);
+    signal.throwIfAborted();
+    const result = await awaitWithAbort(sendCommand('Page.captureScreenshot', {
+      ...screenshotCaptureOptions({ quality: 85 }), captureBeyondViewport: true,
+      clip: { x: bounds.x, y: bounds.y, width, height, scale },
+    }), signal);
+    await awaitWithAbort(assertCurrentDocument(identity), signal);
+    return { dataUrl: `data:image/jpeg;base64,${result?.data || ''}`, fullPage: !truncated, truncated };
+  }, { chrome, signal, timeoutMs: PAGE_VISUAL_TIMEOUT_MS });
+}
+
+function pageVisualCaptures() {
+  return pageVisualCaptureService ??= createPageVisualCaptureService({
+    async resolveTarget(request) {
+      const tab = await activeTab(request);
+      return { ...await documentIdentity(tab, request), title: tab.title };
+    },
+    verifyTarget: identity => assertCurrentDocument(identity),
+    probe: (target, figureIds, pixels) => chrome.tabs.sendMessage(target.tabId, {
+      type: 'EXPORT_PAGE_FIGURES', expectedUrl: target.url, figureIds, pixels,
+    }, { documentId: target.documentId }),
+    captureViewport: capturePageVisualViewport,
+    capturePage: capturePageVisualOverview,
+  });
+}
+
 /**
  * Capture the active page through CDP when possible. This avoids the
  * captureVisibleTab focus/rate-limit failures and is the same short-lived
@@ -1585,6 +1650,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!handled) sendResponse({ error: 'ERR_AGENT_UNKNOWN', message: '未知的浏览器 Agent 消息。' });
     });
     return true;
+  }
+  if (message?.type === 'CAPTURE_PAGE_FIGURES' || message?.type === 'CANCEL_PAGE_VISUAL_CONTEXT'
+    || (message?.type === 'CAPTURE_PAGE_VISUAL_CONTEXT' && message.captureToken !== undefined)) {
+    try {
+      const caller = pageVisualCaller(chrome.runtime, sender);
+      const service = pageVisualCaptures();
+      if (message.type === 'CANCEL_PAGE_VISUAL_CONTEXT') {
+        sendResponse(service.cancel(message, caller));
+        return false;
+      }
+      const kind = message.type === 'CAPTURE_PAGE_FIGURES' ? 'figure' : message.scope === 'page' ? 'page' : 'viewport';
+      service.capture(message, caller, kind).then(sendResponse).catch(error => sendResponse({
+        error: error?.code || error?.name || 'VISUAL_CAPTURE_FAILED', message: error?.message || error?.error || '读取页面图片失败。',
+      }));
+      return true;
+    } catch (error) {
+      sendResponse({ error: 'VISUAL_CAPTURE_REJECTED', message: (error as Error).message });
+      return false;
+    }
   }
   if (message?.type === 'CAPTURE_PAGE_VISUAL_CONTEXT') {
     captureVisualContext(message)

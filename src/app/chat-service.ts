@@ -295,7 +295,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
                 run.assertCurrent();
                 if (run.update({ sources: [...pageSources, ...values] })) repository.schedule(ref);
               } })
-            : connection!.request({ requestId: `${requestIdPrefix}answer`, purpose: 'answer', messages: currentMessages, timeoutMs: 120000, ...callbacks })
+            : connection!.request({ requestId: `${requestIdPrefix}answer`, purpose: 'answer', messages: currentMessages, ...callbacks })
               .then((content): AnswerResult => ({ content, sources: [] })));
         let result: AnswerResult;
         try {

@@ -26,6 +26,8 @@ const paths = {
   network: '<rect x="8" y="3" width="8" height="5" rx="1.3"/><rect x="2" y="16" width="7" height="5" rx="1.3"/><rect x="15" y="16" width="7" height="5" rx="1.3"/><path d="M12 8v4M5.5 16v-4h13v4"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
   sparkles: '<path d="m12 3 2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2Z"/><path d="m19 2 .6 1.4L21 4l-1.4.6L19 6l-.6-1.4L17 4l1.4-.6Z"/>',
+  wand: '<path d="m14 7 3 3M4 17 14.8 6.2a1.5 1.5 0 0 1 2.1 0l.9.9a1.5 1.5 0 0 1 0 2.1L7 20Z"/><path d="M5 4v4M3 6h4m13 7v4m-2-2h4M11 2v2m-1-1h2"/>',
+  undo: '<path d="M8 6 3 11l5 5m-5-5h11a5 5 0 0 1 0 10h-3"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.1a2 2 0 0 0 1.6-3.2 1.8 1.8 0 0 1 1.4-2.9H19a2 2 0 0 0 2-2A9 9 0 0 0 12 3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/><circle cx="17" cy="11" r="1"/>',
   cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v2m6-2v2M9 20v2m6-2v2M2 9h2m-2 6h2m16-6h2m-2 6h2"/>',
   asterisk: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7"/>',

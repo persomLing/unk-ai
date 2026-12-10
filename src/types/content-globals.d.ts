@@ -35,6 +35,17 @@ interface ExtractedFigure {
   nearby?: string;
   index?: number;
   figureText?: string;
+  figureId?: string;
+  width?: number;
+  height?: number;
+  inViewport?: boolean;
+}
+
+interface PageFigureIndex {
+  prefix: string;
+  sequence: number;
+  elements: WeakMap<Node, { id: string; source: string }>;
+  ids: Map<string, WeakRef<Element>>;
 }
 
 interface ExtractedTableCell {
@@ -130,6 +141,7 @@ interface ContentExtractor extends ContentPageStructure {
   extractPageContent(maxBudgetOrOptions?: number | ExtractPageOptions, options?: ExtractPageOptions): ExtractedPage;
   collectSemanticStructure(container: Element | null, document: Document | null, limits?: Partial<Record<StructureLimit, number>>): ExtractedStructure;
   collectAriaAwareText(container: Node, document: Document | null): string;
+  findPageFigure(document: Document, figureId: string): Element | null;
   normalizeExtractOptions(budgetOrOptions?: number | ExtractPageOptions): {
     budget: number;
     includeStructure: boolean;
@@ -292,6 +304,7 @@ declare global {
   type UnkExtractedFormField = ExtractedFormField;
   type UnkExtractedTableCell = ExtractedTableCell;
   type UnkContentExtractor = ContentExtractor;
+  type UnkPageFigureIndex = PageFigureIndex;
   type UnkContentPageStructure = ContentPageStructure;
   type UnkAriaTextFactory = AriaTextFactory;
   type UnkAriaTextExtractorHooks = AriaTextExtractorHooks;
@@ -301,6 +314,7 @@ declare global {
 
   // A page may receive these scripts independently or before the installer has run.
   var __unkAiExtractor: ContentExtractor | undefined;
+  var __unkAiPageFigureIndex: PageFigureIndex | undefined;
   var __unkAiAriaText: AriaTextFactory | undefined;
   var __unkAiExtractPageListener: true | undefined;
   var __unkAiAgentScanner: ContentAgentScanner | undefined;

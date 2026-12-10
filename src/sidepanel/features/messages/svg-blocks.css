@@ -109,9 +109,24 @@
   height: auto;
 }
 
+:where(.svg-vis-svg:not([font-family])) {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+:where(.svg-vis-svg:not([text-rendering])) {
+  text-rendering: geometricPrecision;
+}
+
+:is(
+  .svg-vis-card:is([data-svg-motion="paused"], [data-svg-offscreen="true"]) > .svg-vis-stage,
+  .svg-preview-dialog[data-svg-motion="paused"] .svg-preview-canvas
+) :is(.svg-vis-svg, .svg-vis-svg *) {
+  animation-play-state: paused !important;
+}
+
 .svg-vis-svg [data-step],
 .svg-vis-svg [data-say] {
-  transition: opacity 220ms ease;
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .svg-vis-svg [data-step-state="enter"],
@@ -217,6 +232,10 @@
   background: var(--accent-line);
 }
 
+.svg-vis-step-dot {
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+
 .svg-vis-step-dot.is-active {
   width: 16px;
   background: var(--teal);
@@ -269,14 +288,61 @@
   flex: 1;
   height: 34px;
   border-radius: 8px;
-  background: linear-gradient(90deg, var(--surface-card) 25%, var(--teal-soft) 50%, var(--surface-card) 75%);
-  background-size: 200% 100%;
-  animation: svg-vis-shimmer 1.4s ease infinite;
+  background: linear-gradient(102deg, var(--surface-card) 22%, color-mix(in srgb, var(--teal-soft) 92%, var(--surface)) 50%, var(--surface-card) 78%);
+  background-size: 220% 100%;
+  animation: svg-vis-shimmer 1.85s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+.svg-vis-skeleton-bars i:nth-child(2) { animation-delay: 140ms; }
+.svg-vis-skeleton-bars i:nth-child(3) { animation-delay: 280ms; }
+
 @keyframes svg-vis-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+  0% { background-position: 180% 0; }
+  100% { background-position: -120% 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .svg-vis-card {
+    animation: svg-card-settle 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .svg-vis-stage:not([hidden]),
+  .svg-vis-source:not([hidden]) {
+    animation: svg-pane-fade 160ms ease-out both;
+  }
+
+  .svg-preview-dialog[open] {
+    animation: svg-dialog-lift 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .svg-preview-dialog[open]::backdrop {
+    animation: svg-backdrop-in 180ms ease-out both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .svg-vis-skeleton-bars i { animation: none; }
+  .svg-vis-step-dot { transition: none; }
+}
+
+@keyframes svg-card-settle {
+  from { opacity: 0; transform: translateY(5px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes svg-pane-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes svg-dialog-lift {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes svg-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* Lightbox dialog */
@@ -369,10 +435,25 @@
   height: 13px;
 }
 
-.svg-preview-btn:hover {
+.svg-preview-btn:hover,
+.svg-preview-btn[aria-pressed="true"] {
   border-color: var(--accent-line);
   background: var(--teal-soft);
   color: var(--teal);
+}
+
+@media (max-width: 400px) {
+  .svg-vis-card[data-svg-motion] .svg-vis-actions {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .svg-preview-dialog[data-svg-motion] .svg-preview-header,
+  .svg-preview-dialog[data-svg-motion] .svg-preview-actions {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
 }
 
 .svg-preview-viewport {

@@ -41,6 +41,7 @@ type TransportOptions = {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onDiagnostic?: DiagnosticObserver;
+  onStreamActivity?: () => void;
 };
 type WithDiagnostics<T> = T & { diagnostic: TransportDiagnostics };
 type TransportError = Error & { status?: number };
@@ -202,7 +203,7 @@ function notifyDiagnostic(observer: DiagnosticObserver | undefined, event: Diagn
   catch { /* Observers never own transport success, failure or cancellation. */ }
 }
 
-function createTransportDiagnostics(onDiagnostic: DiagnosticObserver | undefined, signal: AbortSignal | undefined) {
+function createTransportDiagnostics(onDiagnostic: DiagnosticObserver | undefined, signal: AbortSignal | undefined, onStreamActivity?: () => void) {
   const active = typeof onDiagnostic === 'function';
   const startedAt = Date.now();
   const metrics: DiagnosticFields = { attempt: 0, byteCount: 0, chunkCount: 0, eventCount: 0 };
@@ -221,6 +222,8 @@ function createTransportDiagnostics(onDiagnostic: DiagnosticObserver | undefined
     reason(value: DiagnosticReason) { failureReason = value; },
     parsed() { if (active) metrics.eventCount = Math.min(2147483647, metrics.eventCount + 1); },
     chunk(value: Uint8Array | undefined) {
+      // The idle watchdog sees all data, including chunks between diagnostic samples.
+      if (value?.byteLength) onStreamActivity?.();
       if (!active) return;
       metrics.chunkCount = Math.min(2147483647, metrics.chunkCount + 1);
       metrics.byteCount = Math.min(2147483647, metrics.byteCount + (Number(value?.byteLength) || 0));
@@ -277,7 +280,7 @@ function createTransportDiagnostics(onDiagnostic: DiagnosticObserver | undefined
 }
 
 function diagnosticRequest<T extends TransportOptions, R>(options: T, operation: (options: WithDiagnostics<T>) => Promise<R>): Promise<R> {
-  const diagnostic = createTransportDiagnostics(options.onDiagnostic, options.signal);
+  const diagnostic = createTransportDiagnostics(options.onDiagnostic, options.signal, options.onStreamActivity);
   const fetchImpl = options.fetchImpl === undefined ? globalThis.fetch : options.fetchImpl;
   return diagnostic.run(() => operation({ ...options, diagnostic, fetchImpl: diagnostic.fetch(fetchImpl) }));
 }

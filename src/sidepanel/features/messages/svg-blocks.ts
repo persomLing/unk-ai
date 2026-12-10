@@ -1,4 +1,5 @@
 import type { SvgStepMode } from './svg-stepper.ts';
+import type { SvgMotion } from './svg-motion.ts';
 
 interface SvgDownload { filename: string; content: string; mimeType: string }
 interface SvgActions {
@@ -12,6 +13,9 @@ import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { icon } from '../../icons.ts';
 import { showCopied } from './copy-feedback.ts';
 
+import { SVG_SCOPE_PREFIX, hasScopedSvgKeyframes, sanitizeSvgCss, scopeSvgCssUrls } from './svg-css.ts';
+import { parseViewBox, polishSvgLayout } from './svg-layout.ts';
+import { createSvgMotionControls, SVG_MOTION_ICONS } from './svg-motion.ts';
 import { createSvgStepper } from './svg-stepper.ts';
 
 const {
@@ -24,6 +28,11 @@ export { applySvgStep };
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_SVG_CHARS = 120_000;
 const SVG_ELEMENT_PRESENT_RE = /<(?:path|rect|circle|ellipse|line|polyline|polygon|text|tspan|g|use|symbol)\b/i;
+const SVG_MARKUP_TOKENS = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<style(?=[\s>])(?:[^"'<>]|"[^"]*"|'[^']*')*>([\s\S]*?)<\/style\s*>|<[a-z][\w:.-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+const SVG_ATTR = /\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+const SVG_URL_ATTRS = new Set(['clip-path', 'cursor', 'fill', 'filter', 'mask', 'marker', 'marker-start', 'marker-mid', 'marker-end', 'stroke']);
+const { action: SVG_MOTION_ACTION, buttonSelector: SVG_MOTION_BUTTON, preferredState: preferredSvgMotion,
+  setState: setSvgMotion, toggleState: toggleSvgMotionState } = createSvgMotionControls(SVG_MOTION_ICONS);
 
 const SVG_STEP_ACTIONS = new Set([
   'svg-step-prev',
@@ -34,6 +43,7 @@ const SVG_STEP_ACTIONS = new Set([
 
 const SVG_CARD_ACTIONS = new Set([
   'toggle-svg-source',
+  SVG_MOTION_ACTION,
   'copy-svg-source',
   'download-svg',
   'expand-svg',
@@ -69,7 +79,9 @@ const SVG_SANITIZE_CONFIG = Object.freeze({
 });
 
 let svgSeq = 0;
-let activeSvgDialog: HTMLDialogElement | null = null;
+let activeSvgPreview: { dialog: HTMLDialogElement; card: HTMLElement } | null = null;
+const pendingSvgMounts = new WeakSet<Element>();
+const svgViewportObservers = new WeakMap<Document, (card: HTMLElement) => void>();
 
 function extractLanguage(codeElement: Element | null) {
   const cls = String(codeElement?.className || '');
@@ -138,68 +150,61 @@ function escapeBareAmpersands(text: unknown) {
   return String(text || '').replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
 }
 
-function sanitizeCssBody(cssText: unknown, scopeClass: string) {
-  let clean = String(cssText || '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/@import\b[^;]*;?/gi, '')
-    .replace(/@font-face\s*\{[\s\S]*?\}/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/behavior\s*:[^;]*(;|$)/gi, '')
-    .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
-    .replace(/url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi, (full, _q, target) => {
-      const ref = String(target || '').trim();
-      return ref.startsWith('#') ? full : 'none';
-    });
-
-  // Drop remaining @rules (including nested blocks like @media / @keyframes) to avoid host CSS leakage.
-  clean = clean.replace(/@[a-z-]+[^{;]*(?:\{(?:[^{}]|\{[^{}]*\})*\}|;)/gi, '');
-
-  return clean.replace(/([^{}]+)\{([^{}]*)\}/g, (_m, rawSelectors, body) => {
-    const selectors = String(rawSelectors || '')
-      .split(',')
-      .map((sel) => {
-        const s = sel.trim();
-        if (!s) return '';
-        if (/^svg(?=$|[\s.:#\[>+~])/i.test(s)) {
-          return s.replace(/^svg/i, `.${scopeClass}`);
-        }
-        if (s.startsWith(`.${scopeClass}`)) return s;
-        return `.${scopeClass} ${s}`;
-      })
-      .filter(Boolean);
-    if (!selectors.length) return '';
-    return `${selectors.join(', ')} { ${String(body || '').trim()} }`;
-  });
+function encodeXmlText(text: string) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function scopeStyleBlocks(svgMarkup: string, scopeClass: string) {
-  return String(svgMarkup || '').replace(/<style(\b[^>]*)>([\s\S]*?)<\/style>/gi, (_m, attrs, css) => {
-    const scopedCss = sanitizeCssBody(css, scopeClass).trim();
-    if (!scopedCss) return '';
-    return `<style${attrs || ''}>${scopedCss}</style>`;
-  });
+function encodeXmlAttribute(value: string) {
+  return encodeXmlText(value).replace(/"/g, '&quot;');
 }
 
-function scopeSvgInternalIds(svgText: string, prefix: string) {
-  const ids = new Set<string>();
-  svgText.replace(/\bid\s*=\s*(?:"([a-zA-Z_][\w:-]*)"|'([a-zA-Z_][\w:-]*)')/g, (_m, dq, sq) => {
-    const id = dq || sq;
-    if (id) ids.add(id);
-    return _m;
-  });
-  if (!ids.size) return svgText;
-  let scoped = svgText;
-  for (const id of ids) {
-    const nextId = `${prefix}-${id}`;
-    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    scoped = scoped
-      .replace(new RegExp(`\\bid\\s*=\\s*"${escaped}"`, 'g'), `id="${nextId}"`)
-      .replace(new RegExp(`\\bid\\s*=\\s*'${escaped}'`, 'g'), `id='${nextId}'`)
-      .replace(new RegExp(`url\\(\\s*(['"]?)#${escaped}\\1\\s*\\)`, 'g'), `url(#${nextId})`)
-      .replace(new RegExp(`((?:xlink:)?href)\\s*=\\s*"#${escaped}"`, 'gi'), `$1="#${nextId}"`)
-      .replace(new RegExp(`((?:xlink:)?href)\\s*=\\s*'#${escaped}'`, 'gi'), `$1='#${nextId}'`);
+function scopeSvgStyles(svgMarkup: string, scopeClass: string, idPrefix: string, allowMotion: boolean) {
+  const cssBlocks: string[] = [];
+  const ids = new Map<string, string>();
+  for (const [tag, css] of svgMarkup.matchAll(SVG_MARKUP_TOKENS)) {
+    if (css !== undefined) {
+      cssBlocks.push(css.split(/<!\[CDATA\[([\s\S]*?)\]\]>/).map((text, index) => index % 2 ? text : decodeXmlEntities(text)).join(''));
+    } else if (tag?.startsWith('<') && !tag.startsWith('<!')) {
+      for (const [, name, dq, sq, bare] of tag.matchAll(SVG_ATTR)) {
+        if (name !== 'id') continue;
+        const id = decodeXmlEntities(dq ?? sq ?? bare);
+        if (/^[-\w:.]+$/.test(id)) ids.set(id, `${idPrefix}-${id}`);
+      }
+    }
   }
-  return scoped;
+
+  const { styles, inlineStyle } = sanitizeSvgCss(cssBlocks, scopeClass, ids, allowMotion);
+  let styleIndex = 0;
+  return svgMarkup.replace(SVG_MARKUP_TOKENS, (tag: string, css?: string) => {
+    if (css !== undefined) {
+      const clean = styles[styleIndex++];
+      return clean ? `<style>${encodeXmlText(clean)}</style>` : '';
+    }
+    if (tag.startsWith('<!')) return tag;
+    if (/^<(?:[\w.-]+:)?style\b/i.test(tag)) return '';
+    return tag.replace(SVG_ATTR, (attr, name: string, dq, sq, bare) => {
+      const value = decodeXmlEntities(dq ?? sq ?? bare);
+      const key = name.toLowerCase();
+      if (key === 'data-svg-polished') return '';
+      let clean: string;
+      if (key === 'style') {
+        clean = inlineStyle(value);
+      } else if (key === 'class') {
+        clean = value.split(/[ \t\r\n\f]+/).filter(token => !token.startsWith(SVG_SCOPE_PREFIX)).join(' ').trim();
+      } else if (key === 'id') {
+        clean = ids.get(value) ?? '';
+      } else if (key === 'href' || key === 'xlink:href') {
+        const ref = value.trim();
+        const id = ref.startsWith('#') ? ids.get(ref.slice(1)) : undefined;
+        clean = id ? `#${id}` : '';
+      } else if (SVG_URL_ATTRS.has(key) || /\burl\s*\(/i.test(value)) {
+        clean = scopeSvgCssUrls(value, ids);
+      } else {
+        return attr;
+      }
+      return clean ? ` ${name}="${encodeXmlAttribute(clean)}"` : '';
+    });
+  });
 }
 
 function defenseInDepthStrip(markup: unknown) {
@@ -210,14 +215,6 @@ function defenseInDepthStrip(markup: unknown) {
   }
   clean = clean
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\b(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (full, dq, sq) => {
-      const val = String(dq ?? sq ?? '').trim();
-      return val.startsWith('#') ? full : '';
-    })
-    .replace(/url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi, (full, _q, target) => {
-      const ref = String(target || '').trim();
-      return ref.startsWith('#') ? full : 'none';
-    })
     .replace(/\b(?:javascript|vbscript)\s*:/gi, '')
     .replace(/\bdata\s*:\s*[a-z0-9.+-]+\/[a-z0-9.+-]+/gi, '');
   return clean;
@@ -246,45 +243,23 @@ function parseLengthNumber(value: unknown) {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
-function parseViewBox(value: unknown) {
-  const parts = String(value || '').trim().split(/[\s,]+/).map(Number);
-  if (parts.length !== 4 || !parts.every(Number.isFinite)) return null;
-  if (parts[2]! <= 0 || parts[3]! <= 0) return null;
-  return { x: parts[0], y: parts[1], width: parts[2]!, height: parts[3]! };
-}
-
 function normalizeRootSvgTag(markup: string, scopeClass: string) {
-  return String(markup || '').replace(/<svg\b([^>]*)>/i, (_full, rawAttrs) => {
-    let attrs = String(rawAttrs || '');
-    const getAttr = (name: string) => {
-      const m = attrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'));
-      return m ? (m[1] ?? m[2] ?? '') : null;
-    };
-    const setAttr = (name: string, val: string) => {
-      const re = new RegExp(`\\b${name}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'i');
-      if (re.test(attrs)) {
-        attrs = attrs.replace(re, `${name}="${val}"`);
-      } else {
-        attrs = `${attrs} ${name}="${val}"`;
-      }
-    };
-    const removeAttr = (name: string) => {
-      attrs = attrs.replace(new RegExp(`\\s*\\b${name}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'gi'), '');
-    };
+  return markup.replace(/^<svg\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>/i, (_full, rawAttrs: string) => {
+    const attrs = new Map<string, { name: string; value: string }>();
+    const getAttr = (name: string) => attrs.get(name.toLowerCase())?.value;
+    const setAttr = (name: string, value: string) => attrs.set(name.toLowerCase(), { name, value });
+    for (const [, name, dq, sq, bare] of rawAttrs.matchAll(SVG_ATTR)) {
+      if (name && !attrs.has(name.toLowerCase())) setAttr(name, decodeXmlEntities(dq ?? sq ?? bare));
+    }
 
-    if (!/\bxmlns\s*=/i.test(attrs)) {
+    if (!attrs.has('xmlns')) {
       setAttr('xmlns', SVG_NS);
     }
-    if (/\bxlink:/i.test(markup) && !/\bxmlns:xlink\s*=/i.test(attrs)) {
+    if (/\bxlink:/i.test(markup) && !attrs.has('xmlns:xlink')) {
       setAttr('xmlns:xlink', 'http://www.w3.org/1999/xlink');
     }
 
-    const existingClass = getAttr('class');
-    if (existingClass === null) {
-      setAttr('class', scopeClass);
-    } else if (!existingClass.split(/\s+/).includes(scopeClass)) {
-      setAttr('class', `${existingClass} ${scopeClass}`.trim());
-    }
+    setAttr('class', `${getAttr('class') || ''} ${scopeClass}`.trim());
 
     const vb = parseViewBox(getAttr('viewBox'));
     const rawWidth = getAttr('width');
@@ -295,18 +270,18 @@ function normalizeRootSvgTag(markup: string, scopeClass: string) {
     if (!vb && numWidth && numHeight) {
       setAttr('viewBox', `0 0 ${numWidth} ${numHeight}`);
       setAttr('width', `${numWidth}`);
-      removeAttr('height');
+      attrs.delete('height');
     } else if (vb) {
       if (!rawWidth || /%$/.test(String(rawWidth).trim())) {
         setAttr('width', `${vb.width}`);
       } else if (numWidth) {
         setAttr('width', `${numWidth}`);
       }
-      removeAttr('height');
+      attrs.delete('height');
     }
 
-    const cleanAttrs = attrs.replace(/\s+/g, ' ').trim();
-    return cleanAttrs ? `<svg ${cleanAttrs}>` : '<svg>';
+    const cleanAttrs = Array.from(attrs.values(), ({ name, value }) => `${name}="${encodeXmlAttribute(value)}"`);
+    return `<svg ${cleanAttrs.join(' ')}>`;
   });
 }
 
@@ -314,40 +289,38 @@ function normalizeRootSvgTag(markup: string, scopeClass: string) {
  * Sanitize and normalize standalone LLM SVG markup so it renders safely inline
  * and in static exports without CSS leakage, ID collisions, or XML parse errors.
  */
-export function sanitizeSvgMarkup(rawSvg: unknown, { svgId }: { svgId?: number | string } = {}) {
+export function sanitizeSvgMarkup(rawSvg: unknown, { svgId, allowMotion = true }: { svgId?: number | string; allowMotion?: boolean } = {}) {
   const input = String(rawSvg || '');
   if (!input.trim() || input.length > MAX_SVG_CHARS) return '';
 
   const slice = extractRootSvgSlice(input);
   if (!slice) return '';
 
-  const id = svgId ?? ++svgSeq;
-  const scopeClass = `unk-svg-scope-${id}`;
+  const id = svgId !== undefined && /^[\w-]+$/.test(String(svgId)) ? svgId : ++svgSeq;
+  const scopeClass = `${SVG_SCOPE_PREFIX}${id}`;
 
-  let prepared = escapeBareAmpersands(slice);
-  prepared = scopeStyleBlocks(prepared, scopeClass);
-  prepared = scopeSvgInternalIds(prepared, `svg-${id}`);
-
+  const prepared = escapeBareAmpersands(slice);
   let clean = DOMPurify?.isSupported
     ? DOMPurify.sanitize(prepared, SVG_SANITIZE_CONFIG)
     : prepared;
 
   clean = defenseInDepthStrip(clean);
   clean = sanitizeStepAttributes(clean);
-  clean = scopeStyleBlocks(clean, scopeClass);
+  clean = scopeSvgStyles(clean, scopeClass, `svg-${id}`, allowMotion);
   if (!/<svg\b/i.test(clean) || !SVG_ELEMENT_PRESENT_RE.test(clean)) return '';
 
   clean = normalizeRootSvgTag(clean, scopeClass);
   return clean;
 }
 
+const XML_ENTITIES: ReadonlyMap<string, string> = new Map([['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['amp', '&'], ['nbsp', '\u00a0']]);
+
 function decodeXmlEntities(text: unknown) {
-  return String(text || '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+  return String(text || '').replace(/&(lt|gt|quot|apos|amp|nbsp|#\d+|#x[0-9a-f]+);/gi, (entity, name: string) => {
+    if (!name.startsWith('#')) return XML_ENTITIES.get(name) ?? entity;
+    const code = /^#x/i.test(name) ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+  });
 }
 
 function buildSvgElementFallback(doc: Document, svgMarkup: string) {
@@ -410,34 +383,46 @@ function extractSvgTitle(svgMarkup: unknown) {
   return text.length > 48 ? `${text.slice(0, 47).trimEnd()}…` : text;
 }
 
-function serializeSvgForDownload(svgNode: Element | null, rawSource: string) {
-  if (svgNode) {
-    const cleanNode = svgNode.cloneNode(true) as Element;
-    cleanNode.removeAttribute('data-step-state');
-    cleanNode.removeAttribute('data-say-state');
-    for (const el of cleanNode.querySelectorAll('[data-step-state]')) el.removeAttribute('data-step-state');
-    for (const el of cleanNode.querySelectorAll('[data-say-state]')) el.removeAttribute('data-say-state');
-    const view = svgNode.ownerDocument?.defaultView;
-    let serialized = '';
-    if (view?.XMLSerializer) {
-      try {
-        serialized = new view.XMLSerializer().serializeToString(cleanNode);
-      } catch {
-        serialized = '';
-      }
+function serializeSvgSnapshot(svgNode: Element) {
+  const cleanNode = svgNode.cloneNode(true) as Element;
+  cleanNode.removeAttribute('data-svg-polished');
+  const { stepped, totalSteps } = inspectSvgSteps(cleanNode);
+  if (stepped) applySvgStepToNode(cleanNode, totalSteps, 'all');
+  cleanNode.removeAttribute('data-step-state');
+  cleanNode.removeAttribute('data-say-state');
+  // Standalone SVG has no sidepanel stylesheet to hide inactive layers or captions.
+  for (const el of cleanNode.querySelectorAll('[data-step-state], [data-say-state]')) {
+    if (stepped && (el.getAttribute('data-step-state') === 'hidden' || el.getAttribute('data-say-state') === 'hidden')) {
+      const style = el.getAttribute('style')?.trim().replace(/;$/, '');
+      el.setAttribute('style', `${style ? `${style}; ` : ''}display: none !important`);
     }
-    if (!serialized && typeof cleanNode.outerHTML === 'string') {
-      serialized = cleanNode.outerHTML;
-    }
-    if (serialized && /<svg\b/i.test(serialized)) {
-      if (!/\bxmlns\s*=/i.test(serialized.slice(0, serialized.indexOf('>') + 1))) {
-        serialized = serialized.replace(/<svg\b/i, `<svg xmlns="${SVG_NS}"`);
-      }
-      return `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`;
+    el.removeAttribute('data-step-state');
+    el.removeAttribute('data-say-state');
+  }
+
+  const view = svgNode.ownerDocument?.defaultView;
+  let serialized = '';
+  if (view?.XMLSerializer) {
+    try {
+      serialized = new view.XMLSerializer().serializeToString(cleanNode);
+    } catch {
+      serialized = '';
     }
   }
+  if (!serialized && typeof cleanNode.outerHTML === 'string') serialized = cleanNode.outerHTML;
+  if (!/<svg\b/i.test(serialized)) return '';
+  if (!/\bxmlns\s*=/i.test(serialized.slice(0, serialized.indexOf('>') + 1))) {
+    serialized = serialized.replace(/<svg\b/i, `<svg xmlns="${SVG_NS}"`);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`;
+}
+
+function serializeSvgForDownload(doc: Document, svgNode: Element | null, rawSource: string) {
+  const rendered = svgNode ? serializeSvgSnapshot(svgNode) : '';
+  if (rendered) return rendered;
   const fallback = sanitizeSvgMarkup(rawSource);
-  return fallback ? `<?xml version="1.0" encoding="UTF-8"?>\n${fallback}` : '';
+  const parsed = fallback ? parseSvgToNode(doc, fallback) : null;
+  return parsed ? serializeSvgSnapshot(parsed) : '';
 }
 
 function safeDownloadFilename(title: unknown) {
@@ -495,6 +480,88 @@ function makeActionButton(doc: Document, { action, iconName, label, title }: { a
   text.textContent = label;
   btn.append(text);
   return btn;
+}
+
+function appendMotionButton(root: HTMLElement, toolbar: HTMLElement, className: string, motion: SvgMotion) {
+  const button = root.ownerDocument.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.dataset.action = SVG_MOTION_ACTION;
+  setSvgMotion(root, motion, button);
+  toolbar.append(button);
+  return button;
+}
+
+function toggleSvgMotion(card: HTMLElement) {
+  const next = toggleSvgMotionState(card);
+  if (!next) return false;
+  if (activeSvgPreview?.card === card) setSvgMotion(activeSvgPreview.dialog, next);
+  return true;
+}
+
+function setSvgOffscreen(card: Element, offscreen: boolean) {
+  if (offscreen) card.setAttribute('data-svg-offscreen', 'true');
+  else card.removeAttribute('data-svg-offscreen');
+}
+
+function watchSvgViewport(card: HTMLElement) {
+  const doc = card.ownerDocument;
+  const view = doc.defaultView as (Window & typeof globalThis) | null;
+  if (!doc.documentElement || !view?.IntersectionObserver || !view.MutationObserver) return;
+  let watch = svgViewportObservers.get(doc);
+  if (!watch) {
+    const tracked = new Map<Element, boolean>();
+    const intersection = new view.IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!tracked.has(target) || !target.isConnected || target.ownerDocument !== doc || !target.getAttribute('data-svg-motion')) continue;
+        const offscreen = !isIntersecting;
+        tracked.set(target, offscreen);
+        setSvgOffscreen(target, offscreen);
+      }
+    });
+    const removals = new view.MutationObserver(records => {
+      if (!records.some(record => record.type === 'attributes' || record.removedNodes.length)) return;
+      for (const target of tracked.keys()) {
+        if (target.isConnected && target.ownerDocument === doc && target.getAttribute('data-svg-motion')) continue;
+        intersection.unobserve(target);
+        tracked.delete(target);
+        if (target.ownerDocument === doc) setSvgOffscreen(target, false);
+      }
+      if (!tracked.size) {
+        intersection.disconnect();
+        removals.disconnect();
+        svgViewportObservers.delete(doc);
+      }
+    });
+    removals.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-svg-motion'] });
+    watch = target => {
+      const offscreen = tracked.get(target);
+      if (offscreen !== undefined) {
+        setSvgOffscreen(target, offscreen);
+        return;
+      }
+      tracked.set(target, false);
+      intersection.observe(target);
+    };
+    svgViewportObservers.set(doc, watch);
+  }
+  watch(card);
+}
+
+/** Measure after the renderer inserts its completed markup into the document. */
+export function mountSvgBlocks(container: Element) {
+  if (pendingSvgMounts.has(container) || !container.querySelector('.svg-vis-card')) return;
+  pendingSvgMounts.add(container);
+  queueMicrotask(() => {
+    pendingSvgMounts.delete(container);
+    for (const card of container.querySelectorAll<HTMLElement>('.svg-vis-card')) {
+      if (!card.isConnected) continue;
+      const svg = card.querySelector('.svg-vis-stage > svg');
+      if (!svg) continue;
+      if (card.getAttribute('data-svg-motion')) watchSvgViewport(card);
+      polishSvgLayout(svg);
+    }
+  });
 }
 
 function inspectSvgSteps(svgNode: Element) {
@@ -575,9 +642,25 @@ function buildStepperBar(doc: Document, totalSteps: number, { preview = false } 
  * Transform `<pre><code>` SVG blocks inside a rendered Markdown fragment into
  * sanitized Paper & Ink SVG figure cards (or streaming placeholders while generating).
  */
-export function decorateSvgBlocks(fragment: Element | DocumentFragment | null, { streaming = false, exportMode = false } = {}) {
+export function decorateSvgBlocks(fragment: Element | DocumentFragment | null, { streaming = false, exportMode = false, previous }: {
+  streaming?: boolean;
+  exportMode?: boolean | 'html';
+  previous?: Element;
+} = {}) {
   if (!fragment?.querySelectorAll) return;
   const doc = fragment.ownerDocument || globalThis.document;
+  const standaloneHtml = exportMode === 'html';
+  const previousCards = new Map<string, Element[]>();
+  if (previous && !streaming && !exportMode) {
+    for (const card of previous.querySelectorAll('.svg-vis-card')) {
+      if (!card.querySelector('.svg-vis-stage > svg')) continue;
+      const source = card.querySelector('.svg-vis-source code')?.textContent;
+      if (!source) continue;
+      const cards = previousCards.get(source) || [];
+      cards.push(card);
+      previousCards.set(source, cards);
+    }
+  }
   for (const code of [...fragment.querySelectorAll('pre > code')]) {
     const pre = code.parentElement;
     if (!pre || pre.closest?.('.mermaid-vis-source, .unk-chart-source, .svg-vis-source')) continue;
@@ -589,7 +672,13 @@ export function decorateSvgBlocks(fragment: Element | DocumentFragment | null, {
     }
 
     const raw = code.textContent || '';
-    const cleanSvg = sanitizeSvgMarkup(raw);
+    const existing = previousCards.get(raw)?.shift();
+    if (existing) {
+      // Reconciliation can keep the mounted SVG and its animation timeline intact.
+      pre.replaceWith(existing.cloneNode(true));
+      continue;
+    }
+    const cleanSvg = sanitizeSvgMarkup(raw, { allowMotion: !exportMode || standaloneHtml });
     if (!cleanSvg) continue;
 
     const svgNode = parseSvgToNode(doc, cleanSvg);
@@ -627,36 +716,43 @@ export function decorateSvgBlocks(fragment: Element | DocumentFragment | null, {
     const actions = doc.createElement('div');
     actions.className = 'svg-vis-actions';
 
-    const toggleBtn = makeActionButton(doc, {
-      action: 'toggle-svg-source',
-      iconName: 'article',
-      label: '源码',
-      title: '切换源码与图像视图',
-    });
-    toggleBtn.setAttribute('aria-pressed', 'false');
+    if (!standaloneHtml) {
+      const toggleBtn = makeActionButton(doc, {
+        action: 'toggle-svg-source',
+        iconName: 'article',
+        label: '源码',
+        title: '切换源码与图像视图',
+      });
+      toggleBtn.setAttribute('aria-pressed', 'false');
 
-    const copyBtn = makeActionButton(doc, {
-      action: 'copy-svg-source',
-      iconName: 'copy',
-      label: '复制',
-      title: '复制 SVG 源码',
-    });
+      const copyBtn = makeActionButton(doc, {
+        action: 'copy-svg-source',
+        iconName: 'copy',
+        label: '复制',
+        title: '复制 SVG 源码',
+      });
 
-    const downloadBtn = makeActionButton(doc, {
-      action: 'download-svg',
-      iconName: 'download',
-      label: '下载',
-      title: '下载 SVG 文件',
-    });
+      const downloadBtn = makeActionButton(doc, {
+        action: 'download-svg',
+        iconName: 'download',
+        label: '下载',
+        title: '下载 SVG 文件',
+      });
 
-    const expandBtn = makeActionButton(doc, {
-      action: 'expand-svg',
-      iconName: 'maximize',
-      label: '放大',
-      title: '放大查看 SVG 图形',
-    });
+      const expandBtn = makeActionButton(doc, {
+        action: 'expand-svg',
+        iconName: 'maximize',
+        label: '放大',
+        title: '放大查看 SVG 图形',
+      });
+      actions.append(toggleBtn, copyBtn, downloadBtn, expandBtn);
+    }
 
-    actions.append(toggleBtn, copyBtn, downloadBtn, expandBtn);
+    if (Array.from(svgNode.querySelectorAll('style')).some(style => hasScopedSvgKeyframes(style.textContent || ''))) {
+      // The exported page starts paused until the viewing browser checks its motion preference.
+      appendMotionButton(figure, actions, standaloneHtml ? 'svg-vis-step-btn' : 'svg-vis-btn',
+        standaloneHtml ? 'paused' : preferredSvgMotion(doc.defaultView || previous?.ownerDocument.defaultView || null));
+    }
     header.append(meta, actions);
 
     const stage = doc.createElement('div');
@@ -681,9 +777,10 @@ export function decorateSvgBlocks(fragment: Element | DocumentFragment | null, {
 }
 
 function executeDownload(card: HTMLElement, triggerButton: HTMLButtonElement, { download, notify }: SvgActions = {}) {
+  const doc = triggerButton.ownerDocument || globalThis.document;
   const svgNode = card.querySelector('.svg-vis-stage svg');
   const rawSource = card.querySelector('.svg-vis-source code')?.textContent || '';
-  const content = serializeSvgForDownload(svgNode, rawSource);
+  const content = serializeSvgForDownload(doc, svgNode, rawSource);
   if (!content) {
     notify?.('SVG 内容不可用，无法下载。', 'error');
     return false;
@@ -694,7 +791,6 @@ function executeDownload(card: HTMLElement, triggerButton: HTMLButtonElement, { 
     if (typeof download === 'function') {
       download({ filename, content, mimeType });
     } else {
-      const doc = triggerButton.ownerDocument || globalThis.document;
       triggerBrowserSvgDownload(doc, { filename, content, mimeType });
     }
     return true;
@@ -706,18 +802,20 @@ function executeDownload(card: HTMLElement, triggerButton: HTMLButtonElement, { 
 
 function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, download }: SvgActions = {}) {
   const card = triggerButton?.closest?.<HTMLElement>('.svg-vis-card');
-  const sourceSvg = card?.querySelector('.svg-vis-stage svg');
-  if (!card || !sourceSvg) return null;
+  if (!card) return null;
 
   const doc = triggerButton.ownerDocument || globalThis.document;
-  if (activeSvgDialog?.isConnected) {
-    activeSvgDialog.close?.();
-    activeSvgDialog.remove();
-    activeSvgDialog = null;
-  }
-
   const titleText = card.dataset.svgTitle || 'SVG 矢量图';
   const sourceText = card.querySelector('.svg-vis-source code')?.textContent || '';
+  const previewSvg = parseSvgToNode(doc, sanitizeSvgMarkup(sourceText)) as SVGSVGElement | null;
+  if (!previewSvg) return null;
+  previewSvg.classList.add('svg-vis-svg');
+
+  const previous = activeSvgPreview?.dialog;
+  if (previous?.isConnected) {
+    previous.close?.();
+    previous.remove();
+  }
 
   const dialog = doc.createElement('dialog');
   dialog.className = 'svg-preview-dialog';
@@ -743,16 +841,15 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
   let zoom = 1;
   const canvas = doc.createElement('div');
   canvas.className = 'svg-preview-canvas';
-  const clonedSvg = sourceSvg.cloneNode(true) as SVGSVGElement;
-  const vb = parseViewBox(clonedSvg.getAttribute('viewBox'));
-  const attrWidth = parseLengthNumber(clonedSvg.getAttribute('width'));
+  const vb = parseViewBox(previewSvg.getAttribute('viewBox'));
+  const attrWidth = parseLengthNumber(previewSvg.getAttribute('width'));
   const naturalWidth = vb?.width || attrWidth || 560;
   const applyZoom = (next: number) => {
     zoom = Math.max(0.5, Math.min(3, Number(next.toFixed(2))));
     zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
-    if (clonedSvg.style) {
-      clonedSvg.style.width = `${Math.round(naturalWidth * zoom)}px`;
-      clonedSvg.style.maxWidth = 'none';
+    if (previewSvg.style) {
+      previewSvg.style.width = `${Math.round(naturalWidth * zoom)}px`;
+      previewSvg.style.maxWidth = 'none';
     }
   };
 
@@ -781,6 +878,12 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
   zoomInBtn.addEventListener('click', () => applyZoom(zoom + 0.25));
 
   actions.append(zoomOutBtn, zoomResetBtn, zoomInBtn);
+
+  const motion = card.dataset.svgMotion;
+  if (motion === 'paused' || motion === 'playing') {
+    const motionBtn = appendMotionButton(dialog, actions, 'svg-preview-btn', motion);
+    motionBtn.addEventListener('click', () => toggleSvgMotion(card));
+  }
 
   if (typeof writeText === 'function' && sourceText) {
     const copyBtn = doc.createElement('button');
@@ -819,7 +922,7 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
 
   const viewport = doc.createElement('div');
   viewport.className = 'svg-preview-viewport';
-  canvas.append(clonedSvg);
+  canvas.append(previewSvg);
   viewport.append(canvas);
   applyZoom(1);
 
@@ -834,7 +937,7 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
         : normalizeStepMode(card.dataset.svgStep, totalSteps);
       const previewStepper = buildStepperBar(doc, totalSteps, { preview: true });
       const syncPreviewStep = (nextMode: SvgStepMode) => {
-        currentMode = applySvgStepToNode(clonedSvg, totalSteps, nextMode);
+        currentMode = applySvgStepToNode(previewSvg, totalSteps, nextMode);
         syncStepperControls(previewStepper, totalSteps, currentMode);
       };
       syncPreviewStep(currentMode);
@@ -867,7 +970,7 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
   const cleanup = () => {
     removeKeyListener?.();
     removeKeyListener = null;
-    if (activeSvgDialog === dialog) activeSvgDialog = null;
+    if (activeSvgPreview?.dialog === dialog) activeSvgPreview = null;
     dialog.remove();
   };
 
@@ -884,9 +987,10 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
   });
 
   doc.body?.append(dialog);
-  activeSvgDialog = dialog;
+  activeSvgPreview = { dialog, card };
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
+  polishSvgLayout(previewSvg);
   closeBtn.focus?.();
   return dialog;
 }
@@ -900,6 +1004,10 @@ export async function handleSvgAction(button: HTMLButtonElement | null, { writeT
   const card = button.closest?.<HTMLElement>('.svg-vis-card');
   if (!card) return false;
 
+  if (action === SVG_MOTION_ACTION) {
+    return button === card.querySelector(`.svg-vis-actions ${SVG_MOTION_BUTTON}`) && toggleSvgMotion(card);
+  }
+
   if (action === 'toggle-svg-source') {
     const stage = card.querySelector<HTMLElement>('.svg-vis-stage');
     const sourceBox = card.querySelector<HTMLElement>('.svg-vis-source');
@@ -907,6 +1015,10 @@ export async function handleSvgAction(button: HTMLButtonElement | null, { writeT
     const showingSource = sourceBox.hidden;
     sourceBox.hidden = !showingSource;
     stage.hidden = showingSource;
+    if (!showingSource) {
+      const svg = stage.querySelector('svg');
+      if (svg) polishSvgLayout(svg);
+    }
     button.setAttribute('aria-pressed', showingSource ? 'true' : 'false');
     const label = button.querySelector('span');
     if (label) label.textContent = showingSource ? '图像' : '源码';

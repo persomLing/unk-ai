@@ -83,6 +83,28 @@ export interface PageContext extends PageTarget {
   visualSignal?: { hasVisibleVideo: boolean; visualDominant: boolean };
 }
 
+export type PageFigureType = 'img' | 'canvas' | 'svg';
+export type PageVisualKind = 'figure' | 'viewport' | 'page' | 'pdf-page';
+export type FigureCaptureMethod = 'original' | 'element' | 'crop';
+
+export interface VisualContextItem {
+  kind: PageVisualKind;
+  label: string;
+  figureId?: string;
+  figureType?: PageFigureType;
+  method?: FigureCaptureMethod;
+  section?: string[];
+  nearby?: string;
+  src?: string;
+  truncated?: true;
+  thumbnailDataUrl?: string;
+}
+
+export interface VisualContextSummary {
+  version: 1;
+  items: VisualContextItem[];
+}
+
 interface ReadingPolicy {
   version: 1;
   scope: 'none' | 'page' | 'auto' | 'site';
@@ -129,6 +151,7 @@ export interface ImageAttachment extends Omit<AttachmentBase, 'size'> {
   figureId?: string;
   section?: string[];
   nearby?: string;
+  visualEvidence?: VisualContextItem;
   truncated?: boolean;
   scope?: string;
   fullPage?: boolean;
@@ -229,6 +252,7 @@ interface AssistantSyncFields {
   suggestions?: string[];
   selectionUsed?: SelectionSource | null;
   includeVisual?: boolean;
+  visualContextSummary?: VisualContextSummary;
   errorMessage?: string;
   errorDetail?: string;
   errorCode?: string;

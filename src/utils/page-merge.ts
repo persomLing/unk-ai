@@ -95,7 +95,7 @@ export function mergeFramePages<T extends FramePage>(results: FrameResult<T>[] |
     truncated ||= part.truncated;
     frameSections.push(...(Array.isArray(entry.result.sections) ? entry.result.sections : []));
     frameFigures.push(...(Array.isArray(entry.result.figures) ? entry.result.figures : [])
-      .map((figure) => ({ ...figure, frame: label })));
+      .map((figure) => ({ ...figure, frame: label, frameId: entry.frameId })));
   }
 
   const structure = mergeStructure(valid);

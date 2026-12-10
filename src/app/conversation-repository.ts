@@ -54,12 +54,13 @@ interface RepositoryDependencies {
 }
 
 import { messagesForRetry } from '../sidepanel/features/messages/retry-flow.ts';
+import { normalizeVisualContextSummary } from '../utils/page-visual-context.ts';
 
 const TERMINAL_STATUSES = new Set(['complete', 'error', 'stopped']);
 const MUTABLE_FIELDS = [
   'content', 'reasoning', 'reasoningStartedAt', 'reasoningFinishedAt', 'reasoningSeconds',
   'requestPhase', 'requestPhaseDetail', 'phaseStartedAt', 'replyTiming', 'model', 'modelId', 'reasoningEffort',
-  'sources', 'pageSource', 'suggestions', 'selectionUsed', 'includeVisual',
+  'sources', 'pageSource', 'suggestions', 'selectionUsed', 'includeVisual', 'visualContextSummary',
   'errorMessage', 'errorDetail', 'errorCode', 'contextIssues', 'tokenUsage',
   'videoNotesVersion', 'videoNotesOutcome', 'videoNotesContext', 'videoFrameOffer', 'attachments', 'illustration', 'videoIllustration',
   'fundMode', 'fundSkillId', 'fundSources', 'fundCharts',
@@ -70,6 +71,12 @@ const keyFor = (conversationId: string, assistantId: string) => JSON.stringify([
 const clone = <T>(value: T): T => structuredClone(value);
 
 function applyPatchEntry<K extends MutableField>(message: AssistantPatch, [key, value]: [K, AssistantPatch[K]]): void {
+  if (key === 'visualContextSummary') {
+    const summary = normalizeVisualContextSummary(value);
+    if (summary) message.visualContextSummary = summary;
+    else delete message.visualContextSummary;
+    return;
+  }
   if (value === undefined) delete message[key];
   else message[key] = clone(value);
 }

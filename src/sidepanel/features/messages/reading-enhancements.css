@@ -443,6 +443,27 @@
   color: var(--ink);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .reading-quiz-option {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 140ms var(--ease-tactile);
+  }
+
+  .reading-quiz-option:active:enabled {
+    transform: scale(0.99);
+  }
+
+  .reading-quiz-feedback:not([hidden]),
+  .reading-reveal[open] > .reading-reveal-body,
+  .reading-example-card[open] > .reading-example-body {
+    animation: reading-reveal-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes reading-reveal-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 .reading-example-body > p:last-child {
   margin-bottom: 0;
 }

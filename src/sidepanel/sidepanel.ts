@@ -12,6 +12,7 @@ import type { VideoTarget } from './features/video-notes/video-request.ts';
 import { initializeSidepanel, disposeSidepanel } from './sidepanel-boot.ts';
 import { createReplyPaintScheduler, bindComposerReplyButtons } from './sidepanel-events.ts';
 import { createComposerSubmission } from './features/composer/composer-submission.ts';
+import { createPromptOptimizer } from './features/composer/prompt-optimizer.ts';
 import { createPageControls } from './features/page-reading/page-controls.ts';
 import { createPageSelectionControls } from './features/page-reading/page-selection-controls.ts';
 import { createArticleSelectionEntry, articleQuoteMutationBlocked as quoteMutationBlocked } from './features/messages/article-selection-entry.ts';
@@ -207,6 +208,7 @@ import { showCopied } from './features/messages/copy-feedback.ts';
 import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.ts';
 import { createTurnNavigator } from './features/messages/turn-navigator.ts';
 import { createImagePreview } from './features/messages/image-preview.ts';
+import { visualEvidencePreview } from './features/messages/visual-evidence-view.ts';
 import { createTextPreview } from './features/messages/text-preview.ts';
 import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts';
 import { createSourceIconFallback } from './features/messages/source-icons.ts';
@@ -254,6 +256,7 @@ import {
   renderComposerSkillBar,
 } from './features/skills/conversation-skill.ts';
 import { modeConflictReason } from './features/composer/mode-exclusivity.ts';
+import { getFundSkill } from './features/fund-mode/fund-skills.ts';
 import { recallQueuedDraft } from './features/composer/queue-recall.ts';
 import { createPageSummaryCommand } from './features/page-reading/page-summary-command.ts';
 import { saveConversationManually } from './features/storage/manual-conversation-save.ts';
@@ -289,6 +292,7 @@ interface SidepanelState extends ConfiguredState {
   contextClosed: boolean;
   contextUsage: ReturnType<Parameters<typeof createContextPanel>[0]['currentContextUsage']> | null;
   contextUsageScope: 'preview' | 'request';
+  restoredWebSelection: boolean;
   selectionPoll: Timer | null;
   historySearchQuery: string;
   draftPageTarget: SidepanelTab | null;
@@ -307,6 +311,13 @@ let windowLoadBusy = '';
 let windowLoadCooldownUntil = 0;
 const sendButton = $<HTMLButtonElement>('#send-message')!;
 const stopButton = $<HTMLButtonElement>('#stop-generation')!;
+const optimizePromptButton = $<HTMLButtonElement>('#optimize-prompt-button')!;
+const undoOptimizePromptButton = $<HTMLButtonElement>('#undo-optimize-prompt-button')!;
+const composerOptimizeStatus = $('#composer-optimize-status');
+const composerOptimizeLabel = $('#composer-optimize-label');
+const cancelOptimizePromptButton = $<HTMLButtonElement>('#cancel-optimize-prompt-button');
+let promptOptimizing = false;
+let optimizeSettledTimer: ReturnType<typeof setTimeout> | null = null;
 const sendMotion = createSendMotion({ send: sendButton, stop: stopButton });
 const readingCompanion = createReadingCompanion({
   button: $<HTMLButtonElement>('#reading-companion')!, panel: $('#app')!, input, view: conversationView, messages: messagesElement,
@@ -373,6 +384,7 @@ const state: SidepanelState = {
   pageSelection: null,
   webpageSelection: null,
   suppressedWebSelection: null,
+  restoredWebSelection: false,
   activePageSignal: null,
   directModelRequest: '',
   lastSentFingerprint: '',
@@ -393,6 +405,7 @@ const state: SidepanelState = {
 };
 
 let composerAddMenu: ReturnType<typeof createComposerAddMenu> | null = null;
+let promptOptimizer: ReturnType<typeof createPromptOptimizer> | undefined;
 let videoNotesEntry: ReturnType<typeof createVideoNotesEntry> | null = null;
 let videoTimestampNavigation: ReturnType<typeof createVideoTimestampNavigation> | null = null;
 
@@ -424,7 +437,7 @@ const pageQuestionChoice = createPageQuestionChoice({
     if (value) $('#composer-page-choice-text')!.textContent = `这次需要结合“${value.title || '当前页'}”吗？`;
   },
   enablePage: () => setPageMode(true),
-  submit: (text, options) => application.conversations.sendMessage(text, options),
+  submit: submitConversationMessage,
 });
 
 const selectionExplainAction = typeof createSelectionExplainAction === 'function'
@@ -551,11 +564,12 @@ const agentTaskRestart = createAgentTaskRestart({
   setMode: enabled => agentSlot.setMode(enabled),
   // Only this validated restart enters the existing service while its local
   // preparation guard blocks user sends and retries.
-  submit: (goal, options) => application.conversations.sendMessage(goal, options),
+  submit: submitConversationMessage,
   notify: toast, onPending: pending => { if (pending) pageQuestionChoice.clear(); updateComposer(); },
 });
 const messageRewind = createMessageRewind({
   getConversation: () => state.conversation,
+  getConversationSkillId: () => state.conversationSkill?.id,
   getBlockReason: message => {
     if (historyMutationBusy) return '正在整理历史对话，请稍后编辑。';
     if (!state.ready || state.preparingAttachments) return '正在准备附件或会话，请稍后回退。';
@@ -565,7 +579,7 @@ const messageRewind = createMessageRewind({
   },
   applyDraft: draft => {
     pageQuestionChoice.clear();
-    pastedText.setValue(draft.text, { detectImageMode: !draft.videoDraft && !draft.rewoundCommand });
+    pastedText.setValue(draft.text, { detectImageMode: !draft.videoDraft && !draft.rewoundCommand, replaceAll: true });
     state.draft = draft.text;
     state.draftSource = draft.requestSource;
     state.rewoundCommand = draft.rewoundCommand;
@@ -577,7 +591,7 @@ const messageRewind = createMessageRewind({
     state.lastSentAt = 0;
     renderAttachments();
     state.suppressedWebSelection = null;
-    setPageSelection(draft.selection);
+    setPageSelection(draft.selection, { restored: true });
     resizeInput();
     input.focus();
     updateComposer();
@@ -750,7 +764,11 @@ const { showConversation, renderPreviousChatButton } = createPreviousConversatio
   state, previousChatWrap, previousChatBtn, previousChatTip,
   getPreviousConversation: () => previousConversationSwitch,
   setPreviousConversation: value => { previousConversationSwitch = value; },
-  clearDraftOverrides() { draftModelSelection = null; draftConversationSkill = null; },
+  clearDraftOverrides() {
+    draftModelSelection = null;
+    draftConversationSkill = null;
+    promptOptimizer?.reset();
+  },
   isHistoryBusy: () => historyMutationBusy,
   getAgentSlot: () => agentSlot,
   getFundModeUi: () => fundModeUi,
@@ -897,7 +915,10 @@ function renderWelcomePrompts() {
   welcomeView.render(welcomePromptsFor(state.activePageSignal || {}, { topics: state.welcomeTopics }));
 }
 
-function setPageSelection(value: Parameters<ReturnType<typeof createPageSelectionControls>['setPageSelection']>[0]) { return pageSelectionControls.setPageSelection(value); }
+function setPageSelection(
+  value: Parameters<ReturnType<typeof createPageSelectionControls>['setPageSelection']>[0],
+  options?: Parameters<ReturnType<typeof createPageSelectionControls>['setPageSelection']>[1],
+) { return pageSelectionControls.setPageSelection(value, options); }
 
 function activeWebSelection() { return pageSelectionControls.activeWebSelection(); }
 
@@ -1663,6 +1684,16 @@ function activePageTitle() {
   return state.activePageSignal?.title || '';
 }
 
+function syncComposerReadOnly(optimizing: boolean) {
+  const wasOptimizing = promptOptimizing;
+  promptOptimizing = optimizing;
+  input.readOnly = optimizing || !state.ready || Boolean(agentSlot?.isBusy()) || historyMutationBusy || agentTaskRestart.isPending();
+  input.setAttribute('aria-busy', String(optimizing));
+  $('#composer')?.classList.toggle('is-optimizing', optimizing);
+  if (optimizing) sendButton.disabled = true;
+  else if (wasOptimizing) queueMicrotask(() => updateComposer());
+}
+
 function updateComposer() {
   renderComposerSkill();
   scheduleContextUsageRefresh();
@@ -1742,7 +1773,8 @@ function updateComposer() {
   }
   const skillsButton = $<HTMLButtonElement>('#skills-button');
   if (skillsButton) skillsButton.disabled = !state.ready || state.preparingAttachments;
-  input.readOnly = !state.ready || agentBusy || historyMutationBusy || restartPending;
+  if (promptOptimizer) promptOptimizer.sync();
+  else syncComposerReadOnly(false);
   $('#composer')!.classList.toggle('is-generating', busy);
   updatePageToolbar();
 }
@@ -2126,6 +2158,7 @@ const composition = createSidepanelComposition({
   },
   visual: {
     modelGateway,
+    recordDiagnostic,
     getProfile: activeChatProfile,
     sendMessage: (message) => chrome.runtime.sendMessage(message),
     renderPdfPages: (url, pages, options) => renderPdfPagesToImages(url, pages, options),
@@ -2197,12 +2230,73 @@ const pageSelectionControls = createPageSelectionControls({
   renderPageSelection, updateComposer, syncActivePageSignal, updatePageToolbar,
   pageReadState, pageQuestionChoice, visualPreparation,
 });
+promptOptimizer = createPromptOptimizer({
+  modelGateway,
+  getProfile: chatRequestProfile,
+  getConversationId: () => state.conversation?.id,
+  getBlockReason: () => {
+    if (!state.ready || input.disabled) return '输入框尚未就绪';
+    if (state.compressing) return '正在整理会话上下文';
+    if (state.preparingAttachments) return '正在准备附件';
+    if (agentSlot?.isBusy() || agentTaskRestart.isPending()) return '页面操作任务正在运行';
+    if (state.generatingId) return '正在生成回复';
+    if (state.isSubmitting || state.sendInFlight) return '正在发送消息';
+    if (historyMutationBusy) return '正在处理历史对话';
+    if (state.accountSession?.mode === 'account' && state.accountSession.status !== 'active') return '请先恢复账号登录';
+    return '';
+  },
+  getContext: () => {
+    const page = state.activePageSignal;
+    const includePage = !state.disablePageContext && !normalizeDraftSource(state.draftSource)
+      && (!state.directModelRequest || state.directModelRequest !== state.draft) && isReadablePageUrl(page?.url);
+    const selection = includePage ? activeWebSelection() : null;
+    return { ...composerModeSnapshot(), videoDraft: state.videoDraft,
+      fundScenario: state.fundMode ? getFundSkill(state.fundSkillId)?.name : undefined,
+      page: includePage ? page : null,
+      selection: selection && pageSelectionBelongsToTab(selection, page) ? selection : null,
+      attachments: state.attachments, messages: state.conversation?.messages };
+  },
+  getDraft: pastedText.getEditableDraft,
+  setDraft(nextText, anchors) {
+    pastedText.setValue(nextText, { detectImageMode: false, anchors });
+    pastedText.handleInput();
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      input.animate(
+        [{ opacity: 0.42, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+      const composer = $('#composer');
+      if (composer) {
+        if (optimizeSettledTimer) clearTimeout(optimizeSettledTimer);
+        composer.classList.remove('is-optimize-settled');
+        void composer.offsetWidth;
+        composer.classList.add('is-optimize-settled');
+        optimizeSettledTimer = setTimeout(() => {
+          composer.classList.remove('is-optimize-settled');
+          optimizeSettledTimer = null;
+        }, 520);
+      }
+    }
+  },
+  notify: toast,
+  onStateChange({ running, canUndo, undoDisabled, disabled, title, modeLabel }) {
+    optimizePromptButton.classList.toggle('is-optimizing', running);
+    optimizePromptButton.disabled = disabled;
+    optimizePromptButton.title = title;
+    optimizePromptButton.setAttribute('aria-label', title);
+    undoOptimizePromptButton.hidden = !canUndo;
+    undoOptimizePromptButton.disabled = undoDisabled || running;
+    if (composerOptimizeStatus) composerOptimizeStatus.hidden = !running;
+    if (composerOptimizeLabel && modeLabel) composerOptimizeLabel.textContent = modeLabel;
+    syncComposerReadOnly(running);
+  },
+});
 const composerSubmission = createComposerSubmission({
   state, pastedText, summarizePage: options => summarizePage(options), getFundModeUi: () => fundModeUi,
   getAgentSlot: () => agentSlot, agentTaskRestart, historyMutationBusy: () => historyMutationBusy, toast,
   pageQuestionChoice, activeChatProfile, resizeInput, updateComposer, makeId,
   conversations: {
-    sendMessage: (text, options) => application.conversations.sendMessage(text, options),
+    sendMessage: submitConversationMessage,
     regenerate: assistantId => application.conversations.regenerate(assistantId),
   },
 });
@@ -2251,7 +2345,7 @@ videoNotesEntry = createVideoNotesEntry({
     busy: Boolean(state.generatingId || state.isSubmitting || state.compressing || state.preparingAttachments
       || historyMutationBusy || agentTaskRestart.isPending() || agentSlot?.isBusy()) }),
   getModeBlockReason: () => composerModeBlockReason('video'),
-  submit: (text, options) => application.conversations.sendMessage(text, options),
+  submit: submitConversationMessage,
   onActivate: activateVideoDraft,
   closeMenu: () => composerAddMenu?.close({ restoreFocus: true }),
   leaveAgent: () => { if (agentSlot?.isMode()) agentSlot.setMode(false); },
@@ -2488,10 +2582,15 @@ type SidepanelApplicationEvent = Parameters<Parameters<typeof application.subscr
 };
 application.subscribe((event: SidepanelApplicationEvent) => {
   if (typeof selectionChats !== 'undefined') for (const chat of selectionChats) chat.sync();
-  if (event.type === 'draft') { pastedText.setValue(state.draft || ''); resizeInput(); }
+  if (event.type === 'draft') { pastedText.setValue(state.draft || ''); resizeInput(); promptOptimizer?.sync(); }
   else if (event.type === 'attachments') renderAttachments();
   else if (event.type === 'selection') {
-    if (event.restored) state.suppressedWebSelection = null;
+    if (event.restored) {
+      state.suppressedWebSelection = null;
+      state.restoredWebSelection = Boolean(activeWebSelection()?.text);
+    } else if (!activeWebSelection()?.text) {
+      state.restoredWebSelection = false;
+    }
     renderPageSelection();
     updateComposer();
   }
@@ -2580,7 +2679,15 @@ async function compressContext(...[conversation, beforeAssistantId, options]: Pa
   return application.contextService.compress(conversation, beforeAssistantId, options);
 }
 
-async function sendMessage(text = pastedText.getValue(), options: SubmissionOptions = {}) { return composerSubmission.sendMessage(text, options); }
+function submitConversationMessage(text: string, options: SubmissionOptions) {
+  promptOptimizer?.reset();
+  return application.conversations.sendMessage(text, options);
+}
+
+async function sendMessage(text = pastedText.getValue(), options: SubmissionOptions = {}) {
+  promptOptimizer?.reset();
+  return composerSubmission.sendMessage(text, options);
+}
 
 function stopActiveReply() { return application.conversations.stopActiveReply(); }
 
@@ -2646,6 +2753,15 @@ input.addEventListener('input', () => {
   pastedText.handleInput();
 });
 input.addEventListener('keydown', (event) => {
+  if (promptOptimizing) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      void promptOptimizer?.toggle();
+    } else if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+    }
+    return;
+  }
   if (slashCommands?.handleKeydown(event)) return;
   if (tabMention?.handleKeydown(event)) return;
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
@@ -2654,6 +2770,10 @@ input.addEventListener('keydown', (event) => {
   }
 });
 input.addEventListener('paste', (event) => {
+  if (promptOptimizing) {
+    event.preventDefault();
+    return;
+  }
   const images = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'));
   if (!images.length) { pastedText.handlePaste(event); return; }
   event.preventDefault();
@@ -2671,6 +2791,11 @@ function resizeInput() {
 bindComposerReplyButtons({
   sendButton, stopButton, sendMessage, stopActiveReply, updateComposer, renderConversation,
   getAgentSlot: () => agentSlot, agentTaskRestart,
+});
+optimizePromptButton.addEventListener('click', () => { void promptOptimizer?.toggle(); });
+cancelOptimizePromptButton?.addEventListener('click', () => { if (promptOptimizing) void promptOptimizer?.toggle(); });
+undoOptimizePromptButton.addEventListener('click', () => {
+  if (promptOptimizer?.undo()) input.focus({ preventScroll: true });
 });
 let handoffFlashTimer: ReturnType<typeof setTimeout> | null = null;
 function activateImageDraft(reference?: import('../types/domain.ts').ImageAttachment | null, { prompt = '', focusComposer = false } = {}) {
@@ -3556,6 +3681,11 @@ messagesElement.addEventListener('click', async (event) => {
     }
     return;
   }
+  if (button.dataset.action === 'preview-visual-evidence') {
+    const preview = visualEvidencePreview(message.visualContextSummary, Number(button.dataset.visualIndex));
+    if (preview) imagePreview.open({ ...preview, trigger: button });
+    return;
+  }
   if (button.dataset.action === 'copy') {
     messageCopy.open({ button, message: presentVideoNotesMessage(message, state.conversation?.messages, { includeScope: true }), conversationId: state.conversation?.id });
     return;
@@ -3583,7 +3713,8 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
     applyTheme(changes.theme.newValue || 'light');
   }
   if (area === 'local' && changes.interfacePreferences) {
-    applyAppearance(document, changes.interfacePreferences.newValue);
+    const applied = applyAppearance(document, changes.interfacePreferences.newValue);
+    if (!applied.showContextMeter) setContextPanel(false);
   }
   if (area === 'local' && changes[WELCOME_TOPICS_KEY] && !startupController.signal.aborted) {
     state.welcomeTopicsChanged = true;
@@ -3607,6 +3738,7 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area === 'local' && changes.accountSession) {
     state.accountSession = changes.accountSession.newValue as Awaited<ReturnType<typeof getAccountSession>> || null;
     renderAccountStatus();
+    promptOptimizer?.sync();
   }
   if (area === 'local' && changes.providerConfig) {
     configRevision++;
@@ -3623,13 +3755,13 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area === 'session' && Object.prototype.hasOwnProperty.call(changes, 'pageSelection')) {
     const nextSelection = changes.pageSelection!.newValue as import('../types/domain.ts').SelectionSource | null | undefined;
     if (!nextSelection) {
-      setPageSelection(null);
+      setPageSelection(null, { fromSync: true });
     } else if (!selectionClearing && activeTabResolved && pageSelectionBelongsToTab(nextSelection, state.activePageSignal)) {
       if (state.suppressedWebSelection && nextSelection.selectedAt
         && nextSelection.selectedAt !== state.suppressedWebSelection.selectedAt) {
         state.suppressedWebSelection = null;
       }
-      setPageSelection(nextSelection);
+      setPageSelection(nextSelection, { fromSync: true });
     }
   }
   if (area === 'session' && Object.prototype.hasOwnProperty.call(changes, PAGE_SELECTION_ACTION_KEY)) {
@@ -3647,7 +3779,7 @@ const startupController = new AbortController();
 window.addEventListener('pagehide', () => disposeSidepanel({
   latestLayoutObserver, messagesElement, disposeChartsIn, disposeNextExploration, conversationMotion,
   sendMotion, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,
-  contextUsageTracker, composerAddMenu, slashCommands, tabMention, multiTabCompare, fundModeUi,
+  contextUsageTracker, composerAddMenu, promptOptimizer, slashCommands, tabMention, multiTabCompare, fundModeUi,
   videoNotesEntry, videoFrameActions, videoTimestampNavigation, pageCitationNavigator, skillLibraryView,
   skillLibrary, articleSelectionMenu, articleQuoteView, selectionChats, markSelectionChatsDisposed: () => { selectionChatsDisposed = true; },
   selectionChatSessions, imagePreview, textPreview, pastedText, sourceIcons, conversationExportMenu,
