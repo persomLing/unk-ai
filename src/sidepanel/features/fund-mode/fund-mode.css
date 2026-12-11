@@ -927,13 +927,14 @@
 }
 
 .fund-feed-results {
+  --scrollbar-width: 4px;
   min-block-size: 0;
   max-block-size: min(300px, 45vh);
+  margin-inline-end: -10px;
+  padding-inline-end: 6px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
 }
 
 .fund-quick-popover .fund-feed-results { max-block-size: min(230px, 42vh); }
@@ -1209,7 +1210,7 @@
 .fund-popular-card .fund-popular-chip {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(min-content, 1fr) 24px;
+  grid-template-rows: 1.45em 24px;
   align-items: center;
   gap: 2px;
   padding-bottom: 0;
@@ -1217,9 +1218,10 @@
 
 .fund-popular-card .fund-popular-name {
   grid-row: 1;
-  align-self: start;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  align-self: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fund-popular-card .fund-popular-code {
@@ -1278,6 +1280,12 @@
   margin-inline-end: 8px;
   color: var(--ink-secondary);
   font-family: var(--folio-font);
+}
+
+.fund-alert-count {
+  color: var(--fund-up);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .fund-feed-footnote {
@@ -3086,7 +3094,6 @@ button.fund-code-chip[aria-expanded="true"] {
   max-height: 200px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 .fund-sources-list li {

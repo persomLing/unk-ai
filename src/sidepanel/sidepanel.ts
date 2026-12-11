@@ -351,6 +351,7 @@ let draftModelSelection: Conversation['modelSelection'] | null = null;
 let modelSelectionSave: ConversationSave | null = null;
 let draftConversationSkill: NonNullable<Conversation['activeSkill']> | null = null;
 let conversationSkillSave: ConversationSave | null = null;
+let conversationFundModeSave: ConversationSave | null = null;
 const conversationOrganization = createConversationOrganizationStore();
 let selectionExplainActionReady = false;
 
@@ -769,6 +770,16 @@ function rememberConversationSkill(snapshot: Parameters<typeof createConversatio
   }
   syncConversationSkill();
   scheduleContextUsageRefresh();
+}
+
+function rememberConversationFundMode(active: boolean) {
+  const conversation = state.conversation;
+  if (!conversation?.messages?.length) return;
+  if (conversation.fundMode === active) return;
+  conversation.fundMode = active;
+  const pending = conversationSaver.save(conversation, { touch: false });
+  conversationFundModeSave = pending;
+  void pending.then(() => { if (conversationFundModeSave === pending) conversationFundModeSave = null; });
 }
 
 function persistLastActiveConversation(conversationId: string | null) {
@@ -1933,7 +1944,10 @@ const { selectConversation, newConversation, historyDeletionBlocked } = createHi
   getAgentSlot: () => agentSlot,
   getAgentTurnCallbacks: () => agentTurnCallbacks,
   getSelectionChats: () => selectionChats,
-  getModelSelectionSave: () => modelSelectionSave,
+  getModelSelectionSave: () => {
+    const pending = [modelSelectionSave, conversationSkillSave, conversationFundModeSave].filter(Boolean);
+    return pending.length ? Promise.all(pending) : null;
+  },
   getHistoryOrganization: () => historyOrganization,
   setHistoryOrganization: snapshot => { historyOrganization = snapshot; },
   getDirectoryInfo, requestDirectoryPermission, loadConversation, createTemporaryConversation,
@@ -3015,7 +3029,7 @@ const fundModeUi = createFundModeController({
     if (url && chrome.tabs?.create) void chrome.tabs.create({ url });
     else chrome.runtime.openOptionsPage();
   },
-  onModeChange: (active) => {
+  onModeChange: (active, { persist = true } = {}) => {
     state.fundMode = active;
     if (!active) {
       state.fundSkillId = '';
@@ -3024,6 +3038,7 @@ const fundModeUi = createFundModeController({
     if (active && agentSlot?.isMode?.()) {
       agentSlot.setMode(false);
     }
+    if (persist) rememberConversationFundMode(active);
     const hasMessages = Boolean(state.conversation?.messages?.length);
     welcomeView.setActive(!hasMessages && !active);
     updateComposer();

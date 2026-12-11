@@ -43,7 +43,7 @@ interface FundModeControllerOptions {
   notify?(message: string, tone?: 'error'): void;
   onSkillChange?(skillId: string): unknown;
   onOpenSettings?(): unknown;
-  onModeChange?(active: boolean): unknown;
+  onModeChange?(active: boolean, options?: { persist?: boolean }): unknown;
   storage?: Pick<chrome.storage.StorageArea, 'get' | 'set' | 'remove'>;
   createClient?: (config: FundModeConfig) => FundModeClient;
   now?: () => number;
@@ -56,7 +56,7 @@ interface FeedState {
   unavailable?: boolean;
 }
 interface RefreshOptions { force?: boolean }
-interface ActivityOptions { hasMessages?: boolean; silent?: boolean; autoSyncMarket?: boolean }
+interface ActivityOptions { hasMessages?: boolean; silent?: boolean; autoSyncMarket?: boolean; persist?: boolean }
 interface FundToolFeedResult { text?: unknown; structured?: unknown }
 type MarketFields = Partial<Record<'updatedOn' | 'updateTime' | 'calDate' | 'tradeDate' | 'indexName' | 'name' | 'title'
   | 'shortName' | 'temperature' | 'temp' | 'marketTemperature' | 'score' | 'dailyChange' | 'changePercent'
@@ -833,7 +833,7 @@ export function createFundModeController({
     if (action === 'basket' || action === 'remove') {
       queueBasketUpdate(() => action === 'remove' || isInBasket(code) ? basketStore.remove(code) : basketStore.add(code, name), true);
     } else if (action === 'fees') {
-      fillQuickDraft({ skillId: 'product-qa', prompt: `请核验基金 ${code} 的申赎状态、费率阶梯、交易限额与确认时间。`, autoSend: false });
+      fillQuickDraft({ id: 'single-fund-fees', skillId: 'product-qa', prompt: `请核验基金 ${code} 的申赎状态、费率阶梯、交易限额与确认时间。`, autoSend: false });
     } else {
       fillQuickDraft({ id: 'single-fund', skillId: 'fund-analysis', prompt: `请按标准基金研报框架深度体检基金 ${code}，包括阶段业绩、估值与持仓、最大回撤及申赎限额。`, autoSend: false });
     }
@@ -1150,7 +1150,7 @@ export function createFundModeController({
         bodyHtml = `
           <div class="fund-feed-popular">${(visibleList as PopularFund[]).map(item => `
             <div class="fund-popular-card">
-              <button type="button" class="fund-popular-chip" data-fund-code-action="inspect" data-fund-code="${escapeHtml(item.code)}" title="深度体检 ${escapeHtml(item.name)}">
+              <button type="button" class="fund-popular-chip" data-fund-code-action="inspect" data-fund-code="${escapeHtml(item.code)}" aria-label="深度体检 ${escapeHtml(item.name)}" data-fund-tip="${escapeHtml(`${item.code} · ${item.name}`)}">
                 <span class="fund-popular-code">${escapeHtml(item.code)}</span>
                 <span class="fund-popular-name">${escapeHtml(item.name)}</span>
               </button>
@@ -1162,7 +1162,10 @@ export function createFundModeController({
       } else {
         const alerts = visibleList as FundBondAlert[];
         bodyHtml = `<ul class="fund-feed-alerts">${alerts.map(item => {
-          const meta = [item.date, item.alertCount && item.alertCount > 1 ? `近 ${item.alertCount} 次异动` : ''].filter(Boolean).join(' · ');
+          const countHtml = item.alertCount && item.alertCount > 1
+            ? `近 <strong class="fund-alert-count">${item.alertCount}</strong> 次异动`
+            : '';
+          const metaHtml = [item.date ? escapeHtml(item.date) : '', countHtml].filter(Boolean).join(' · ');
           return `
           <li class="fund-alert-row">
             <div class="fund-alert-heading">
@@ -1172,7 +1175,7 @@ export function createFundModeController({
               </button>
               ${renderInlineFundActions(item.code, item.name)}
             </div>
-            ${meta || item.reason ? `<p>${meta ? `<span class="fund-alert-date">${escapeHtml(meta)}</span>` : ''}${escapeHtml(item.reason)}</p>` : ''}
+            ${metaHtml || item.reason ? `<p>${metaHtml ? `<span class="fund-alert-date">${metaHtml}</span>` : ''}${escapeHtml(item.reason)}</p>` : ''}
           </li>
         `;
         }).join('')}</ul>${alerts.some(item => !item.reason) ? '<p class="fund-feed-footnote">有记录未返回异动说明。</p>' : ''}`;
@@ -1310,17 +1313,30 @@ export function createFundModeController({
 
   function basketHintVisible() {
     if (!active || basketHintDismissed) return false;
-    if (activeSkillId === 'product-qa') return basketItems.length > 0;
+    if (activeSkillId === 'product-qa') return basketItems.length > 0 && activeWorkflowId !== 'single-fund-fees';
     return basketItems.length >= MIN_FUND_COMPARE_ITEMS && (activeSkillId === 'portfolio-analysis'
       || (activeSkillId === 'fund-analysis' && activeWorkflowId === 'compare-funds'));
+  }
+
+  function resolveActiveSkillGuide() {
+    const byWorkflow = activeWorkflowId === MARKET_TEMP_PROMPT_SCENARIO.id
+      ? MARKET_TEMP_PROMPT_SCENARIO
+      : FUND_WORKFLOW_ITEMS.find(entry => entry.id === activeWorkflowId);
+    if (byWorkflow) return byWorkflow;
+    if (activeSkillId === MARKET_TEMP_PROMPT_SCENARIO.skillId) return MARKET_TEMP_PROMPT_SCENARIO;
+    return FUND_WORKFLOW_ITEMS.find(entry => entry.skillId === activeSkillId) ?? null;
   }
 
   function renderSkillChip() {
     if (!fundSkillChip) return;
     const skill = active ? getFundSkill(activeSkillId) : null;
     fundSkillChip.hidden = !skill;
+    const guide = skill ? resolveActiveSkillGuide() : null;
+    const tipAttrs = guide?.tip
+      ? ` data-fund-tip="${escapeHtml(guide.tip)}"${guide.example ? ` data-fund-example="${escapeHtml(guide.example)}"` : ''}`
+      : '';
     const nextHtml = !skill ? '' : `
-      <span class="fund-skill-pill">
+      <span class="fund-skill-pill"${tipAttrs}>
         ${icon(skill.icon || 'sparkles')}
         <strong>${escapeHtml(activeWorkflowId === 'compare-funds' ? '多基对比' : skill.shortLabel)}</strong>
         <button type="button" data-fund-clear-skill aria-label="清除投研指南" title="清除投研指南">${icon('close')}</button>
@@ -1530,7 +1546,7 @@ export function createFundModeController({
     }
   }
 
-  function setActive(nextActive: boolean, { hasMessages = lastHasMessages, silent = false, autoSyncMarket = true }: ActivityOptions = {}) {
+  function setActive(nextActive: boolean, { hasMessages = lastHasMessages, silent = false, autoSyncMarket = true, persist = true }: ActivityOptions = {}) {
     if (disposed) return false;
     const normalized = Boolean(nextActive);
     if (active === normalized) {
@@ -1551,7 +1567,7 @@ export function createFundModeController({
     renderBar();
     renderWelcome(hasMessages);
     if (active) void refreshState({ autoSyncTemp: autoSyncMarket, syncAccount: autoSyncMarket });
-    if (!silent) onModeChange?.(active);
+    if (!silent) onModeChange?.(active, { persist });
     return active;
   }
 
@@ -1662,6 +1678,8 @@ export function createFundModeController({
     if (!workflow || basketItems.length < workflow.minimum) return;
     const codes = basketItems.map(item => item.code).join('、');
     fillQuickDraft({ id: workflow.id, skillId: workflow.skillId, prompt: `${workflow.prompt}\n基金代码：${codes}。`, autoSend: false });
+    basketHintDismissed = true;
+    renderSkillChip();
   };
 
   const onWelcomeClick = (event: MouseEvent) => {

@@ -24,7 +24,7 @@ interface PreviousConversationOptions {
   clearDraftOverrides(): void;
   isHistoryBusy(): boolean;
   getAgentSlot(): { isBusy(): boolean; isMode(): boolean; setMode(enabled: boolean, options: { silent: boolean }): unknown } | undefined;
-  getFundModeUi(): { setActive(active: boolean, options: { hasMessages: boolean }): unknown } | undefined;
+  getFundModeUi(): { setActive(active: boolean, options: { hasMessages: boolean; persist?: boolean }): unknown } | undefined;
   getPastedText(): { enabled: boolean; setImageMode(active: boolean): unknown } | undefined;
   toggleModelDropdown(open: boolean): void;
   persistLastActiveConversation(id: string): void;
@@ -36,6 +36,7 @@ interface PreviousConversationOptions {
 function conversationUsesFundMode(conversation: Conversation | null | undefined): boolean {
   if (!conversation?.messages?.length) return false;
   if (normalizeConversationSkill(conversation.activeSkill)) return false;
+  if (typeof conversation.fundMode === 'boolean') return conversation.fundMode;
   const lastTurn = [...conversation.messages].reverse().find(message => message?.role === 'user' || message?.role === 'assistant');
   return lastTurn?.fundMode === true;
 }
@@ -124,9 +125,9 @@ export function createPreviousConversationView({
         }
       }
       if (targetUsesFund) {
-        if (!state.fundMode) getFundModeUi()?.setActive(true, { hasMessages: nextHasMessages });
+        if (!state.fundMode) getFundModeUi()?.setActive(true, { hasMessages: nextHasMessages, persist: false });
       } else if (state.fundMode) {
-        getFundModeUi()?.setActive(false, { hasMessages: nextHasMessages });
+        getFundModeUi()?.setActive(false, { hasMessages: nextHasMessages, persist: false });
       }
     }
     state.contextUsageScope = recentContextUsage()?.source === 'provider' ? 'request' : 'preview';

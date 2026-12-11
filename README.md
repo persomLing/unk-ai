@@ -27,14 +27,14 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/user-guide-readme-fund-ocean.jpg" alt="UNK AI 基金研究工作台（晴空蓝主题）" width="100%" />
+      <img src="docs/images/user-guide-readme-welcome-wine.jpg" alt="UNK AI 纸墨日常欢迎页（酒红桃杏主题）" width="100%" />
       <br />
-      <sub><b>基金研究工作台 · 盈米 MCP（晴空蓝主题）</b><br />市场温度计、顶部对比篮子、财经热点速览与投研工作流</sub>
+      <sub><b>纸墨日常欢迎页（酒红桃杏主题）</b><br />纸感渐变纹理、话题灵感轮播与阅读搭子小笺</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/user-guide-readme-fund-forest.jpg" alt="UNK AI 基金研究工作台（鼠尾草绿主题）" width="100%" />
       <br />
-      <sub><b>基金研究工作台 · 多主题纸感外观（鼠尾草绿）</b><br />纸感纹理、阅读搭子小笺、债基排雷与组合诊断回测</sub>
+      <sub><b>基金研究工作台 · 盈米 MCP（鼠尾草绿主题）</b><br />市场温度计、顶部对比篮子、财经热点速览与投研工作流</sub>
     </td>
   </tr>
   <tr>

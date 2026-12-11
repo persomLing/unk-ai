@@ -336,6 +336,7 @@ export interface Conversation {
   contextSummary?: ContextSummary | null;
   modelSelection?: { version: 1; modelId: string; effort: string } | null;
   activeSkill?: (SkillSnapshot & { name: string; description: string; builtin?: true }) | null;
+  fundMode?: boolean;
   autoTitle?: AutoTitle;
   titleSource?: string;
 }
