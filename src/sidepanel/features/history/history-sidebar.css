@@ -117,6 +117,13 @@
   background: var(--teal-dark);
 }
 
+#history-drawer .ho-toolbar .history-new-chat:active:not(:disabled) {
+  transform: scale(.965);
+  transition:
+    background-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
+}
+
 #history-drawer .ho-toolbar .history-new-chat .icon {
   width: 13px;
   height: 13px;
@@ -242,6 +249,14 @@
 #history-drawer .ho-row:hover {
   background: var(--surface);
   border-color: var(--line);
+}
+
+#history-drawer .ho-row:active {
+  transform: scale(.988);
+  transition:
+    background-color var(--motion-press) ease,
+    border-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 #history-drawer .ho-row.is-active,

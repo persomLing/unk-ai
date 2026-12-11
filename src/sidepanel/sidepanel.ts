@@ -3202,6 +3202,10 @@ $('#clear-video-mode')?.addEventListener('click', () => {
   updateComposer();
   input.focus();
 });
+$('#clear-agent-mode')?.addEventListener('click', () => {
+  if (!agentSlot?.setMode(false)) return;
+  input.focus();
+});
 $('#attach-menu')!.addEventListener('click', (event) => {
   const item = (event.target as Element).closest<HTMLButtonElement>('[data-attach-kind]');
   if (!item || item.disabled) return;

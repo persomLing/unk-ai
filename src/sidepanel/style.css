@@ -4,7 +4,7 @@
 @import "./features/messages/conversation-motion.css";
 
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; overflow: hidden; background: var(--surface-alt); color: var(--ink); }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--surface-alt); color: var(--ink); transition: background-color 150ms ease, color 150ms ease; }
 .message-skill { max-width: 100%; margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
 .message-skill summary { cursor: pointer; color: var(--teal); padding: 4px 0; }
 .message-skill pre { max-height: 240px; margin: 6px 0; padding: 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 ui-monospace, monospace; background: var(--surface-alt); border: 1px solid var(--line); border-radius: 8px; }
@@ -34,6 +34,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   flex-direction: column;
   position: relative;
   background: var(--surface-alt);
+  transition: background-color 150ms ease;
 }
 
 .app-shell.history-docked {
@@ -49,6 +50,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   border-bottom: 1px solid var(--line);
   background: var(--surface);
   z-index: 5;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 
 .header-toolbar {
@@ -133,7 +135,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .page-toolbar {
   position: relative;
   z-index: 6;
-  margin: 10px 14px 0;
+  width: min(calc(100% - var(--workspace-gutter) * 2), var(--workspace-measure, 704px));
+  margin: 10px auto 0;
   min-height: 44px;
   padding: 5px 8px;
   display: flex;
@@ -373,9 +376,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 }
 
 .previous-chat-btn {
-  width: 31px;
-  height: 28px;
-  padding: 0 4px 0 11px;
+  width: 28px;
+  height: 26px;
+  padding: 0 4px 0 12px;
   border: 1px solid color-mix(in srgb, var(--teal) 26%, var(--line-strong));
   border-left: none;
   border-radius: 0 999px 999px 0;
@@ -387,8 +390,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transform: translateX(-10px);
-  opacity: 0.86;
+  transform: translateX(-14px);
+  opacity: 0.72;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), padding 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.2s ease;
 }
 
@@ -1171,13 +1174,17 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   width: 100%;
   max-width: var(--workspace-measure, 704px);
   min-width: 0;
-  /* Composer is a sibling in normal flow; only leave a small reading inset. */
-  padding: calc(15px * var(--density-factor)) 0 calc(20px * var(--density-factor));
+  /* Leave enough bottom clearance so the last message clears the perched reading companion. */
+  padding: calc(15px * var(--density-factor)) 0 calc(56px * var(--density-factor));
   margin-inline: auto;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
+}
+
+[data-companion="off"] .messages {
+  padding-bottom: calc(20px * var(--density-factor));
 }
 
 .message-window-bar {
@@ -3858,8 +3865,14 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 .composer-area:not(:has(#agent-panel:not([hidden]), #queue-bar:not([hidden]))) {
   padding-block-start: 0;
 }
-@media (max-width: 390px), (max-height: 600px) { .reading-companion { width: 68px; } }
-@media (max-height: 400px) { .companion-perch { display: none; } }
+@media (max-width: 390px), (max-height: 600px) {
+  .reading-companion { width: 68px; }
+  .messages { padding-bottom: calc(48px * var(--density-factor)); }
+}
+@media (max-height: 400px) {
+  .companion-perch { display: none; }
+  .messages { padding-bottom: calc(20px * var(--density-factor)); }
+}
 
 .composer.is-attention {
   border-color: var(--teal);
@@ -3965,7 +3978,8 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   background: color-mix(in srgb, var(--chip-tone) 14%, transparent);
   color: var(--ink);
 }
-.composer-video-mode {
+.composer-video-mode,
+.composer-agent-mode {
   --chip-tone: var(--teal);
 }
 .composer-video-mode.is-warning {
@@ -5335,12 +5349,16 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 
 .send-button:hover:not(:disabled) {
   background: var(--accent-fill-hover);
-  transform: translateY(-1px) scale(1.04);
+  transform: translateY(-1px) scale(1.02);
   box-shadow: var(--shadow-sm);
 }
 
 .send-button:active:not(:disabled) {
   transform: scale(0.94);
+  transition:
+    background-color var(--motion-press) ease,
+    border-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .send-button:disabled {
@@ -5373,9 +5391,13 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   .app-shell::after {
     content: ""; position: absolute; inset: 0; z-index: 9; pointer-events: none;
     visibility: hidden; opacity: 0; background: var(--scrim);
-    transition: opacity var(--motion-panel) var(--ease-out), visibility var(--motion-panel);
+    transition: opacity var(--motion-scene) var(--ease-out), visibility 0s linear var(--motion-scene);
   }
-  .app-shell:has(> .drawer-backdrop:not([hidden]))::after { visibility: visible; opacity: 1; }
+  .app-shell:has(> .drawer-backdrop:not([hidden]))::after {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--motion-scene) var(--ease-out), visibility 0s linear 0s;
+  }
 }
 
 .history-drawer {
@@ -6028,7 +6050,6 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
    Responsive Adaptations
    ========================================================================== */
 @media (min-width: 650px) {
-  .page-toolbar { margin-left: 24px; margin-right: 24px; }
   .turn-directory,
   .turn-navigator { right: 16px; }
 }
@@ -6077,7 +6098,7 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   background: var(--surface-card);
   border-color: color-mix(in srgb, var(--teal) 45%, var(--line-strong));
   color: var(--ink);
-  opacity: 0.96;
+  opacity: 0.82;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.36);
 }
 
@@ -6535,7 +6556,7 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
     border-color var(--motion-tap) ease,
     color var(--motion-tap) ease,
     box-shadow var(--motion-panel) var(--ease-out),
-    transform 160ms var(--ease-tactile);
+    transform 150ms var(--ease-tactile);
 }
 
 .model-trigger:active:not(:disabled),
@@ -6545,15 +6566,29 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 .drawer-settings:active:not(:disabled),
 .save-conversation:active:not(:disabled),
 .queue-recall-btn:active:not(:disabled) {
-  transform: scale(.955);
+  transform: scale(.965);
+  transition:
+    background-color var(--motion-press) ease,
+    border-color var(--motion-press) ease,
+    color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .send-button:active:not(:disabled) {
-  transform: scale(.91);
+  transform: scale(.94);
+  transition:
+    background-color var(--motion-press) ease,
+    border-color var(--motion-press) ease,
+    color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .try-next-chip:active {
-  transform: translateX(1px) scale(.98);
+  transform: translateX(1px) scale(.985);
+  transition:
+    background-color var(--motion-press) ease,
+    border-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .page-citation-chip {

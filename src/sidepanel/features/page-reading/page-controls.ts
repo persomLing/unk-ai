@@ -159,11 +159,13 @@ export function createPageControls({ state, input, document, find, pastedText, g
         && activity?.target?.url === active?.url);
       status.title = control.title + '\n' + control.url;
     }
+    const agentModeActive = Boolean(agentSlot?.isMode() && pageEnabled && control.available);
+    const agentModeEl = $('#composer-agent-mode');
+    if (agentModeEl) agentModeEl.hidden = !agentModeActive;
     if (modeHint && modeHintText) {
       const text = restoredCommand ? rewoundCommandHint(restoredCommand, hasVideoTranscript(state.attachments)) : draftSource
         ? `独立话题 · ${draftSource.label} · 本轮不携带当前网页`
-        : agentSlot?.isMode() && pageEnabled && control.available ? '页面操作已开启 · 点击 ＋ 可关闭'
-          : '';
+        : '';
       if (modeHintText.textContent !== text) modeHintText.textContent = text;
       modeHint.hidden = !text;
       if (clearRewoundCommand) clearRewoundCommand.hidden = !restoredCommand;

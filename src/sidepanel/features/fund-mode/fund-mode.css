@@ -531,11 +531,12 @@
 /* ===== Dedicated Fund Welcome Stage ===== */
 .fund-welcome {
   width: min(100%, var(--workspace-measure, 680px));
+  min-width: 0;
   margin: auto;
-  padding: 14px 16px 16px;
+  padding: calc(14px * var(--density-factor)) 0 calc(16px * var(--density-factor));
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: calc(12px * var(--density-factor));
 }
 
 .fund-welcome[hidden] {
@@ -1020,7 +1021,7 @@
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease;
+  transition: var(--control-transition);
 }
 
 .fund-temp-ask-btn .icon {
@@ -1031,6 +1032,14 @@
 .fund-feed-load-btn:hover,
 .fund-temp-ask-btn:hover {
   background: var(--accent-fill);
+}
+
+.fund-feed-load-btn:active,
+.fund-temp-ask-btn:active {
+  transform: scale(.965);
+  transition:
+    background-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .fund-feed-placeholder {
@@ -1076,7 +1085,14 @@
   text-align: left;
   cursor: pointer;
   position: relative;
-  transition: background-color 140ms ease;
+  transition: var(--control-transition);
+}
+
+.fund-topic-row:active {
+  transform: scale(.988);
+  transition:
+    background-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .fund-topic-row + .fund-topic-row::before {
@@ -1186,10 +1202,18 @@
   font-size: 11.5px;
   cursor: pointer;
   text-align: left;
+  transition: var(--control-transition);
 }
 
 .fund-popular-chip:hover {
   background: var(--teal-soft);
+}
+
+.fund-popular-chip:active {
+  transform: scale(.975);
+  transition:
+    background-color var(--motion-press) ease,
+    transform var(--motion-press) var(--ease-press);
 }
 
 .fund-popular-code {

@@ -4,6 +4,7 @@ const AUTO_SPEED = .014;
 const MAX_INERTIA_SPEED = .42;
 const INERTIA_DECAY = 340;
 const DRAG_THRESHOLD = 8;
+const KEYBOARD_NAV_KEYS = new Set(['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', ' ']);
 
 export function createTopicCarousel({ viewport, track }: { viewport: HTMLElement; track: HTMLElement }) {
   const doc = viewport.ownerDocument;
@@ -116,6 +117,13 @@ export function createTopicCarousel({ viewport, track }: { viewport: HTMLElement
     syncAnimation();
   }
 
+  function isInsideViewport(event: PointerEvent): boolean {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return false;
+    const bounds = viewport.getBoundingClientRect();
+    return event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+  }
+
   function onPointerDown(event: PointerEvent): void {
     if (press || !active || maxOffset <= 2 || event.isPrimary === false || event.button !== 0) return;
     press = { id: event.pointerId, x: event.clientX, y: event.clientY, origin: bounded(offset),
@@ -125,7 +133,14 @@ export function createTopicCarousel({ viewport, track }: { viewport: HTMLElement
   }
 
   function onPointerMove(event: PointerEvent): void {
-    if (!press || event.pointerId !== press.id) return;
+    if (!press) {
+      if (hovered && event.pointerType !== 'touch' && Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && !isInsideViewport(event)) {
+        hovered = false;
+        syncAnimation();
+      }
+      return;
+    }
+    if (event.pointerId !== press.id) return;
     if (event.pointerType !== 'touch' && event.buttons === 0) {
       finishPointer(event, true);
       return;
@@ -159,13 +174,20 @@ export function createTopicCarousel({ viewport, track }: { viewport: HTMLElement
     if (started) {
       suppressedPointer = id;
       try { if (viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id); } catch {}
+      if (viewport.contains(doc.activeElement)) (doc.activeElement as HTMLElement | null)?.blur?.();
       offset = bounded(offset);
       paint();
     }
-    if (event && event.pointerType !== 'touch' && Number.isFinite(event.clientY)) {
-      const bounds = viewport.getBoundingClientRect();
-      hovered = event.clientX >= bounds.left && event.clientX <= bounds.right
-        && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    if (!event) {
+      if (cancelled) hovered = false;
+    } else if (event.type === 'lostpointercapture') {
+      if (event.pointerType !== 'touch' && Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && (event.clientX !== 0 || event.clientY !== 0)) {
+        hovered = isInsideViewport(event);
+      } else {
+        hovered = false;
+      }
+    } else if (event.pointerType !== 'touch' && Number.isFinite(event.clientY)) {
+      hovered = isInsideViewport(event);
     }
     if (cancelled || hovered || motion.matches || !started || (event && event.timeStamp - time > 85)) speed = 0;
     stopFrame();
@@ -185,19 +207,37 @@ export function createTopicCarousel({ viewport, track }: { viewport: HTMLElement
     syncAnimation();
   }, { signal });
   viewport.addEventListener('pointerdown', onPointerDown, { signal });
+  viewport.addEventListener('dragstart', event => event.preventDefault(), { signal });
   doc.addEventListener('pointerdown', event => {
     keyboard = false;
     if (event.isPrimary !== false && event.button === 0) {
-      if (press?.id === event.pointerId) finishPointer(null, true);
+      if (press) finishPointer(null, true);
       suppressedPointer = null;
+    }
+    if (hovered && event.pointerType !== 'touch' && !viewport.contains(event.target as Node | null)) {
+      hovered = false;
     }
     syncAnimation();
   }, { capture: true, signal });
-  doc.addEventListener('keydown', () => { keyboard = true; revealFocusedCard(); syncAnimation(); }, { capture: true, signal });
+  doc.addEventListener('keydown', event => {
+    if (!KEYBOARD_NAV_KEYS.has(event.key)) return;
+    keyboard = true;
+    revealFocusedCard();
+    syncAnimation();
+  }, { capture: true, signal });
   win.addEventListener('pointermove', onPointerMove, { capture: true, passive: false, signal });
   win.addEventListener('pointerup', event => finishPointer(event), { capture: true, signal });
   win.addEventListener('pointercancel', event => finishPointer(event, true), { capture: true, signal });
-  win.addEventListener('blur', () => finishPointer(null, true), { signal });
+  win.addEventListener('blur', () => {
+    hovered = false;
+    finishPointer(null, true);
+    syncAnimation();
+  }, { signal });
+  doc.documentElement?.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'touch') return;
+    hovered = false;
+    syncAnimation();
+  }, { signal });
   viewport.addEventListener('lostpointercapture', event => finishPointer(event, true), { signal });
   viewport.addEventListener('click', event => {
     if (suppressedPointer === null || event.detail === 0 || ((event as PointerEvent).pointerId > 0 && (event as PointerEvent).pointerId !== suppressedPointer)) return;
