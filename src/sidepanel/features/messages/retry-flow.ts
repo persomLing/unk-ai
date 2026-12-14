@@ -7,7 +7,7 @@ type RetryContext = {
   selection?: unknown; attachments?: readonly unknown[]; agentTask?: boolean; researchEnabled?: boolean;
   readingPolicy?: unknown; readingOptions?: unknown;
 };
-type RetryMessage = Pick<Message, 'id' | 'role' | 'status' | 'agent' | 'displayContent' | 'content'> & RetryContext;
+type RetryMessage = Pick<Message, 'id' | 'role' | 'status' | 'agent' | 'turnId' | 'runId' | 'displayContent' | 'content'> & RetryContext;
 
 function promptFor(message: Prompt | null | undefined): string {
   return String(message?.displayContent ?? message?.content ?? '').replace(/\s+/g, ' ').trim();
@@ -54,13 +54,25 @@ export function sameTurnContext(left: RetryContext | null | undefined, right: Re
     && (!enabled(left) || sameValue(left?.readingOptions || null, right?.readingOptions || null));
 }
 
+function mismatchedPair(question: RetryMessage, answer: RetryMessage): boolean {
+  return Boolean(question.turnId && answer.turnId && question.turnId !== answer.turnId);
+}
+
+// Only the old, unnumbered retry format duplicated a question. A partial
+// record or a modern turn is never evidence of such a duplicate.
+function legacyRetryPair(question: RetryMessage | undefined, answer: RetryMessage | undefined): boolean {
+  return question?.role === 'user' && answer?.role === 'assistant'
+    && !question.agentTask && !answer.agent
+    && !question.turnId && !answer.turnId && !question.runId && !answer.runId;
+}
+
 /** Without current context, only legacy context-free turns may auto-retry. */
 export function stoppedReplyForPrompt<T extends RetryMessage>(messages: T[] | null | undefined, prompt: unknown, currentContext: RetryContext = {}): T | null {
   if (!Array.isArray(messages) || messages.length < 2) return null;
   const question = messages.at(-2);
   const answer = messages.at(-1);
   if (question?.role !== 'user' || answer?.role !== 'assistant' || !['stopped', 'error'].includes(answer.status!)) return null;
-  return !question.agentTask
+  return !question.agentTask && !answer.agent && !mismatchedPair(question, answer)
     && samePrompt(prompt, question.displayContent || question.content || '')
     && sameTurnContext(question, currentContext) ? answer : null;
 }
@@ -74,10 +86,8 @@ export function normalizeDuplicateRetryTurns<T extends RetryMessage>(messages: T
     if (
       stoppedAnswer?.role === 'assistant'
       && ['stopped', 'error'].includes(stoppedAnswer.status!)
-      && output[index - 1]?.role === 'user'
-      && repeatedQuestion?.role === 'user'
-      && !output[index - 1]!.agentTask
-      && !repeatedQuestion.agentTask
+      && legacyRetryPair(output[index - 1], stoppedAnswer)
+      && legacyRetryPair(repeatedQuestion, output[index + 2])
       && samePrompt(promptFor(output[index - 1]), promptFor(repeatedQuestion))
       && sameTurnContext(output[index - 1], repeatedQuestion)
     ) {
@@ -99,15 +109,16 @@ export function messagesForRetry<T extends RetryMessage>(messages: T[] | null | 
   }
   if (userIndex < 0) return null;
   const currentQuestion = messages[userIndex]!;
-  if (currentQuestion.agentTask) return null;
+  const currentAnswer = messages[assistantIndex]!;
+  if (currentQuestion.agentTask || mismatchedPair(currentQuestion, currentAnswer)) return null;
   const currentPrompt = promptFor(currentQuestion);
-  while (userIndex >= 2) {
+  while (userIndex >= 2 && legacyRetryPair(currentQuestion, currentAnswer)) {
     const previousUser = messages[userIndex - 2];
     const previousAnswer = messages[userIndex - 1];
     if (previousUser?.role !== 'user' || previousAnswer?.role !== 'assistant'
       || !['stopped', 'error'].includes(previousAnswer.status!)
       || !samePrompt(promptFor(previousUser), currentPrompt)
-      || previousUser.agentTask || currentQuestion.agentTask
+      || !legacyRetryPair(previousUser, previousAnswer)
       || !sameTurnContext(previousUser, currentQuestion)) break;
     userIndex -= 2;
   }
