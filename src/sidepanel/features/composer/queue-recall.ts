@@ -4,6 +4,7 @@ type QueueCommand = PageCommandRequest & { illustration?: import('../video-notes
 type DraftSourceInput = Parameters<typeof normalizeDraftSource>[0];
 type QueueItem = {
   content?: string;
+  displayContent?: string;
   requestSource?: DraftSourceInput;
   pageCommand?: QueueCommand;
   attachments?: Attachment[];
@@ -17,9 +18,10 @@ interface RecallState {
   pageSelection?: Pick<SelectionSource, 'text'> | null;
   webpageSelection?: Pick<SelectionSource, 'text'> | null;
   draft?: string;
+  lastSentFingerprint?: string;
   draftSource?: ReturnType<typeof normalizeDraftSource>;
   rewoundCommand?: unknown;
-  videoDraft?: { target: QueueCommand['target'] | null | undefined; illustration: NonNullable<QueueCommand['illustration']> } | null;
+  videoDraft?: import('./composer-submission.ts').VideoDraft | null;
   suppressedWebSelection?: unknown;
 }
 
@@ -31,6 +33,8 @@ interface RecallOptions {
   setPageSelection(selection: SelectionSource | null): unknown;
 }
 
+import { editableVideoDraft } from '../video-notes/video-draft-plan.ts';
+import { captureVideoRequest } from '../video-notes/video-request.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
 export function recallQueuedDraft({ state, input, pastedText, notify, setPageSelection }: RecallOptions): boolean {
@@ -39,14 +43,25 @@ export function recallQueuedDraft({ state, input, pastedText, notify, setPageSel
     notify('请先处理当前草稿，再撤回排队消息。');
     return false;
   }
-  const item = state.messageQueue.shift()!;
-  pastedText.setValue(item.content || '');
+  const item = state.messageQueue[0]!;
+  let videoDraft = null;
+  if (item.pageCommand?.kind === 'video-notes') {
+    try {
+      const request = captureVideoRequest(item.pageCommand);
+      videoDraft = editableVideoDraft({ ...item, content: item.content || '' }, request, item.attachments);
+    } catch (error) {
+      notify((error as Error).message);
+      return false;
+    }
+  }
+  state.messageQueue.shift();
+  // Recalling the most recent item explicitly revokes its duplicate-click guard.
+  if (!state.messageQueue.length) state.lastSentFingerprint = '';
+  pastedText.setValue((videoDraft && item.displayContent) || item.content || '');
   state.draft = pastedText.getValue();
   state.draftSource = normalizeDraftSource(item.requestSource);
   state.rewoundCommand = null;
-  state.videoDraft = item.pageCommand?.kind === 'video-notes' && !item.pageCommand.rejectionReason
-    ? { target: structuredClone(item.pageCommand.target), illustration: item.pageCommand.illustration || 'off' }
-    : null;
+  state.videoDraft = videoDraft;
   state.attachments = item.attachments || [];
   state.suppressedWebSelection = null;
   setPageSelection(item.selection || null);

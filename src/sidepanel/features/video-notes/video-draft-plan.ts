@@ -1,4 +1,4 @@
-import type { Message, PageTarget } from '../../../types/domain.ts';
+import type { Attachment, Message, PageTarget } from '../../../types/domain.ts';
 import type { ParsedVideo, VideoIllustrationMode, VideoRequest } from './video-request.ts';
 
 type DraftTarget = PageTarget & { id?: number };
@@ -9,7 +9,7 @@ type VideoDraftPlan = { parts: number[]; explicitUrl: boolean; pillHint: string 
   | { ok: true; warning: false; mode: 'single' | 'merge' | 'queue'; explicitParts: boolean; items: DraftItem[] }
 );
 
-import { parseVideoUrl, videoPageUrl } from './video-request.ts';
+import { hasVideoTranscript, parseVideoUrl, videoPageUrl } from './video-request.ts';
 
 export const VIDEO_MULTI_MERGE_LIMIT = 5;
 export const VIDEO_MULTI_QUEUE_LIMIT = 10;
@@ -141,8 +141,20 @@ function queueItemTitle(text: string) {
 // Existing split turns store the per-episode title and model question separately.
 export function isSplitVideoQueueItem(message: Pick<Message, 'content' | 'displayContent'>, request: VideoRequest) {
   const title = queueItemTitle(message.displayContent || '');
-  return Boolean(title && !request.parts && title.part === parseVideoUrl(request.target?.url)?.part
-    && message.content?.endsWith('\n\n本次笔记的补充要求：\n' + queueItemQuestion(title.part, title.note)));
+  if (!title || request.parts || title.part !== parseVideoUrl(request.target?.url)?.part) return false;
+  const question = queueItemQuestion(title.part, title.note);
+  return message.content === question || Boolean(message.content?.endsWith('\n\n本次笔记的补充要求：\n' + question));
+}
+
+/** Restore a validated command for editing from a queued or persisted turn. */
+export function editableVideoDraft(message: Pick<Message, 'content' | 'displayContent'>, request: VideoRequest | undefined,
+  attachments: readonly Attachment[] | undefined) {
+  if (!request?.target || request.rejectionReason || hasVideoTranscript(attachments)) return null;
+  return {
+    target: structuredClone(request.target), illustration: request.illustration,
+    ...(request.explicitTarget ? { explicitTarget: true as const } : {}),
+    ...(isSplitVideoQueueItem(message, request) ? { splitQueueItem: true as const } : {}),
+  };
 }
 
 /** Parse user composer draft + video state into an actionable single, merge, queue, or rejection plan. */

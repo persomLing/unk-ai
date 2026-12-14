@@ -25,8 +25,7 @@ interface RewindOptions {
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { stripAutoVisualAttachments } from '../../../utils/attachments.ts';
 import { VIDEO_FRAME_LABEL, VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
-import { isSplitVideoQueueItem } from '../video-notes/video-draft-plan.ts';
-import { hasVideoTranscript } from '../video-notes/video-request.ts';
+import { editableVideoDraft } from '../video-notes/video-draft-plan.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
 import { captureRewoundCommand } from './rewound-command.ts';
 
@@ -52,11 +51,7 @@ export function createMessageRewind({ getConversation, getConversationSkillId, g
       ? restoredAttachments.filter(item => item.type !== 'skill' || item.skill?.id !== conversationSkillId)
       : restoredAttachments);
     const rewoundCommand = captureRewoundCommand(message, conversation.id);
-    const request = rewoundCommand?.pageCommand;
-    const videoDraft: VideoDraft | null = request?.target && !request.rejectionReason && !hasVideoTranscript(attachments)
-      ? { target: structuredClone(request.target), illustration: request.illustration,
-        ...(request.explicitTarget ? { explicitTarget: true } : {}),
-        ...(isSplitVideoQueueItem(message, request) ? { splitQueueItem: true } : {}) } : null;
+    const videoDraft = editableVideoDraft(message, rewoundCommand?.pageCommand, attachments);
     const text = message.displayContent || message.content || '';
     const isDefaultVideoLabel = text.trim() === VIDEO_NOTES_LABEL || text.trim() === VIDEO_FRAME_LABEL;
     const draft: RewindDraft = { text: videoDraft && isDefaultVideoLabel ? '' : text,
