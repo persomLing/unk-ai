@@ -846,14 +846,6 @@ export function createConversationService(deps: ConversationDependencies) {
         scheduleSave();
         return hasTaskReply;
       }
-      if (directModelRequest && !selection?.text) {
-        state.pendingPage = null;
-        if (!options.fromQueue) {
-          state.pageSelection = null;
-          state.webpageSelection = null;
-          renderPageSelection();
-        }
-      }
       if (webSelection?.url && !savedSelectedImages.length && webSelection.captureSource !== 'context-menu') {
         try {
           const tab = await waitForPreparation(pageTargetPromise, '获取选区页面超时，请重试。');
@@ -1045,8 +1037,8 @@ export function createConversationService(deps: ConversationDependencies) {
         submissionOwner.bind({ conversation, user: earlyUserMessage, assistant: earlyAssistantMessage });
       }
       if (firstMessage) conversation.title = conversationTitle(displayContent || command?.label || content || selectionForMessage?.text || '', attachments);
-      if (!options.fromQueue && !preserveDraft) state.attachments = [];
-      renderAttachments();
+      // The composer already consumed this turn before preparation. It may
+      // now contain attachments and a selection for a different question.
       if (earlyUserMessage && earlyAssistantMessage) finalizePendingTurn(conversation, earlyUserMessage.id, earlyAssistantMessage.id);
       publishVisualContext(submissionOwner, earlyUserMessage);
       renderConversation({ scroll: !alreadyDisplayed });
