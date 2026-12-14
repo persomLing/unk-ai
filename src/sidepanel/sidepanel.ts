@@ -1205,7 +1205,7 @@ type PanelWindowDirection = 'older' | 'newer';
 type PanelSourceTabOptions = { url?: string; tabId?: number; timeoutMs?: number };
 type PanelSourceTab = { tab: chrome.tabs.Tab; opened: boolean; sameOriginalTab: boolean };
 type PanelSaveStatus = Partial<Pick<PanelConversation, 'writeRevision' | 'syncStatus' | 'syncError' | 'syncDirectoryName'>>;
-type PanelSaveOptions = { required?: boolean; conversation?: PanelConversation | null; agentMessage?: PanelMessage | null };
+type PanelSaveOptions = { required?: boolean; conversation?: PanelConversation | null; agentMessage?: PanelMessage | null; pendingAgentId?: string };
 
 async function autoVisualAttachments(question: string, page: PanelPage | null | undefined, signal: AbortSignal | null = null, modelRun: PanelVisualRun | null = null): Promise<PanelImage[]> {
   return resolveAutoVisualAttachments(question, page, signal, modelRun);
@@ -2027,8 +2027,8 @@ conversationOrganization.subscribe(snapshot => {
   if (title && state.conversation!.title !== title) { state.conversation!.title = title; renderConversation(); }
 });
 
-async function saveCurrent({ required = false, conversation = state.conversation, agentMessage = null }: PanelSaveOptions = {}) {
-  return conversationSaver.save(conversation, { required, agentMessage });
+async function saveCurrent({ required = false, conversation = state.conversation, agentMessage = null, pendingAgentId }: PanelSaveOptions = {}) {
+  return conversationSaver.save(conversation, { required, agentMessage, pendingAgentId });
 }
 
 function scheduleSave() {

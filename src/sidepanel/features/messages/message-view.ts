@@ -250,6 +250,8 @@ function userMessageMarkup(message: RenderedMessage) {
     `<details class="message-skill"><summary>Skill · ${escapeHtml(item.name || '本轮指南')}</summary><pre>${escapeHtml(item.skill?.raw || '本轮 Skill 记录不可用，请回退重新选择。')}</pre></details>`).join('');
   const imageErrors = visibleFiles.map(imageAttachmentLoadError).filter(Boolean)
     .map(error => `<small class="message-file-error">${escapeHtml(error)}</small>`).join('');
+  const agentNotice = message.agentTask && !message.optimistic && message.errorMessage
+    ? `<small class="message-file-error">${escapeHtml(message.errorMessage)}</small>` : '';
   const operation = messageOperation(message);
   const operationHeader = operation ? `<header class="user-operation-header"><span class="user-operation-icon">${icon(operation.iconName)}</span><span><small>快捷操作 · ${operation.type}</small><strong>${operation.title}</strong></span></header>` : '';
   const bodyText = operation ? operation.text : message.displayContent ?? message.content;
@@ -267,7 +269,7 @@ function userMessageMarkup(message: RenderedMessage) {
       ${icon('copy')}
     </button>
   </div>`;
-  return `<article class="message user-message${operation ? ' user-operation' : ''}" data-message-id="${message.id}">${operationHeader || messageModeBadgeMarkup(message)}${selection}${images}${body}${names ? `<div class="message-files">${names}</div>` : ''}${skills}${imageErrors}${actions}</article>`;
+  return `<article class="message user-message${operation ? ' user-operation' : ''}" data-message-id="${message.id}">${operationHeader || messageModeBadgeMarkup(message)}${selection}${images}${body}${names ? `<div class="message-files">${names}</div>` : ''}${skills}${imageErrors}${agentNotice}${actions}</article>`;
 }
 
 function fundChartsMarkup(message: RenderedMessage) {

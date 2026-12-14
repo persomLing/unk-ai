@@ -14,6 +14,7 @@ interface TurnMutation {
 export interface ConversationSaveOptions {
   required?: boolean;
   agentMessage?: Message | null;
+  pendingAgentId?: string;
   message?: Message | null;
   isCurrent?: (() => boolean) | null;
   turn?: TurnMutation | null;
@@ -141,14 +142,20 @@ export function createConversationSaver({
     return target;
   }
 
-  async function save(conversation = getConversation(), { required = false, agentMessage = null, message = null, isCurrent = null, turn = null, touch = true }: ConversationSaveOptions = {}): Promise<StoredConversation> {
+  async function save(conversation = getConversation(), { required = false, agentMessage = null, pendingAgentId, message = null, isCurrent = null, turn = null, touch = true }: ConversationSaveOptions = {}): Promise<StoredConversation> {
     if (isCurrent && !isCurrent()) return null;
     cancelScheduled(conversation);
     if (!conversation) return;
     try {
       if (touch) conversation.updatedAt = now();
       const snapshot = structuredClone({ ...conversation,
-        messages: (conversation.messages || []).filter(message => !message.optimistic) });
+        messages: (conversation.messages || []).filter(message => !message.optimistic
+          || (pendingAgentId && message.id === pendingAgentId && message.role === 'user' && message.agentTask)) });
+      if (pendingAgentId) {
+        const pending = snapshot.messages.find(item => item.id === pendingAgentId && item.agentTask && item.role === 'user');
+        if (!pending) throw new Error('页面操作提问已撤回，任务未启动。');
+        delete pending.optimistic;
+      }
       const ownedMessage = agentMessage ? structuredClone(agentMessage) : null;
       const runMessage = message ? structuredClone(message) : null;
       const turnMutation = turn ? structuredClone(turn) : null;

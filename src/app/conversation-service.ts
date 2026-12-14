@@ -163,7 +163,8 @@ export interface ConversationDependencies {
   pageCommands?: Record<string, Command>;
   ensureConversation(signal?: AbortSignal): Awaitable<Conversation | null | undefined>;
   ensureConfigured(signal?: AbortSignal): Awaitable<boolean>;
-  saveCurrent(options?: { required?: boolean }): Awaitable<unknown>;
+  saveCurrent(options?: { required?: boolean; conversation?: Conversation; pendingAgentId?: string }): Awaitable<unknown>;
+  readSavedConversation?(id: string): Awaitable<Conversation | null>;
   scheduleSave(): void;
   getDirectoryInfo(): Awaitable<StorageInfo>;
   promoteTemporaryConversation(conversation: Conversation, options?: { signal?: AbortSignal }): Awaitable<Conversation | null>;
@@ -795,7 +796,11 @@ export function createConversationService(deps: ConversationDependencies) {
           role: 'user',
           content,
           displayContent,
-          status: 'complete',
+          // If the panel disappears during the required write, a later reload
+          // must not show this as a task that was successfully launched.
+          optimistic: true,
+          status: 'stopped',
+          errorMessage: '页面操作尚未启动。',
           createdAt: now(),
           agentTask: true,
           readingPolicy,
@@ -803,21 +808,68 @@ export function createConversationService(deps: ConversationDependencies) {
           pageSource: pageSourceFor(target),
           ...(referenceImages.length ? { attachments: referenceImages, includeVisual: true } : {}),
         };
+        const previousTitle = conversation.title;
         conversation.messages.push(userMessage);
         earlyUserMessage = userMessage;
         if (conversation.messages.length === 1) conversation.title = truncateText(content, 34) || '浏览器任务';
+        const proposedTitle = conversation.title;
+        const withdraw = () => {
+          const index = conversation.messages.indexOf(userMessage);
+          if (index < 0) return;
+          conversation.messages.splice(index, 1);
+          if (!conversation.messages.length && conversation.title === proposedTitle) conversation.title = previousTitle;
+          earlyUserMessage = null;
+          if (ownsConversation()) renderConversation();
+        };
         state.pendingPage = null;
         renderConversation({ scroll: true });
-        await waitForPreparation((submissionOwner.ref ? repository.save(submissionOwner.ref, { required: true }) : saveCurrent({ required: true })), '保存消息超时，尚未开始任务，请重试。');
+        try {
+          assertSubmission();
+          const saved = await waitForPreparation(saveCurrent({ required: true, conversation, pendingAgentId: userMessage.id }),
+            '保存消息超时，任务未启动，请核对原会话的保存状态。');
+          if (saved === null) throw new Error('提问未保存，页面操作未启动。');
+        } catch (error) {
+          const name = (error as Error)?.name;
+          if (name !== 'TimeoutError' && name !== 'AbortError') {
+            withdraw();
+          } else if (conversation.messages.includes(userMessage)) {
+            delete userMessage.optimistic;
+            userMessage.status = name === 'TimeoutError' ? 'error' : 'stopped';
+            userMessage.errorMessage = '页面操作未启动，请核对原会话的保存状态。';
+            if (ownsConversation()) renderConversation();
+            // Timing out only stops the wait. An absent record does not rule
+            // out a late write, so only a positive read can resolve it.
+            if (name === 'TimeoutError' && deps.readSavedConversation && !submissionController.signal.aborted) {
+              const stored = await waitForPreparation(Promise.resolve().then(() => deps.readSavedConversation!(conversation.id)),
+                '核对会话保存状态超时。', 1500).catch(() => null);
+              if (stored?.id === conversation.id && stored.storageGeneration === conversation.storageGeneration
+                && stored.messages.some(item => item.id === userMessage.id && item.role === 'user' && item.agentTask)
+                && state.submissionOwner === submissionOwner && !submissionController.signal.aborted
+                && conversation.messages.includes(userMessage)) {
+                userMessage.status = 'stopped';
+                userMessage.errorMessage = '提问已保存，页面操作未启动。';
+                if (ownsConversation()) renderConversation();
+                throw new Error(userMessage.errorMessage);
+              }
+            }
+          }
+          throw error;
+        }
+        delete userMessage.optimistic;
         assertSubmission();
-        if (await agentSlot!.start(content, { target, referenceImages, profile })) {
+        if (!conversation.messages.includes(userMessage)) throw new Error('页面操作提问已撤回，任务未启动。');
+        userMessage.status = 'complete';
+        delete userMessage.errorMessage;
+        const started = await agentSlot!.start(content, { target, referenceImages, profile });
+        assertSubmission();
+        if (started) {
           updateComposer();
           return true;
         }
         const userIndex = conversation.messages.findIndex(message => message.id === userMessage.id);
         const hasTaskReply = userIndex >= 0 && conversation.messages.slice(userIndex + 1).some(message => message.agent);
         if (!hasTaskReply) {
-          conversation.messages = conversation.messages.filter(message => message.id !== userMessage.id);
+          withdraw();
           restoreDraft();
         }
         renderConversation();

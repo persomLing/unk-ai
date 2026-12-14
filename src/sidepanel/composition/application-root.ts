@@ -254,7 +254,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     return isImage ? generateImage(options) : chatService.generate(options);
   } };
   const conversationService = createConversationService({ state, browser, agentSlot, runner, repository,
-    modelGateway, replyService, ...observedPorts, pageCommands: pageCommands as ServiceDependencies['pageCommands'],
+    modelGateway, replyService, readSavedConversation: loadConversation ?? undefined, ...observedPorts, pageCommands: pageCommands as ServiceDependencies['pageCommands'],
     pageReadTools: textOnly ? undefined : pageReadTools });
   conversationService.subscribe(emit);
   const getIllustrationConfig = () => ({ ...state.config,
