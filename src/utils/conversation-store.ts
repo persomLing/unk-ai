@@ -45,6 +45,7 @@ import {
   restoreConversationDeletion,
   stageConversationDeletion,
   stageConversationWrite,
+  staleRevisionError,
   updatePendingConversationWrite,
   updateConversationDeletion,
   withConversationSyncLock,
@@ -154,19 +155,37 @@ export async function loadTemporaryConversation() {
   return getTemporaryConversation();
 }
 
+// The temporary slot shares the outbox timeline convention. Legacy records
+// start at zero, and only structural changes invalidate an append/rewind.
+function versionTemporary(snapshot: Conversation, current: Conversation, previousTimeline = conversationTimeline(current)): Conversation {
+  const changed = conversationTimeline(snapshot) !== previousTimeline;
+  const baseline = current.writeTimelineRevision ?? 0;
+  if (changed && (snapshot.writeTimelineRevision ?? 0) !== baseline) throw staleRevisionError();
+  const writeRevision = (current.writeRevision ?? 0) + 1;
+  return { ...snapshot, writeRevision, writeTimelineRevision: changed ? writeRevision : baseline };
+}
+
 function keepTemporaryResults(snapshot: Conversation, current: Conversation): Conversation {
+  const next = versionTemporary(snapshot, current);
+  if ((snapshot.writeRevision ?? 0) < (current.writeRevision ?? 0)) {
+    // A concurrent settings change does not invalidate a valid new turn.
+    for (const key of ['modelSelection', 'activeSkill', 'fundMode'] as const) {
+      if (current[key] === undefined) delete next[key];
+      else Object.assign(next, { [key]: current[key] });
+    }
+  }
   const byId = new Map(current.messages.map(message => [message.id, message]));
   const messages = snapshot.messages.map(message => {
     const stored = byId.get(message.id);
     if (!message.runId || message.runId !== stored?.runId) return message;
     const storedTerminal = stored.terminalRunId === message.runId;
-    if (storedTerminal && (message.terminalRunId !== message.runId
-      || (stored.runRevision || 0) > (message.runRevision || 0))) return stored;
+    if ((storedTerminal && message.terminalRunId !== message.runId)
+      || (stored.runRevision || 0) > (message.runRevision || 0)) return stored;
     return message;
   });
   const newerTitle = snapshot.titleSource !== 'manual'
     && (current.autoTitle?.turns || 0) > (snapshot.autoTitle?.turns || 0);
-  return { ...snapshot, messages, ...(newerTitle ? { title: current.title, autoTitle: current.autoTitle } : {}) };
+  return { ...next, messages, ...(newerTitle ? { title: current.title, autoTitle: current.autoTitle } : {}) };
 }
 
 export async function promoteTemporaryConversation(conversation: Conversation, { waitForSync = true, timeoutMs }: WaitOptions & { waitForSync?: boolean } = {}): Promise<Conversation | null> {
@@ -622,7 +641,8 @@ export async function updateConversationByStorage(id: string, mutate: (conversat
     const current = await awaitWithAbort(getTemporaryConversation(), signal);
     signal?.throwIfAborted();
     if (current?.id !== id) return undefined;
-    return mutate(current) ? saveTemporaryConversation(current) : null;
+    const previousTimeline = conversationTimeline(current);
+    return mutate(current) ? saveTemporaryConversation(versionTemporary(current, current, previousTimeline)) : null;
   }, TEMPORARY_SLOT);
   if (temporary !== undefined) return temporary;
 

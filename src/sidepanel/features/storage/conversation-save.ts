@@ -1,6 +1,7 @@
 import type { Conversation, Message } from '../../../types/domain.ts';
 
 type StoredConversation = Conversation | null | undefined;
+type PreferenceKey = 'modelSelection' | 'activeSkill' | 'fundMode';
 type Awaitable<T> = T | PromiseLike<T>;
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -23,6 +24,7 @@ interface SaveDependencies {
   getConversation: () => StoredConversation;
   loadConversation: (id: string) => Awaitable<StoredConversation>;
   writeConversation: (conversation: Conversation) => Awaitable<StoredConversation>;
+  updateConversation?: (id: string, mutate: (current: Conversation) => boolean, options: { signal: AbortSignal }) => Awaitable<StoredConversation>;
   getQueue?: () => Promise<unknown>;
   setQueue?: (pending: Promise<unknown>) => void;
   onSaved?: (conversationId: string, saved: Conversation) => void;
@@ -47,6 +49,7 @@ export function createConversationSaver({
   getConversation,
   loadConversation,
   writeConversation,
+  updateConversation,
   getQueue,
   setQueue,
   onSaved = () => {},
@@ -176,6 +179,34 @@ export function createConversationSaver({
     }
   }
 
+  // A preference is independent of the visible message sequence. Never
+  // acknowledge an unseen timeline or cancel a scheduled answer checkpoint.
+  async function savePreference<K extends PreferenceKey>(conversation: Conversation, key: K): Promise<StoredConversation> {
+    const { id, storageGeneration } = conversation;
+    const value = structuredClone(conversation[key]);
+    try {
+      const saved = await enqueue(async () => {
+        if (!updateConversation) throw new Error('当前会话不支持单独保存设置。');
+        const controller = new AbortController();
+        try {
+          return await awaitWithTimeout(updateConversation(id, current => {
+            if (current.storageGeneration !== storageGeneration || controller.signal.aborted) return false;
+            if (value === undefined) delete current[key];
+            else current[key] = value;
+            return true;
+          }, { signal: controller.signal }), { timeoutMs: readTimeoutMs, message: '保存会话设置超时，请重新核对。' });
+        } finally {
+          controller.abort();
+        }
+      });
+      if (!saved) throw new Error('原会话已不可用，请重新打开后再修改设置。');
+      onSaved(id, saved);
+      return saved;
+    } catch (error) {
+      onError(id, error);
+    }
+  }
+
   function flush() {
     const entry = scheduled;
     const conversation = cancelScheduled();
@@ -202,7 +233,7 @@ export function createConversationSaver({
     return entry.timer;
   }
 
-  return Object.freeze({ save, schedule, flush, enqueue });
+  return Object.freeze({ save, savePreference, schedule, flush, enqueue });
 }
 
 export type ConversationSaver = ReturnType<typeof createConversationSaver>;

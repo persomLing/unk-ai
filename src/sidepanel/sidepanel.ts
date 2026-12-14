@@ -762,7 +762,7 @@ function rememberConversationSkill(snapshot: Parameters<typeof createConversatio
   if (conversation) {
     if (next) conversation.activeSkill = next;
     else delete conversation.activeSkill;
-    const pending = conversationSaver.save(conversation, { touch: false });
+    const pending = conversationSaver.savePreference(conversation, 'activeSkill');
     conversationSkillSave = pending;
     void pending.then(() => { if (conversationSkillSave === pending) conversationSkillSave = null; });
   } else {
@@ -777,7 +777,7 @@ function rememberConversationFundMode(active: boolean) {
   if (!conversation?.messages?.length) return;
   if (conversation.fundMode === active) return;
   conversation.fundMode = active;
-  const pending = conversationSaver.save(conversation, { touch: false });
+  const pending = conversationSaver.savePreference(conversation, 'fundMode');
   conversationFundModeSave = pending;
   void pending.then(() => { if (conversationFundModeSave === pending) conversationFundModeSave = null; });
 }
@@ -807,7 +807,7 @@ function rememberConversationModel(model: Parameters<typeof modelSelectionFor>[0
   const conversation = state.conversation;
   if (conversation) {
     conversation.modelSelection = selection;
-    const pending = conversationSaver.save(conversation, { touch: false });
+    const pending = conversationSaver.savePreference(conversation, 'modelSelection');
     modelSelectionSave = pending;
     void pending.then(() => { if (modelSelectionSave === pending) modelSelectionSave = null; });
   } else draftModelSelection = selection;
@@ -1912,6 +1912,7 @@ const conversationSaver = createConversationSaver({
   getConversation: () => state.conversation,
   loadConversation,
   writeConversation: saveConversationByStorage,
+  updateConversation: updateConversationByStorage,
   getQueue: () => state.saveQueue,
   setQueue: (pending) => { state.saveQueue = pending; },
   now,

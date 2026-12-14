@@ -162,7 +162,7 @@ function protectCommittedResults(conversation: Conversation, previous: LegacyRev
   return { ...conversation, messages: messages as Message[], ...(newerTitle ? { title: previous.title, autoTitle: previous.autoTitle } : {}) };
 }
 
-function staleRevisionError() {
+export function staleRevisionError() {
   const error = new Error('会话保存版本已变化，未覆盖更新的对话。请重新打开后重试。');
   (error as Error & { code: string }).code = 'CONVERSATION_REVISION_CHANGED';
   return error;
