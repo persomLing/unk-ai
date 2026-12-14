@@ -91,6 +91,9 @@ export function createConversationQueue({
     clear,
     bindConversation,
     process,
+    hasCommand(commandId: string): boolean {
+      return dispatch?.commandId === commandId || state.messageQueue.some(item => item.commandId === commandId);
+    },
     hasConversation(conversationId: string | undefined): boolean {
       return state.messageQueue.some(item => item.conversationId === conversationId);
     },

@@ -263,6 +263,7 @@ export function createTurnRunner({ repository, createId = () => crypto.randomUUI
   }
 
   return Object.freeze({ begin, active: () => active,
+    hasCommand: (commandId: string) => commands.has(commandId),
     cancel: (reason?: unknown) => active?.cancel(reason) || false,
     subscribe(listener: (event: Readonly<TurnEvent>) => unknown) { listeners.add(listener); return () => listeners.delete(listener); },
     dispose({ detach = false } = {}) {

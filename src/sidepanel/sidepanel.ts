@@ -374,6 +374,7 @@ const state: SidepanelState = {
   followToPage: true,
   saveTimer: null,
   draft: '',
+  draftRevision: 0,
   draftSource: null,
   rewoundCommand: null,
   videoDraft: null,
