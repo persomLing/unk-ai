@@ -17,7 +17,7 @@ export function providerContextMessage(block: Pick<CollectedContextBlock, 'provi
 
 export function requiredContextReserve(blocks: readonly CollectedContextBlock[] | null | undefined, required: readonly string[] = []): number {
   const ids = new Set(required);
-  const necessary = (blocks || []).filter(block => ids.has(block.providerId));
+  const necessary = (blocks || []).filter(block => block.required || ids.has(block.providerId));
   return necessary.length ? 64 + necessary.reduce((sum, block) => sum + estimateMessagesTokens([providerContextMessage(block)]), 0) : 0;
 }
 
@@ -29,10 +29,11 @@ export function appendProviderContext(messages: RequestMessages, blocks: readonl
   const included = [];
   const requiredIds = new Set(required), includedIds = new Set();
   const budgetError = () => Object.assign(new Error('本轮选用的 Skill 或必需上下文无法完整放入模型容量，请缩短指南或问题，或换用更大上下文的模型。'), { code: 'ERR_CONTEXT_BUDGET' });
-  const ordered = [...(blocks || [])].sort((a, b) => Number(requiredIds.has(b.providerId)) - Number(requiredIds.has(a.providerId)));
+  const isRequired = (block: CollectedContextBlock) => block.required || requiredIds.has(block.providerId);
+  const ordered = [...(blocks || [])].sort((a, b) => Number(isRequired(b)) - Number(isRequired(a)));
   for (const block of ordered) {
-    const necessary = requiredIds.has(block.providerId);
-    if (necessary && block.truncated) throw budgetError();
+    const necessary = isRequired(block);
+    if (necessary && (block.truncated || remaining < 64)) throw budgetError();
     if (remaining < 64) break;
     const message = providerContextMessage(block, necessary ? undefined : Math.min(remaining, 3000));
     if (!message.content) continue;

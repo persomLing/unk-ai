@@ -28,6 +28,7 @@ interface ReconnectSnapshot { refs: Map<string, RunIdentity>; starts: [string, P
 interface SettledReply { status: TerminalRunStatus; assistant?: BackgroundAssistantSnapshot | null; error?: Failure }
 interface RunInputs { conversation: Conversation; assistant: Message; run: TurnRun; assertOwner?: () => void }
 interface ExecuteInputs extends RunInputs {
+  contextProviders?: StartPayload['contextProviders'];
   profile: RequestProfile; contextWindow?: number; favicon?: string; kind?: 'chat' | 'image';
   suggestionsEnabled?: boolean; autoTitleEnabled?: boolean; isManuallyRenamed?: boolean;
   onUnacceptedStart?: StartFallback;
@@ -539,6 +540,7 @@ export function createBackgroundReplyClient({
     favicon = '',
     assertOwner = () => {},
     kind = 'chat',
+    contextProviders,
     suggestionsEnabled = true,
     autoTitleEnabled = false,
     isManuallyRenamed = false,
@@ -581,6 +583,7 @@ export function createBackgroundReplyClient({
           startedAt: run.startedAt,
           timeoutMs: Math.max(1000, run.deadlineAt - run.startedAt),
           conversation: cleanConversation,
+          contextProviders,
           profile: structuredClone(profile),
           contextWindow,
           favicon,

@@ -1,5 +1,4 @@
 import type { ConversationRepository } from '../app/conversation-repository.ts';
-import type { ContextProviderDescriptor } from '../types/slots.ts';
 import type { ModelGateway } from '../app/model-gateway.ts';
 import type { TurnRunner } from '../app/turn-runner.ts';
 import type { McpProxyResponse } from './mcp-proxy.ts';
@@ -91,8 +90,7 @@ import { createContextService } from '../app/context-service.ts';
 import { createContextAssembler } from '../app/context-assembler.ts';
 import { createModelGateway } from '../app/model-gateway.ts';
 import { ANSWER_TIMEOUT_MS } from '../app/model-timeouts.ts';
-import { createSkillContextProvider } from '../sidepanel/features/skills/skill-context.ts';
-import { createVideoContextProvider } from '../sidepanel/features/video-notes/transcript-context.ts';
+import { createReplyContext } from '../app/reply-context.ts';
 import { createVideoNotesCommand } from '../sidepanel/features/video-notes/video-notes-command.ts';
 import { createImageReply } from '../sidepanel/features/illustration/image-reply.ts';
 import { createResearchToolSession } from '../sidepanel/features/web-research/research-tools.ts';
@@ -393,6 +391,15 @@ export function createBackgroundReplyService({
       return;
     }
 
+    const replyContext = createReplyContext();
+    // Legacy clients had built-ins only. New clients send the complete policy,
+    // which must agree with this worker's own snapshot before it accepts a job.
+    if (payload.contextProviders !== undefined && !replyContext.matches(payload.contextProviders, userMessage)) {
+      sendTo(port, { type: 'start-rejected', requestId, code: 'CONTEXT_MISMATCH',
+        message: '后台上下文能力与当前侧栏不一致，请重新打开侧栏后再试。' });
+      return;
+    }
+
     // Clear optimistic flags so intermediate saves inside SW keep the live message intact.
     delete userMessage.optimistic;
     delete assistantMessage.optimistic;
@@ -467,9 +474,7 @@ export function createBackgroundReplyService({
       }
     }
 
-    const contextAssembler = createContextAssembler({
-      providers: [createSkillContextProvider() as ContextProviderDescriptor, createVideoContextProvider() as ContextProviderDescriptor],
-    });
+    const contextAssembler = createContextAssembler({ providers: replyContext.providers });
     const contextState = {
       compressing: false,
       compressionController: null as AbortController | null,

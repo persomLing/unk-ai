@@ -21,7 +21,7 @@ type RunInput = {
   budget?: Readonly<Record<string, number>>;
 };
 type ProviderFailure = { code?: string | number; name?: string; message?: string };
-export type CollectedContextBlock = ContextBlock & { providerId: string; trust: TrustLevel; priority: number };
+export type CollectedContextBlock = ContextBlock & { providerId: string; trust: TrustLevel; priority: number; required: boolean };
 type ProviderResult = { blocks: CollectedContextBlock[]; discarded: boolean };
 type CollectionIssue = { providerId: string; code: string | number; message: string };
 export type ContextCollection = { blocks: CollectedContextBlock[]; issues: CollectionIssue[] };
@@ -109,7 +109,7 @@ function normalizedBlocks(output: unknown, policy: ProviderPolicy): ProviderResu
         ...(block.source.title ? { title: field(block.source.title, 512) } : {}),
         ...(block.source.capturedAt ? { capturedAt: field(block.source.capturedAt, 64) } : {}),
       },
-      trust: policy.trust, priority: policy.priority,
+      trust: policy.trust, priority: policy.priority, required: policy.required,
       truncated: block.truncated === true || content.length < block.content.length,
     });
   }

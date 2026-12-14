@@ -393,7 +393,18 @@ export interface RequestProfile extends ProviderEndpoints {
 
 export type BackgroundAssistantSnapshot = Partial<AssistantSyncFields & Pick<Message, 'id' | 'role' | 'createdAt'>>;
 
+/** Plain data only. Provider implementations stay in their owning runtime. */
+export interface ReplyContextContract {
+  id: string;
+  version: number;
+  required: boolean;
+  maxChars: number;
+  maxBlocks: number;
+  timeoutMs: number;
+}
+
 interface BackgroundReplyStart {
+  contextProviders?: ReplyContextContract[];
   ref: TurnRef;
   conversation: Conversation;
   profile: RequestProfile;

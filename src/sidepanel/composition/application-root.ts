@@ -1,4 +1,4 @@
-import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, ProviderConfig, RequestProfile } from '../../types/domain.ts';
+import type { BackgroundActiveReply, BackgroundAssistantSnapshot, BackgroundReplyEvent, Conversation, Message, ProviderConfig, ReplyContextContract, RequestProfile } from '../../types/domain.ts';
 import type { AgentSlot, ContextProviderDescriptor } from '../../types/slots.ts';
 import type { loadConversation as loadStoredConversation, saveConversationByStorage, updateConversationByStorage } from '../../utils/conversation-store.ts';
 import type { IllustrationPersistence } from '../features/illustration/illustration-lifecycle.ts';
@@ -16,7 +16,7 @@ type BackgroundSnapshot = Extract<BackgroundReplyEvent, { type: 'snapshot' }>;
 type BackgroundRecent = BackgroundSnapshot['recentRuns'][number];
 
 interface BackgroundReply {
-  execute(options: GenerateOptions & { kind: 'chat' | 'image'; suggestionsEnabled: boolean; autoTitleEnabled: boolean; isManuallyRenamed: boolean; onUnacceptedStart?: (options?: { uncertain?: boolean }) => Promise<Conversation | null> | void }): Promise<unknown>;
+  execute(options: GenerateOptions & { contextProviders: ReplyContextContract[]; kind: 'chat' | 'image'; suggestionsEnabled: boolean; autoTitleEnabled: boolean; isManuallyRenamed: boolean; onUnacceptedStart?: (options?: { uncertain?: boolean }) => Promise<Conversation | null> | void }): Promise<unknown>;
   observe(options: { conversation: Conversation; assistant: Message; run: Run; activeRun: BackgroundActiveReply; assertOwner?: () => void }): Promise<unknown>;
   sync?(): Promise<Pick<BackgroundSnapshot, 'activeRuns' | 'recentRuns'> | null | undefined>;
   dispose?(options?: { preserveBackground?: boolean }): void;
@@ -108,8 +108,7 @@ import { readSourcesForPage } from '../../utils/research-context.ts';
 import { createResearchToolSession } from '../features/web-research/research-tools.ts';
 import { createFundToolSession } from '../features/fund-mode/fund-answer-loop.ts';
 import { createPublicResearchTransport } from '../features/web-research/public-research-transport.ts';
-import { createSkillContextProvider } from '../features/skills/skill-context.ts';
-import { createVideoContextProvider } from '../features/video-notes/transcript-context.ts';
+import { createReplyContext } from '../../app/reply-context.ts';
 import { createVideoNotesCommand } from '../features/video-notes/video-notes-command.ts';
 import { readVideoTranscript as readTranscriptFromPort } from '../features/video-notes/video-reading-client.ts';
 import { captureVideoStill, scanVideoPage } from '../features/video-notes/video-scan-client.ts';
@@ -216,7 +215,8 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
   }
   const videoNotes = createVideoNotesCommand({ readTranscript: readVideoTranscript, scanVideo, now: nowMs });
   const pageCommands = Object.freeze(textOnly ? {} : { 'video-notes': videoNotes });
-  const contextAssembler = createContextAssembler({ providers: [createSkillContextProvider() as ContextProviderDescriptor, createVideoContextProvider() as ContextProviderDescriptor, ...contextProviders] });
+  const replyContext = createReplyContext(contextProviders);
+  const contextAssembler = createContextAssembler({ providers: replyContext.providers });
   const contextService = createContextService({ state, modelGateway, profileFor: ports.profileFor,
     createId: ports.makeId, now: ports.now,
     save: conversation => conversationSaver.schedule(conversation),
@@ -233,13 +233,15 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     } : null });
   const generateImage = createImageReply({ repository, getProfile: () => ports.profileFor(undefined, undefined, { allowDefaultModel: true }), makeId: ports.makeId as Parameters<typeof createImageReply>[0]['makeId'] });
   const replyService = { generate: (options: GenerateOptions) => {
-    const isImage = !textOnly && directImageForMessage(repository.get(options.run.ref)?.user);
+    const user = repository.get(options.run.ref)?.user;
+    const isImage = !textOnly && directImageForMessage(user);
     // A live page tool turn owns sidebar browser ports and the in-memory preview cache.
-    if (backgroundReply && !textOnly && !options.pageTools) {
+    if (backgroundReply && !textOnly && !options.pageTools && replyContext.canDelegate) {
       const conversationId = options.run.ref?.conversationId;
       return backgroundReply.execute({
         ...options,
         kind: isImage ? 'image' : 'chat',
+        contextProviders: replyContext.contract(user),
         suggestionsEnabled: Boolean(suggestionsEnabled()),
         autoTitleEnabled: !textOnly && Boolean(autoTitleEnabled()),
         isManuallyRenamed: Boolean(isManuallyRenamed(conversationId)),
