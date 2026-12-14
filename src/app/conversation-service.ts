@@ -72,6 +72,9 @@ export interface SubmissionOptions {
   id?: string;
   modelId?: string;
   onDraftRestored?: () => void;
+  prepareFund?: (signal: AbortSignal) => Promise<void>;
+  onFundConsumed?: () => void;
+  onFundRestored?: () => void;
   pageCommand?: CommandRequest;
   pageContextEnabled?: boolean;
   pageTargetPromise?: Promise<Tab | null>;
@@ -463,6 +466,7 @@ export function createConversationService(deps: ConversationDependencies) {
     const capturedDraft = captureComposerDraft(state, capturedSelection, options, preserveDraft);
     const consumeDraft = () => {
       if (consumeComposerDraft(state, capturedDraft)) renderPageSelection();
+      if (fundMode && capturedDraft) options.onFundConsumed?.();
     };
     const pageContextEnabled = !command && !imageCommand && !agentTask && (options.pageContextEnabled ?? !state.disablePageContext) && !directModelRequest;
     if (options.requirePage && !pageContextEnabled) { toast('请先开启“基于当前页”。'); return; }
@@ -484,7 +488,8 @@ export function createConversationService(deps: ConversationDependencies) {
     }
     catch (error) { toast((error as Error).message, 'error'); return; }
     // Capture the target at the click/queue event, before configuration or storage awaits.
-    const pageTargetPromise = command || independent || imageCommand ? Promise.resolve(null) : options.pageTargetPromise || capturePageTarget({
+    const needTarget = agentTask || pageContextEnabled || Boolean(extractWebSelection(selection)?.url);
+    const pageTargetPromise = command || independent || imageCommand || !needTarget ? Promise.resolve(null) : options.pageTargetPromise || capturePageTarget({
       queryActiveTab: () => browser.queryActiveTab(),
       sendMessage: message => browser.sendMessage(message),
       bindDocument: agentTask || (pageContextEnabled && readingPolicy.scope !== 'none'),
@@ -509,7 +514,7 @@ export function createConversationService(deps: ConversationDependencies) {
       consumeDraft();
       renderAttachments();
       resizeInput();
-      await regenerate(stoppedReply.id, { commandId: deliveryId });
+      await regenerate(stoppedReply.id, { commandId: deliveryId, prepareFund: options.prepareFund });
       return;
     }
 
@@ -557,6 +562,7 @@ export function createConversationService(deps: ConversationDependencies) {
         agentTask,
         fundMode,
         fundSkillId,
+        ...(fundMode && options.prepareFund ? { prepareFund: options.prepareFund } : {}),
         pageTargetPromise,
         preserveComposerDraft: options.preserveComposerDraft === true,
         deep: options.deep === true,
@@ -624,6 +630,7 @@ export function createConversationService(deps: ConversationDependencies) {
       if (!hasNewDraft) {
         state.draftSource = normalizeDraftSource(requestSource);
         state.rewoundCommand = restoredCommand ? structuredClone(restoredCommand) : null;
+        if (fundMode) options.onFundRestored?.();
       }
       state.draft = draft.value;
       const persistentSkillId = state.conversationSkill?.id ? `skill:${state.conversationSkill.id}` : '';
@@ -660,6 +667,12 @@ export function createConversationService(deps: ConversationDependencies) {
     updateComposer();
 
     try {
+      if (fundMode && options.prepareFund) {
+        assertSubmission();
+        await waitForPreparation(options.prepareFund(submissionController.signal), '读取基金配置超时，请重试。', 9000);
+        assertSubmission();
+        if (pageContextEnabled && state.disablePageContext) throw new Error('页面读取已关闭，请确认后重新发送。');
+      }
       const intendedTab = command
         ? (commandRequest!.rejectionReason || commandRequest!.explicitTarget || commandRequest!.target?.documentId)
           ? (commandRequest!.target || null)
@@ -1071,7 +1084,9 @@ export function createConversationService(deps: ConversationDependencies) {
     return true;
   }
 
-  async function regenerate(assistantId: string, { preparationAction, commandId }: { preparationAction?: RetryAction; commandId?: string } = {}): Promise<void> {
+  async function regenerate(assistantId: string, { preparationAction, commandId, prepareFund }: {
+    preparationAction?: RetryAction; commandId?: string; prepareFund?: SubmissionOptions['prepareFund'];
+  } = {}): Promise<void> {
     if (disposed || (commandId && runner.hasCommand(commandId))) return;
     if (agentSlot?.isBusy()) return;
     const conversation = state.conversation;
@@ -1158,6 +1173,12 @@ export function createConversationService(deps: ConversationDependencies) {
     });
     try {
       if (!command) {
+        if (fundMode && prepareFund) {
+          await waitWithTimeout(prepareFund(submissionController.signal), {
+            signal: submissionController.signal, timeoutMs: 9000, message: '读取基金配置超时，请重试。',
+          });
+          assertCurrent();
+        }
         const configured = await waitWithTimeout(ensureConfigured(submissionController.signal), { signal: submissionController.signal, message: '读取模型配置超时，请重试。' });
         assertCurrent();
         if (!configured) return;

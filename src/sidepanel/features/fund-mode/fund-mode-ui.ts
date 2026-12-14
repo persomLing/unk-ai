@@ -1867,11 +1867,14 @@ export function createFundModeController({
       renderBar();
       renderWelcome(hasMessages);
     },
-    async ensureConfigured() {
+    async ensureConfigured(submissionSignal?: AbortSignal) {
       if (disposed) return false;
       const revision = stateRevision;
+      const signal = submissionSignal ? AbortSignal.any([submissionSignal, lifetime.signal]) : lifetime.signal;
+      signal.throwIfAborted();
       try {
-        const next = await awaitWithTimeout(syncFundModeWithAccount({ storage, signal: lifetime.signal }), { signal: lifetime.signal, timeoutMs: 8000 });
+        const next = await awaitWithTimeout(syncFundModeWithAccount({ storage, signal }), { signal, timeoutMs: 8000 });
+        signal.throwIfAborted();
         if (disposed) return false;
         if (revision === stateRevision) {
           setConfig(next);
@@ -1879,6 +1882,7 @@ export function createFundModeController({
         }
         return hasFundModeApiKey(next);
       } catch {
+        submissionSignal?.throwIfAborted();
         return !disposed && hasFundModeApiKey(config);
       }
     },

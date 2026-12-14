@@ -20,7 +20,7 @@ type ComposerSubmissionPorts = {
   state: ComposerSubmissionState;
   pastedText: { enabled: boolean; getValue(): string; getPrompt(): string; setValue(value: string): void };
   summarizePage(options: { fromSlash: boolean }): unknown;
-  getFundModeUi(): { ensureConfigured?(): unknown; setSkill?(skill: string): void } | null | undefined;
+  getFundModeUi(): { ensureConfigured?(signal: AbortSignal): unknown; setSkill?(skill: string): void } | null | undefined;
   getAgentSlot(): { isMode(): boolean } | null | undefined;
   agentTaskRestart: { isPending(): boolean };
   historyMutationBusy(): boolean;
@@ -42,20 +42,6 @@ export function createComposerSubmission({ state, pastedText, summarizePage, get
     const summaryDraft = pastedText.enabled && text === pastedText.getValue() ? pastedText.getPrompt() : text;
     if (!options.fromQueue && !options.requirePage && !options.pageCommand && /^\/sum$/i.test(String(summaryDraft).trim())) {
       return summarizePage({ fromSlash: true });
-    }
-    if (!options.fromQueue && state.fundMode && !options.agentTask && !options.pageCommand) {
-      const conversation = state.conversation;
-      const selectedSkillId = state.fundSkillId;
-      const turnSkillId = options.fundSkillId ?? selectedSkillId ?? '';
-      const configured = await getFundModeUi()?.ensureConfigured?.();
-      if (state.conversation !== conversation || !state.fundMode) return;
-      if (options.requirePage && state.disablePageContext) { toast('请先开启“基于当前页”。'); return; }
-      if (!configured) {
-        toast('尚未检测到可用的盈米 MCP 密钥；请在设置页「基金研究」填写个人密钥，或检查账号后台默认盈米配置。', 'error');
-        return;
-      }
-      options = { ...options, fundMode: true, fundSkillId: turnSkillId };
-      if (selectedSkillId && state.fundSkillId === selectedSkillId) getFundModeUi()?.setSkill?.('');
     }
     if (!options.fromQueue && !options.requirePage && state.pageSelection?.source === 'conversation') {
       const webSelection = state.webpageSelection?.text ? state.webpageSelection : null;
@@ -145,6 +131,24 @@ export function createComposerSubmission({ state, pastedText, summarizePage, get
       return;
     }
     pageQuestionChoice.clear();
+    if (!options.fromQueue && state.fundMode && !options.agentTask && !options.pageCommand && !restoredCommand) {
+      const selected = state.fundSkillId;
+      options = {
+        ...options, commandId: options.commandId || makeId(),
+        fundMode: true, fundSkillId: options.fundSkillId ?? selected ?? '',
+        prepareFund: async signal => {
+          const configured = await getFundModeUi()?.ensureConfigured?.(signal);
+          signal.throwIfAborted();
+          if (!configured) throw new Error('尚未检测到可用的盈米 MCP 密钥，请在设置页「基金研究」填写个人密钥，或检查账号后台默认盈米配置。');
+        },
+        onFundConsumed: () => {
+          if (selected && state.fundSkillId === selected) getFundModeUi()?.setSkill?.('');
+        },
+        onFundRestored: () => {
+          if (selected && state.fundMode && !state.fundSkillId) getFundModeUi()?.setSkill?.(selected);
+        },
+      };
+    }
     return conversations.sendMessage(text, options);
   }
 
