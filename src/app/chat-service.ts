@@ -79,7 +79,7 @@ import { fitMessagesToBudget, requestMessagesFor } from '../utils/context.ts';
 import { pageSourceFor, sourceMatchesPage } from '../utils/turn-source.ts';
 import { pageForResearchScope, readSourcesForPage } from '../utils/research-context.ts';
 import { suggestionMessages, parseSuggestionResponse } from '../sidepanel/features/messages/model-suggestions.ts';
-import { samePrompt } from '../sidepanel/features/messages/retry-flow.ts';
+import { samePrompt } from './turn-input.ts';
 import { runResearchAnswer, researchContextReserve } from '../sidepanel/features/web-research/research-answer-loop.ts';
 import { createWebResearchTools } from '../sidepanel/features/web-research/research-read-tools.ts';
 import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.ts';

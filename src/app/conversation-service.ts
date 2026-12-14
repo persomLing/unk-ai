@@ -8,8 +8,7 @@ import { normalizePageUrl } from '../sidepanel/features/page-reading/page-source
 import { isReadablePageUrl } from '../sidepanel/features/page-reading/page-control-state.ts';
 import { preparePageReading } from '../sidepanel/features/page-reading/site-research-slot.ts';
 import { capturePageTarget } from '../sidepanel/features/page-reading/page-target-capture.ts';
-import { sendFingerprint, isDuplicateSend } from '../sidepanel/features/messages/send-guard.ts';
-import { messagesForRetry, stoppedReplyForPrompt } from '../sidepanel/features/messages/retry-flow.ts';
+import { isDuplicateSend, messagesForRetry, sendFingerprint, stoppedReplyForPrompt } from './turn-input.ts';
 import { settleInterruptedReply } from '../sidepanel/features/messages/reply-state.ts';
 import { contextWindowFor } from '../utils/context.ts';
 import { normalizeDraftSource } from '../sidepanel/features/welcome/draft-source.ts';
@@ -146,10 +145,6 @@ type SupplementalReading = ReadingOptions & {
 type ReplyInput = { conversation: Conversation; assistant: Message; run: TurnRun; assertOwner(): void };
 type Observer = (input: ReplyInput) => Awaitable<unknown>;
 type ServiceListener = (event: { type: string } & Record<string, unknown>) => void;
-type Fingerprint = (options: Required<Pick<SubmissionOptions, 'attachments' | 'agentTask' | 'pageContextEnabled' | 'readingPolicy' | 'readingOptions'>> & {
-  text: string; selection: Selection | null;
-}) => string;
-type DuplicateSend = (options: { fingerprint: string; lastFingerprint?: string; lastSentAt?: number }) => boolean;
 
 export interface ConversationDependencies {
   state: ConversationState;
@@ -519,10 +514,13 @@ export function createConversationService(deps: ConversationDependencies) {
       return;
     }
 
-    const stoppedReply = !command && !options.fromQueue && !replaceActiveReply ? stoppedReplyForPrompt(state.conversation?.messages, submittedText, {
+    const inputContext = {
       pageSource: pageContextEnabled ? pageSourceFor(state.activePageSignal) : null,
       pageContextEnabled, researchEnabled, readingPolicy, readingOptions, agentTask, selection, attachments,
-    }) : null;
+      fundMode, fundSkillId, pageCommand: commandRequest, requestSource,
+    };
+    const stoppedReply = !command && !options.fromQueue && !replaceActiveReply
+      ? stoppedReplyForPrompt(state.conversation?.messages, submittedText, inputContext) : null;
     if (stoppedReply) {
       if (draft.value.trim() === submittedText) draft.value = '';
       if (!options.fromQueue) state.draftSource = null;
@@ -534,9 +532,8 @@ export function createConversationService(deps: ConversationDependencies) {
       return;
     }
 
-    const fingerprint = command ? JSON.stringify({ cmd: commandRequest, text: submittedText })
-      : (sendFingerprint as unknown as Fingerprint)({ text: submittedText, selection, attachments, agentTask, pageContextEnabled, readingPolicy, readingOptions });
-    if (!options.fromQueue && !replaceActiveReply && (isDuplicateSend as DuplicateSend)({
+    const fingerprint = sendFingerprint({ text: submittedText, ...inputContext, modelId, effort });
+    if (!options.fromQueue && !replaceActiveReply && isDuplicateSend({
       fingerprint,
       lastFingerprint: state.lastSentFingerprint,
       lastSentAt: state.lastSentAt,
