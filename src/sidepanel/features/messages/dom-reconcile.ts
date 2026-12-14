@@ -21,6 +21,10 @@ export function syncNode(current: Node | null | undefined, next: Node | null | u
   if (!current || !next || current.nodeType !== next.nodeType) return false;
   if (current.nodeType === ELEMENT_NODE) {
     if (current.nodeName !== next.nodeName) return false;
+    const currentMermaidPending = (current as Element).getAttribute('data-mermaid-pending');
+    const nextMermaidPending = (next as Element).getAttribute('data-mermaid-pending');
+    if ((currentMermaidPending !== null || nextMermaidPending !== null)
+      && currentMermaidPending !== nextMermaidPending) return false;
     syncAttributes(current as Element, next as Element);
     syncChildren(current, next);
     return true;

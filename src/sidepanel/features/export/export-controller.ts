@@ -225,7 +225,9 @@ export function createExportController({ document = globalThis.document, downloa
     try {
       const renderer = await awaitWithTimeout(loadRenderer(), { signal: session.controller.signal, timeoutMs: 15000, message: '预览加载超时，请重试。' });
       if (!active(session) || version !== previewVersion) return;
-      const paper = renderer.buildExportDocument(selectExportSnapshot(session.snapshot, session.selected, { title: session.title }), { document, includeQuestions: session.includeQuestions });
+      const snapshot = selectExportSnapshot(session.snapshot, session.selected, { title: session.title });
+      const paper = await renderer.buildExportDocument(snapshot, { document, includeQuestions: session.includeQuestions, signal: session.controller.signal });
+      if (!active(session) || version !== previewVersion) return;
       canvas.replaceChildren(paper);
       renderer.fitExportDocument?.(paper, { format: session.format });
       layoutPreview();

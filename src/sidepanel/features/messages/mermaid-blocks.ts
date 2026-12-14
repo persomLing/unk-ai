@@ -3,17 +3,26 @@ interface MermaidActions {
   notify?: (message: string, level: 'error') => void;
 }
 
-interface MermaidDecorationOptions { streaming?: boolean; exportMode?: boolean | 'html' }
+interface MermaidDecorationOptions {
+  streaming?: boolean;
+  exportMode?: boolean | 'html';
+  runtimeLoader?: MermaidRuntimeLoader;
+}
 
-import { renderMermaidSVG } from 'beautiful-mermaid';
 import DOMPurify from 'dompurify';
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { icon } from '../../icons.ts';
 import { showCopied } from './copy-feedback.ts';
+import { decorateCodeBlocks } from './code-blocks.ts';
+import { createMermaidRuntimeLoader } from './mermaid-runtime-loader.ts';
+
+import type { MermaidRuntime, MermaidRuntimeLoader } from './mermaid-runtime-loader.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_MERMAID_CHARS = 24_000;
 const MERMAID_FONT = '"Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+const defaultRuntimeLoader = createMermaidRuntimeLoader(() => import('beautiful-mermaid'));
+const MERMAID_RENDER_TIMEOUT_MS = 15_000;
 
 const LIVE_THEME = Object.freeze({
   bg: 'var(--mermaid-bg, var(--surface))',
@@ -53,6 +62,7 @@ const MERMAID_SANITIZE_CONFIG = Object.freeze({
 });
 
 let diagramSeq = 0;
+let pendingMermaidSeq = 0;
 
 /**
  * Infer a human-readable Chinese label from the Mermaid diagram header.
@@ -399,7 +409,10 @@ function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typ
  * Synchronously render a Mermaid source string into a sanitized SVG string.
  * Returns null if source is empty, oversized, or unsupported/invalid.
  */
-export function renderMermaidDiagram(source: unknown, { exportMode = false }: Pick<MermaidDecorationOptions, "exportMode"> = {}) {
+export function renderMermaidDiagram(
+  source: unknown,
+  { exportMode = false, runtime = defaultRuntimeLoader.current() }: Pick<MermaidDecorationOptions, 'exportMode'> & { runtime?: MermaidRuntime | null } = {},
+) {
   const text = String(source || '').trim();
   if (!text || text.length > MAX_MERMAID_CHARS) return null;
   const kind = inferMermaidKind(text);
@@ -408,8 +421,9 @@ export function renderMermaidDiagram(source: unknown, { exportMode = false }: Pi
   if (kind === '时间线') {
     rawSvg = renderMermaidTimelineSvg(text, options);
   } else {
+    if (!runtime) return null;
     try {
-      rawSvg = renderMermaidSVG(text, { ...options, font: 'Segoe UI' });
+      rawSvg = runtime.renderMermaidSVG(text, { ...options, font: 'Segoe UI' });
     } catch {
       return null;
     }
@@ -419,6 +433,32 @@ export function renderMermaidDiagram(source: unknown, { exportMode = false }: Pi
   const svg = sanitizeMermaidSvg(rawSvg, { diagramId });
   if (!svg) return null;
   return { kind, svg };
+}
+
+/** All exports wait for the exact blocks discovered by the Markdown renderer. */
+export async function finishMermaidExport(paper: Element, signal?: AbortSignal, runtimeLoader = defaultRuntimeLoader): Promise<void> {
+  signal?.throwIfAborted();
+  const pending = [...paper.querySelectorAll<HTMLElement>('[data-mermaid-export]')];
+  if (!pending.length) return;
+  const blocks = pending.map(code => {
+    const mode = code.dataset.mermaidExport;
+    code.removeAttribute('data-mermaid-export');
+    return { code, mode };
+  });
+  let runtime: MermaidRuntime;
+  try {
+    runtime = await awaitWithTimeout(runtimeLoader.load(), {
+      signal, timeoutMs: MERMAID_RENDER_TIMEOUT_MS, message: '加载 Mermaid 图表超时。',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return; // Keep the original code blocks when the local module is unavailable.
+  }
+  signal?.throwIfAborted();
+  for (const { code, mode } of blocks) {
+    const pre = code.parentElement;
+    if (pre) buildMermaidCard(paper.ownerDocument, pre, code.textContent || '', mode === 'html' ? 'html' : true, runtime);
+  }
 }
 
 function buildStreamingMermaidSkeleton(doc: Document, kind: string) {
@@ -450,11 +490,88 @@ function makeActionButton(doc: Document, { action, iconName, label, title }: { a
   return btn;
 }
 
+function buildMermaidCard(doc: Document, pre: Element, renderSource: string, exportMode: boolean | 'html', runtime: MermaidRuntime | null) {
+  const rendered = renderMermaidDiagram(renderSource, { exportMode, runtime });
+  if (!rendered) return null;
+
+  const svgNode = parseSvgToNode(doc, rendered.svg);
+  if (!svgNode) return null;
+  svgNode.classList.add('mermaid-vis-svg');
+  if (exportMode) {
+    svgNode.removeAttribute('width');
+    svgNode.removeAttribute('height');
+  }
+
+  const figure = doc.createElement('figure');
+  figure.className = 'mermaid-vis-card';
+  figure.dataset.mermaidDecoration = 'true';
+  figure.dataset.mermaidKind = rendered.kind;
+
+  const header = doc.createElement('div');
+  header.className = 'mermaid-vis-header';
+
+  const badge = doc.createElement('span');
+  badge.className = 'mermaid-vis-badge';
+  badge.textContent = rendered.kind;
+
+  const actions = doc.createElement('div');
+  actions.className = 'mermaid-vis-actions';
+
+  const toggleBtn = makeActionButton(doc, {
+    action: 'toggle-mermaid-source',
+    iconName: 'article',
+    label: '源码',
+    title: '切换源码与图表视图',
+  });
+  toggleBtn.setAttribute('aria-pressed', 'false');
+
+  const copyBtn = makeActionButton(doc, {
+    action: 'copy-mermaid-source',
+    iconName: 'copy',
+    label: '复制',
+    title: '复制 Mermaid 源码',
+  });
+
+  const expandBtn = makeActionButton(doc, {
+    action: 'expand-mermaid',
+    iconName: 'maximize',
+    label: '放大',
+    title: '放大查看图表',
+  });
+
+  actions.append(toggleBtn, copyBtn, expandBtn);
+  header.append(badge, actions);
+
+  const stage = doc.createElement('div');
+  stage.className = 'mermaid-vis-stage';
+  stage.append(svgNode);
+
+  const sourceBox = doc.createElement('div');
+  sourceBox.className = 'mermaid-vis-source';
+  sourceBox.hidden = true;
+  figure.append(header, stage, sourceBox);
+  if (pre.parentNode) pre.replaceWith(figure);
+  sourceBox.append(pre);
+  return figure;
+}
+
+function restoreMermaidSource(placeholder: HTMLElement, pre: Element): void {
+  if (!placeholder.parentNode) return;
+  const fallback = placeholder.ownerDocument.createElement('div');
+  fallback.append(pre);
+  decorateCodeBlocks(fallback);
+  placeholder.replaceWith(fallback.firstElementChild || pre);
+}
+
 /**
  * Transform `<pre><code class="language-mermaid">` fences in a rendered Markdown fragment
  * into Paper & Ink SVG diagram cards (or streaming placeholders while generating).
  */
-export function decorateMermaidBlocks(fragment: Element | DocumentFragment | null, { streaming = false, exportMode = false }: MermaidDecorationOptions = {}) {
+export function decorateMermaidBlocks(fragment: Element | DocumentFragment | null, {
+  streaming = false,
+  exportMode = false,
+  runtimeLoader = defaultRuntimeLoader,
+}: MermaidDecorationOptions = {}) {
   if (!fragment?.querySelectorAll) return;
   const doc = fragment.ownerDocument || globalThis.document;
   for (const code of [...fragment.querySelectorAll<HTMLElement>('pre > code')]) {
@@ -479,68 +596,34 @@ export function decorateMermaidBlocks(fragment: Element | DocumentFragment | nul
       continue;
     }
 
-    const rendered = renderMermaidDiagram(renderSource, { exportMode });
-    if (!rendered) continue;
-
-    const svgNode = parseSvgToNode(doc, rendered.svg);
-    if (!svgNode) continue;
-    svgNode.classList.add('mermaid-vis-svg');
-    if (exportMode) {
-      svgNode.removeAttribute('width');
-      svgNode.removeAttribute('height');
+    if (renderSource.trim().length > MAX_MERMAID_CHARS) continue;
+    const runtime = runtimeLoader.current();
+    if (runtime || inferMermaidKind(renderSource) === '时间线') {
+      buildMermaidCard(doc, pre, renderSource, exportMode, runtime);
+      continue;
     }
 
-    const figure = doc.createElement('figure');
-    figure.className = 'mermaid-vis-card';
-    figure.dataset.mermaidDecoration = 'true';
-    figure.dataset.mermaidKind = rendered.kind;
+    if (exportMode) {
+      code.dataset.mermaidExport = String(exportMode);
+      continue;
+    }
 
-    const header = doc.createElement('div');
-    header.className = 'mermaid-vis-header';
-
-    const badge = doc.createElement('span');
-    badge.className = 'mermaid-vis-badge';
-    badge.textContent = rendered.kind;
-
-    const actions = doc.createElement('div');
-    actions.className = 'mermaid-vis-actions';
-
-    const toggleBtn = makeActionButton(doc, {
-      action: 'toggle-mermaid-source',
-      iconName: 'article',
-      label: '源码',
-      title: '切换源码与图表视图',
+    const placeholder = buildStreamingMermaidSkeleton(doc, inferMermaidKind(renderSource));
+    placeholder.dataset.mermaidPending = String(++pendingMermaidSeq);
+    pre.replaceWith(placeholder);
+    void awaitWithTimeout(runtimeLoader.load(), {
+      timeoutMs: MERMAID_RENDER_TIMEOUT_MS,
+      message: '加载 Mermaid 图表超时。',
+    }).then(
+      loaded => {
+        if (!placeholder.parentNode) return;
+        const figure = buildMermaidCard(doc, pre, renderSource, exportMode, loaded);
+        if (figure) placeholder.replaceWith(figure);
+        else restoreMermaidSource(placeholder, pre);
+      },
+    ).catch(() => {
+      restoreMermaidSource(placeholder, pre);
     });
-    toggleBtn.setAttribute('aria-pressed', 'false');
-
-    const copyBtn = makeActionButton(doc, {
-      action: 'copy-mermaid-source',
-      iconName: 'copy',
-      label: '复制',
-      title: '复制 Mermaid 源码',
-    });
-
-    const expandBtn = makeActionButton(doc, {
-      action: 'expand-mermaid',
-      iconName: 'maximize',
-      label: '放大',
-      title: '放大查看图表',
-    });
-
-    actions.append(toggleBtn, copyBtn, expandBtn);
-    header.append(badge, actions);
-
-    const stage = doc.createElement('div');
-    stage.className = 'mermaid-vis-stage';
-    stage.append(svgNode);
-
-    const sourceBox = doc.createElement('div');
-    sourceBox.className = 'mermaid-vis-source';
-    sourceBox.hidden = true;
-
-    pre.replaceWith(figure);
-    sourceBox.append(pre);
-    figure.append(header, stage, sourceBox);
   }
 }
 

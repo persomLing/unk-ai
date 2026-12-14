@@ -26,6 +26,8 @@ export function createFundReportExporter({ download, openPrintView, notify }: Re
     busy = true;
     let view: Window | null = null;
     let printDocument: Document | null = null;
+    const operation = new AbortController();
+    const cancelForPageHide = () => operation.abort(new DOMException('打印窗口已关闭。', 'AbortError'));
     try {
       const snapshot = createFundReportSnapshot(conversation, messageId);
       if (format === 'print') {
@@ -33,14 +35,22 @@ export function createFundReportExporter({ download, openPrintView, notify }: Re
         if (!view) throw new Error('浏览器拦截了打印窗口，请允许弹出窗口后重试。');
         view.opener = null;
         printDocument = view.document;
+        view.addEventListener('pagehide', cancelForPageHide, { once: true });
         printDocument.title = '基金研报 · 打印';
         printDocument.body.textContent = '正在准备研报…';
       }
       const { buildFundReportHtml } = await awaitWithTimeout(import('../export/export-renderer.ts'), {
-        timeoutMs: 15_000, message: '加载研报导出组件超时，请重试。',
+        signal: operation.signal,
+        timeoutMs: 15_000,
+        message: '加载研报导出组件超时，请重试。',
       });
       if (view?.closed || (view && view.document !== printDocument)) return;
-      const html = buildFundReportHtml(snapshot);
+      const html = await awaitWithTimeout(buildFundReportHtml(snapshot, { signal: operation.signal }), {
+        signal: operation.signal,
+        timeoutMs: 20_000,
+        message: '研报排版超时，请重试。',
+      });
+      if (view?.closed || (view && view.document !== printDocument)) return;
       if (view && printDocument) {
         populatePrintView(view, html);
         try {
@@ -55,8 +65,10 @@ export function createFundReportExporter({ download, openPrintView, notify }: Re
       }
     } catch (error) {
       try { if (view && !view.closed && view.document === printDocument) view.close(); } catch { /* The tab may have navigated. */ }
-      notify((error as Error | null)?.message || '基金研报导出失败。', 'error');
+      if (!operation.signal.aborted) notify((error as Error | null)?.message || '基金研报导出失败。', 'error');
     } finally {
+      operation.abort();
+      try { view?.removeEventListener('pagehide', cancelForPageHide); } catch { /* The tab may have navigated. */ }
       busy = false;
     }
   };

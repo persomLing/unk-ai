@@ -1,4 +1,5 @@
 import { renderMessageContent } from '../messages/message-view.ts';
+import { finishMermaidExport } from '../messages/mermaid-blocks.ts';
 import { placeIllustrationNodes } from '../illustration/illustration-placement.ts';
 import { illustrationLayoutStyle } from '../illustration/illustration-layout.ts';
 import { disclaimerForSkill } from '../fund-mode/fund-skills.ts';
@@ -16,12 +17,12 @@ import type { ExportAnswer, ExportFormat, ExportSnapshot } from './export-model.
 
 interface DocumentOptions {
   document?: Document;
+  signal?: AbortSignal;
   includeQuestions?: boolean;
   format?: ExportFormat;
   fundReport?: boolean;
 }
 interface HtmlOptions extends Omit<DocumentOptions, 'format'> {
-  signal?: AbortSignal;
   chartRuntimeScript?: string;
   initialTheme?: 'light' | 'dark';
 }
@@ -90,7 +91,9 @@ function statusText(answer: ExportAnswer | null | undefined): string {
 }
 
 /** Preview and export share this inert rendering, so Markdown cannot fetch remote images. */
-export function buildExportDocument(snapshot: ExportSnapshot, { document: targetDocument = globalThis.document, includeQuestions = true, format, fundReport = false }: DocumentOptions = {}): HTMLElement {
+export async function buildExportDocument(snapshot: ExportSnapshot, { document: targetDocument = globalThis.document, includeQuestions = true,
+  format, fundReport = false, signal }: DocumentOptions = {}): Promise<HTMLElement> {
+  assertExportActive(signal);
   if (!targetDocument?.implementation) throw new Error('当前环境无法生成导出预览。');
   validateSnapshot(snapshot, includeQuestions, fundReport);
   const doc = targetDocument.implementation.createHTMLDocument('UNK AI Export');
@@ -189,6 +192,8 @@ export function buildExportDocument(snapshot: ExportSnapshot, { document: target
     section.append(answer);
     paper.append(section);
   }
+  await finishMermaidExport(paper, signal);
+  assertExportActive(signal);
   return targetDocument.adoptNode(paper);
 }
 
@@ -325,17 +330,16 @@ async function loadExportChartsRuntimeScript(signal: AbortSignal): Promise<strin
 }
 
 /** Build a self-contained offline HTML document string from an export snapshot. */
-export function buildStandaloneHtml(snapshot: ExportSnapshot, {
+export async function buildStandaloneHtml(snapshot: ExportSnapshot, {
   document: targetDocument = globalThis.document,
   includeQuestions = true,
   signal,
   chartRuntimeScript = '',
   initialTheme = 'light',
   fundReport = false,
-}: HtmlOptions = {}): string {
+}: HtmlOptions = {}): Promise<string> {
+  const paper = await buildExportDocument(snapshot, { document: targetDocument, includeQuestions, format: fundReport ? undefined : 'html', fundReport, signal });
   assertExportActive(signal);
-  validateSnapshot(snapshot, includeQuestions, fundReport);
-  const paper = buildExportDocument(snapshot, { document: targetDocument, includeQuestions, format: fundReport ? undefined : 'html', fundReport });
   paper.classList.add('export-mode-html');
   if (!fundReport) prepareStandaloneHtmlQuizzes(paper);
   assertExportActive(signal);
@@ -350,7 +354,7 @@ export function buildStandaloneHtml(snapshot: ExportSnapshot, {
   });
 }
 
-export function buildFundReportHtml(snapshot: ExportSnapshot, options: Pick<HtmlOptions, 'document' | 'signal'> = {}): string {
+export function buildFundReportHtml(snapshot: ExportSnapshot, options: Pick<HtmlOptions, 'document' | 'signal'> = {}): Promise<string> {
   return buildStandaloneHtml(snapshot, { ...options, includeQuestions: false, fundReport: true });
 }
 
@@ -385,7 +389,7 @@ export async function renderConversationExport(snapshot: ExportSnapshot, { forma
         || (turn.assistant?.fundMode && /\|.+\|/.test(String(turn.assistant?.content || ''))));
       const chartRuntimeScript = hasChartHint ? await loadExportChartsRuntimeScript(controller.signal) : '';
       active();
-      const html = buildStandaloneHtml(snapshot, {
+      const html = await buildStandaloneHtml(snapshot, {
         document,
         includeQuestions,
         signal: controller.signal,
@@ -416,7 +420,8 @@ export async function renderConversationExport(snapshot: ExportSnapshot, { forma
     const style = frameDoc.createElement('style');
     style.textContent = `html,body{margin:0;padding:0;width:800px;background:#fff;overflow:visible;}\n${katexCss}\n${paperCss}`;
     frameDoc.head.append(style);
-    const paper = buildExportDocument(snapshot, { document: frameDoc, includeQuestions });
+    const paper = await buildExportDocument(snapshot, { document: frameDoc, includeQuestions, signal: controller.signal });
+    active();
     frameDoc.body.append(paper);
     await bounded(Promise.all([...paper.querySelectorAll('img')].map(async img => {
       try {
