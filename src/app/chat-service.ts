@@ -114,11 +114,11 @@ export function createChatService({ repository, runner, modelGateway, contextAss
   const generations = new WeakMap<Run, Promise<GeneratedReply | null>>();
   let disposed = false;
 
-  async function suggest(ref: TurnRef, profile: ChatProfile, answer: string): Promise<void> {
-    const target = repository.get(ref);
-    if (!target || target.assistant.status !== 'complete' || disposed) return;
+  async function suggest(ref: TurnRef, profile: ChatProfile, answer: string, release: () => void): Promise<void> {
     let effect: ModelRun | undefined;
     try {
+      const target = repository.get(ref);
+      if (!target || target.assistant.status !== 'complete' || disposed) return;
       if (!suggestionsEnabled()) return;
       effect = modelGateway.createRun({ runId: `${ref.runId}:suggestions`, profile,
         diagnosticContext: { conversationId: ref.conversationId, turnId: ref.turnId } });
@@ -133,7 +133,10 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       const suggestions = parseSuggestionResponse(raw, { question, answer, requireGrounding: true }).filter((value: string) => !samePrompt(value, question));
       if (suggestions.length && repository.decorate(ref, { suggestions })) repository.schedule(ref);
     } catch { /* Optional post-turn work does not change the answer's outcome. */ }
-    finally { effect?.dispose(); effects.delete(effect!); }
+    finally {
+      release();
+      if (effect) { effects.delete(effect); effect.dispose(); }
+    }
   }
 
   function generate(options: GenerateOptions): Promise<GeneratedReply | null> {
@@ -151,6 +154,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
     favicon = '', pageTools, assertOwner = () => {} }: GenerateOptions & { run: Run }): Promise<GeneratedReply | null> {
     let connection: ModelRun | undefined, timer: ReturnType<typeof setInterval> | null = null;
     let webTools: ReturnType<typeof createWebResearchTools> | undefined;
+    let releaseSuggestionHold: (() => void) | undefined;
     try {
       if (disposed) { run.cancel(); return null; }
       run.assertCurrent();
@@ -381,6 +385,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
             summaryThroughId: conversation.contextSummary?.throughMessageId || '',
           }
           : null;
+        if (policy.suggestions !== false) releaseSuggestionHold = repository.hold(ref);
         return { content: formatContent(result.content), reasoning, reasoningSeconds: duration(), sources,
           pageSource: pageSourceFor(requestPage),
           ...(result.visualContextSummary ? { visualContextSummary: result.visualContextSummary } : {}),
@@ -393,12 +398,17 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           } : {}),
           ...policy.assistantFields, ...policy.completionFields?.({ answerMs }) };
       }) as GeneratedReply | null;
-      if (policy.suggestions !== false && run.status === 'completed' && result?.content) {
-        onSuggestionTask(suggest(ref, fixedProfile, result.content));
+      if (releaseSuggestionHold && run.status === 'completed' && result?.content) {
+        const task = suggest(ref, fixedProfile, result.content, releaseSuggestionHold);
+        releaseSuggestionHold = undefined;
+        onSuggestionTask(task);
       }
       return result;
     } catch (error) { run.fail(friendlyError(error)); return null; }
-    finally { clearEvery(timer!); webTools?.dispose(); if (!modelRun) connection?.dispose(); }
+    finally {
+      releaseSuggestionHold?.();
+      clearEvery(timer!); webTools?.dispose(); if (!modelRun) connection?.dispose();
+    }
   }
 
   function cancelSuggestions() {

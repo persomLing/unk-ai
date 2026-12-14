@@ -22,6 +22,7 @@ interface BackgroundReply {
   dispose?(options?: { preserveBackground?: boolean }): void;
   getActiveRun?(conversationId: string): BackgroundActiveReply | null;
   getRecentRun?(conversationId: string): BackgroundRecent | null;
+  onPersisted?(listener: (ref: BackgroundRecent['ref']) => void): () => void;
   hasActiveRun?(conversationId?: string): boolean;
   isDelegated?(runId?: string): boolean;
   wasDelegated?(runId?: string): boolean;
@@ -31,6 +32,7 @@ interface SaveOptions {
   message?: Message | null;
   isCurrent?: (() => boolean) | null;
   turn?: { userId: string; baseMessageIds: string[]; messageIds: string[] } | null;
+  onSettled?: (saved: boolean, persisted?: Conversation) => void;
 }
 interface ConversationSaver {
   enqueue<T>(operation: () => T | PromiseLike<T>): Promise<T>;
@@ -97,7 +99,7 @@ export type SidepanelApplicationOptions = Omit<ServiceDependencies, 'state' | 'b
 };
 
 import { createTurnRunner } from '../../app/turn-runner.ts';
-import { createConversationRepository } from '../../app/conversation-repository.ts';
+import { createConversationRepository, hasPersistedTurn } from '../../app/conversation-repository.ts';
 import { createConversationService } from '../../app/conversation-service.ts';
 import { createChatService } from '../../app/chat-service.ts';
 import { createContextService } from '../../app/context-service.ts';
@@ -169,11 +171,14 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     schedule(conversation: Conversation, options?: SaveOptions) {
       const message = options?.message;
       if (updateConversation && message?.errorCode === 'BACKGROUND_CONNECTION_LOST' && message.status === 'error') {
-        void persistBackgroundInterruption(conversation.id, options!.turn?.userId, structuredClone(message)).catch(error => {
-          emit({ type: 'notice', kind: 'error', conversationId: conversation.id,
-            message: `后台断线状态保存失败：${error?.message || '请重新打开原对话核对。'}` });
-        });
-        return null;
+        void persistBackgroundInterruption(conversation.id, options!.turn?.userId, structuredClone(message)).then(
+          saved => options?.onSettled?.(Boolean(saved), saved ?? undefined),
+          error => {
+            options?.onSettled?.(false);
+            emit({ type: 'notice', kind: 'error', conversationId: conversation.id,
+              message: `后台断线状态保存失败：${error?.message || '请重新打开原对话核对。'}` });
+          });
+        return true;
       }
       if (backgroundReply.isDelegated?.(message?.runId)) {
         if (updateConversation && (message!.illustration || message!.videoIllustration)) {
@@ -187,7 +192,15 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
             }
             target!.runRevision = Math.max(target!.runRevision || 0, decoration.runRevision || 0);
             return true;
-          }, { signal: AbortSignal.timeout(10000) })).catch(() => {});
+          }, { signal: AbortSignal.timeout(10000) })).then(
+            saved => options?.onSettled?.(Boolean(saved), saved ?? undefined),
+            () => options?.onSettled?.(false));
+          return true;
+        }
+        const recent = backgroundReply.getRecentRun?.(conversation.id);
+        if (recent?.persisted && recent.ref.runId === message?.runId && recent.ref.assistantId === message.id
+          && recent.ref.turnId === message.turnId && recent.ref.userId === options?.turn?.userId) {
+          options.onSettled?.(true);
         }
         return null;
       }
@@ -200,6 +213,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
       if (event.kind === 'decorate' && state.conversation?.id === event.ref.conversationId) emit({ type: 'conversation' });
     } });
   const runner = createTurnRunner({ repository, createId: ports.makeId, now: nowMs });
+  const unsubscribePersistence = backgroundReply?.onPersisted?.(repository.confirmPersisted);
   const diagnostics = createApplicationDiagnostics({ record: recordDiagnostic, runner, repository });
   const observedPorts = { ...ports,
     readCurrentPageForRequest: diagnostics.wrap(ports.readCurrentPageForRequest, {
@@ -237,7 +251,8 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     const isImage = !textOnly && directImageForMessage(user);
     // A live page tool turn owns sidebar browser ports and the in-memory preview cache.
     if (backgroundReply && !textOnly && !options.pageTools && replyContext.canDelegate) {
-      const conversationId = options.run.ref?.conversationId;
+      const ref = options.run.ref;
+      const conversationId = ref?.conversationId;
       return backgroundReply.execute({
         ...options,
         kind: isImage ? 'image' : 'chat',
@@ -245,11 +260,13 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
         suggestionsEnabled: Boolean(suggestionsEnabled()),
         autoTitleEnabled: !textOnly && Boolean(autoTitleEnabled()),
         isManuallyRenamed: Boolean(isManuallyRenamed(conversationId)),
-        onUnacceptedStart: updateConversation ? ({ uncertain = false } = {}) => {
-          const ref = options.run.ref!;
+        onUnacceptedStart: updateConversation && ref ? async ({ uncertain = false } = {}) => {
           const assistant = repository.get(ref)?.assistant;
-          if (assistant?.terminalRunId !== ref.runId || !['error', 'stopped'].includes(assistant!.status!)) return;
-          return persistBackgroundInterruption(conversationId!, ref.userId, structuredClone(assistant!), { confirmed: !uncertain });
+          if (assistant?.terminalRunId !== ref.runId || !['error', 'stopped'].includes(assistant.status!)) return null;
+          const snapshot = structuredClone(assistant);
+          const saved = await persistBackgroundInterruption(ref.conversationId, ref.userId, snapshot, { confirmed: !uncertain });
+          if (!uncertain && hasPersistedTurn(saved, ref, snapshot.runRevision || 0)) repository.confirmPersisted(ref);
+          return saved;
         } : undefined,
       });
     }
@@ -424,6 +441,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
       const detachTurn = Boolean(preserveBackground && activeRun && backgroundReply?.isDelegated?.(activeRun.runId));
       conversations.dispose({ preserveBackground: detachTurn });
       runner.dispose({ detach: detachTurn });
+      unsubscribePersistence?.();
       backgroundReply?.dispose?.({ preserveBackground });
       videoNotes.dispose(); videoIllustration.dispose(); conversationAutoTitle.dispose(); diagnostics.dispose(); chatService.dispose(); contextService.dispose(); void contextAssembler.dispose(); listeners.clear();
     },

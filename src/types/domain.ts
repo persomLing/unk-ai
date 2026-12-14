@@ -438,6 +438,8 @@ interface BackgroundTerminalReply {
   ref: TurnRef;
   status: TerminalRunStatus;
   assistant: BackgroundAssistantSnapshot | null;
+  /** Absent on older workers. Completion alone does not confirm a write. */
+  persisted?: boolean;
   error?: { name: string; message: string; code?: string };
 }
 

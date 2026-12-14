@@ -29,10 +29,13 @@ type TurnChange = TurnPair & { ref: TurnRef; kind: 'begin' | 'update' | 'finish'
 
 interface Ownership {
   ref: TurnRef;
-  conversation: Conversation;
-  lastAssistant: Message;
+  conversation: Conversation | null;
+  lastAssistant: Message | null;
   baseMessageIds: string[];
   messageIds: string[];
+  persistedTerminalRunId: string | null;
+  pendingSaves: number;
+  holds: number;
 }
 
 interface SaveOptions {
@@ -40,6 +43,7 @@ interface SaveOptions {
   message: Message;
   isCurrent(): boolean;
   turn: { userId: string; baseMessageIds: string[]; messageIds: string[] };
+  onSettled?(saved: boolean, persisted?: Conversation): void;
 }
 
 interface RepositoryDependencies {
@@ -69,6 +73,15 @@ const mutableFieldNames: ReadonlySet<string> = new Set(MUTABLE_FIELDS);
 const RECONCILED_FIELDS = [...MUTABLE_FIELDS, 'turnId', 'runId', 'runRevision', 'terminalRunId', 'status'] as const;
 const keyFor = (conversationId: string, assistantId: string) => JSON.stringify([conversationId, assistantId]);
 const clone = <T>(value: T): T => structuredClone(value);
+
+/** Check the version returned by storage, which may differ from the attempted write. */
+export function hasPersistedTurn(saved: Conversation | null | undefined, ref: TurnRef, revision: number): boolean {
+  if (saved?.id !== ref.conversationId) return false;
+  const answer = saved.messages.find(item => item.id === ref.assistantId && item.role === 'assistant');
+  return answer?.runId === ref.runId && answer.turnId === ref.turnId && answer.terminalRunId === ref.runId
+    && TERMINAL_STATUSES.has(answer.status ?? '') && (answer.runRevision || 0) >= revision
+    && saved.messages.some(item => item.id === ref.userId && item.role === 'user' && (!item.turnId || item.turnId === ref.turnId));
+}
 
 function applyPatchEntry<K extends MutableField>(message: AssistantPatch, [key, value]: [K, AssistantPatch[K]]): void {
   if (key === 'visualContextSummary') {
@@ -100,7 +113,8 @@ function restoreOwnField<K extends typeof RECONCILED_FIELDS[number]>(target: Mes
 /**
  * Conditional message updates, independent of the Runner's execution state.
  * The UI may still supply its current conversation during migration. Registered
- * references retain their original conversation when another chat is displayed.
+ * references retain their original conversation until terminal persistence and
+ * any outstanding follow-up work have settled.
  * No method starts models, chooses tools, or automatically persists a new turn.
  */
 export function createConversationRepository({
@@ -115,6 +129,31 @@ export function createConversationRepository({
   // revision markers live on messages and survive storage cloning/reloading.
   const owners = new Map<string, Ownership>();
   const runReferences = new Map<string, TurnRef>();
+  const historyLimit = 128;
+
+  function compact(owner: Ownership): void {
+    if (owner.persistedTerminalRunId !== owner.ref.runId || owner.pendingSaves) return;
+    // Once the terminal pair exists in storage, a missing pair must never be
+    // reconstructed by a late decoration after a rewind.
+    owner.baseMessageIds = [];
+    owner.messageIds = [];
+    if (owner.holds) return;
+    owner.conversation = null;
+    owner.lastAssistant = null;
+  }
+
+  function trimHistory(): void {
+    for (const [runId, ref] of runReferences) {
+      if (runReferences.size <= historyLimit) break;
+      const key = keyFor(ref.conversationId, ref.assistantId);
+      const owner = owners.get(key);
+      if (owner?.ref === ref) {
+        if (owner.holds || owner.pendingSaves || owner.persistedTerminalRunId !== runId) continue;
+        owners.delete(key);
+      }
+      runReferences.delete(runId);
+    }
+  }
 
   function conversationFor(conversation: Conversation | null | undefined, conversationId?: string): Conversation {
     const target = conversation || getConversation();
@@ -140,6 +179,10 @@ export function createConversationRepository({
     const { assistant } = pair;
     if (assistant.runId && assistant.runId !== owner.ref.runId) return null;
     if (assistant.turnId && assistant.turnId !== owner.ref.turnId) return null;
+    if (!owner.lastAssistant) {
+      if (owner.persistedTerminalRunId !== owner.ref.runId || assistant.terminalRunId !== owner.ref.runId) return null;
+      return pair;
+    }
     const known = owner.lastAssistant;
     const older = !assistant.runId || (assistant.runRevision || 0) < known.runRevision!;
     const missingFinal = known.terminalRunId === owner.ref.runId && assistant.terminalRunId !== owner.ref.runId;
@@ -158,6 +201,7 @@ export function createConversationRepository({
     if (!owner || owner.ref.runId !== ref.runId || owner.ref.turnId !== ref.turnId || owner.ref.userId !== ref.userId) return null;
     const current = getConversation();
     const conversation = current?.id === ref.conversationId ? current : owner.conversation;
+    if (!conversation) return null;
     const pair = reconcileOwner(owner, conversation);
     if (!pair || pair.assistant.runId !== ref.runId || pair.assistant.turnId !== ref.turnId) {
       owners.delete(key);
@@ -168,7 +212,7 @@ export function createConversationRepository({
 
   function changed(ref: TurnRef, pair: TurnPair, kind: TurnChange['kind']): void {
     const owner = owners.get(keyFor(ref.conversationId, ref.assistantId));
-    owner!.lastAssistant = clone(pair.assistant);
+    if (owner?.lastAssistant) owner.lastAssistant = clone(pair.assistant);
     try { onChange({ ref, ...pair, kind }); } catch { /* A view cannot roll back a committed mutation. */ }
   }
 
@@ -182,7 +226,6 @@ export function createConversationRepository({
     if (turnId !== undefined && (typeof turnId !== 'string' || !turnId)) throw new TypeError('turnId must be a non-empty string.');
     if (user?.agentTask || assistant?.agent) throw new Error('浏览器任务使用独立的 Agent 回合适配器。');
     const target = conversationFor(conversation, conversationId);
-    const baseMessageIds = mutationBaseIds || target.messages.filter(item => !item.optimistic).map(item => item.id);
     const targetId = assistantId || assistant?.id;
     const knownRef = runReferences.get(runId);
     if (knownRef) {
@@ -190,6 +233,7 @@ export function createConversationRepository({
         || (turnId && knownRef.turnId !== turnId) || !get(knownRef)) throw new Error('本次执行已经被替换，不能重新认领。');
       return knownRef;
     }
+    const baseMessageIds = mutationBaseIds || target.messages.filter(item => !item.optimistic).map(item => item.id);
     let pair = targetId ? findPair(target, targetId) : null;
     if (!pair) {
       if (targetId && target.messages.some(item => item.id === targetId)) throw new Error('回答没有对应的用户提问。');
@@ -239,8 +283,10 @@ export function createConversationRepository({
     const ref = Object.freeze({ conversationId: target.id, turnId: actualTurnId, runId,
       assistantId: pair.assistant.id, userId: pair.user.id });
     owners.set(key, { ref, conversation: target, lastAssistant: clone(pair.assistant),
-      baseMessageIds: [...baseMessageIds], messageIds: target.messages.map(item => item.id) });
+      baseMessageIds: [...baseMessageIds], messageIds: target.messages.map(item => item.id),
+      persistedTerminalRunId: null, pendingSaves: 0, holds: 0 });
     runReferences.set(runId, ref);
+    trimHistory();
     changed(ref, pair, 'begin');
     return ref;
   }
@@ -332,24 +378,80 @@ export function createConversationRepository({
     return begin({ conversation: target, assistantId: replacement.id, runId, mutationBaseIds });
   }
 
-  function saveOptions(ref: TurnRef, pair: TurnPair): Omit<SaveOptions, 'required'> {
-    const owner = owners.get(keyFor(ref.conversationId, ref.assistantId));
-    return { message: pair.assistant, isCurrent: () => Boolean(get(ref)),
-      turn: { userId: ref.userId, baseMessageIds: owner!.baseMessageIds, messageIds: owner!.messageIds } };
+  function saveOptions(ref: TurnRef, pair: TurnPair): SaveOptions {
+    const owner = owners.get(keyFor(ref.conversationId, ref.assistantId))!;
+    const options: SaveOptions = { message: pair.assistant, isCurrent: () => Boolean(get(ref)),
+      turn: { userId: ref.userId, baseMessageIds: owner.baseMessageIds, messageIds: owner.messageIds } };
+    // Stream checkpoints cannot confirm a terminal. Do not queue callbacks for
+    // every token while the same delayed checkpoint is being coalesced.
+    if (pair.assistant.terminalRunId !== ref.runId) return options;
+    const revision = pair.assistant.runRevision || 0;
+    let settled = false;
+    owner.pendingSaves++;
+    options.onSettled = (saved, persisted) => {
+      if (settled) return;
+      settled = true;
+      owner.pendingSaves--;
+      if (saved && (!persisted || hasPersistedTurn(persisted, ref, revision))) owner.persistedTerminalRunId = ref.runId;
+      compact(owner);
+      trimHistory();
+    };
+    return options;
   }
 
-  function save(ref: TurnRef, { required = false } = {}): Promise<Conversation | null | undefined> {
+  async function save(ref: TurnRef, { required = false } = {}): Promise<Conversation | null | undefined> {
     const pair = get(ref);
-    if (!pair) return Promise.resolve(null);
+    if (!pair) return null;
     if (!saver?.save) throw new TypeError('A conversation saver is required.');
-    return saver.save(pair.conversation, { required, ...saveOptions(ref, pair) });
+    const options = saveOptions(ref, pair);
+    let saved: Conversation | null | undefined;
+    try {
+      saved = await saver.save(pair.conversation, { required, ...options });
+      return saved;
+    } finally {
+      options.onSettled?.(Boolean(saved), saved ?? undefined);
+    }
   }
 
   function schedule(ref: TurnRef): unknown {
     const pair = get(ref);
     if (!pair) return null;
     if (!saver?.schedule) throw new TypeError('A conversation saver is required.');
-    return saver.schedule(pair.conversation, saveOptions(ref, pair));
+    const options = saveOptions(ref, pair);
+    try {
+      const scheduled = saver.schedule(pair.conversation, options);
+      if (scheduled === null) options.onSettled?.(false);
+      return scheduled;
+    } catch (error) {
+      options.onSettled?.(false);
+      throw error;
+    }
+  }
+
+  function hold(ref: TurnRef): () => void {
+    const pair = get(ref);
+    const owner = owners.get(keyFor(ref.conversationId, ref.assistantId));
+    if (!pair || !owner || owner.ref.runId !== ref.runId) return () => {};
+    owner.holds++;
+    owner.conversation = pair.conversation;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      owner.holds = Math.max(0, owner.holds - 1);
+      compact(owner);
+      trimHistory();
+    };
+  }
+
+  /** A worker can confirm a stopped run after the panel has already settled it. */
+  function confirmPersisted(ref: TurnRef): void {
+    const owner = owners.get(keyFor(ref.conversationId, ref.assistantId));
+    if (!owner || owner.ref.runId !== ref.runId || owner.ref.turnId !== ref.turnId
+      || owner.ref.userId !== ref.userId || owner.lastAssistant?.terminalRunId !== ref.runId) return;
+    owner.persistedTerminalRunId = ref.runId;
+    compact(owner);
+    trimHistory();
   }
 
   function reconcile<T extends Conversation | null | undefined>(conversation: T): T {
@@ -359,7 +461,7 @@ export function createConversationRepository({
     return conversation;
   }
 
-  return Object.freeze({ begin, get, update, append, finish, decorate, retry, save, schedule, reconcile });
+  return Object.freeze({ begin, get, update, append, finish, decorate, retry, save, schedule, hold, confirmPersisted, reconcile });
 }
 
 export type ConversationRepository = ReturnType<typeof createConversationRepository>;

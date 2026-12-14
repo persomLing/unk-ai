@@ -19,6 +19,7 @@ export interface ConversationSaveOptions {
   isCurrent?: (() => boolean) | null;
   turn?: TurnMutation | null;
   touch?: boolean;
+  onSettled?: (saved: boolean, persisted?: Conversation) => void;
 }
 
 interface SaveDependencies {
@@ -39,8 +40,11 @@ interface SaveDependencies {
 interface ScheduledSave {
   conversation: Conversation;
   options: ConversationSaveOptions;
+  merged: Settlement[];
   timer: Timer | null;
 }
+
+type Settlement = NonNullable<ConversationSaveOptions['onSettled']>;
 
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { stripAutoVisualFromConversation } from '../../../utils/attachments.ts';
@@ -62,6 +66,9 @@ export function createConversationSaver({
 }: SaveDependencies) {
   let localQueue: Promise<unknown> = Promise.resolve();
   let scheduled: ScheduledSave | null = null;
+  function settle(callback: Settlement | undefined, saved: StoredConversation): void {
+    try { callback?.(Boolean(saved), saved || undefined); } catch { /* Cleanup cannot change a storage result. */ }
+  }
 
   function enqueue<T>(operation: () => T): Promise<Awaited<T>> {
     const previous = getQueue ? getQueue() : localQueue;
@@ -71,12 +78,12 @@ export function createConversationSaver({
     return pending as Promise<Awaited<T>>;
   }
 
-  function cancelScheduled(conversation?: StoredConversation): Conversation | null {
-    if (!scheduled || (conversation && scheduled.conversation.id !== conversation.id)) return null;
+  function takeScheduled(): ScheduledSave | null {
     const entry = scheduled;
+    if (!entry) return null;
     scheduled = null;
     clearTimer(entry.timer!);
-    return entry.conversation;
+    return entry;
   }
 
   async function agentSnapshot(snapshot: Conversation, message: Message): Promise<Conversation> {
@@ -142,11 +149,11 @@ export function createConversationSaver({
     return target;
   }
 
-  async function save(conversation = getConversation(), { required = false, agentMessage = null, pendingAgentId, message = null, isCurrent = null, turn = null, touch = true }: ConversationSaveOptions = {}): Promise<StoredConversation> {
-    if (isCurrent && !isCurrent()) return null;
-    cancelScheduled(conversation);
-    if (!conversation) return;
+  async function write(conversation: Conversation, options: ConversationSaveOptions, merged: Settlement[]): Promise<StoredConversation> {
+    const { required = false, agentMessage = null, pendingAgentId, message = null, isCurrent = null, turn = null, touch = true } = options;
+    let saved: StoredConversation;
     try {
+      if (isCurrent && !isCurrent()) return null;
       if (touch) conversation.updatedAt = now();
       const snapshot = structuredClone({ ...conversation,
         messages: (conversation.messages || []).filter(message => !message.optimistic
@@ -159,7 +166,7 @@ export function createConversationSaver({
       const ownedMessage = agentMessage ? structuredClone(agentMessage) : null;
       const runMessage = message ? structuredClone(message) : null;
       const turnMutation = turn ? structuredClone(turn) : null;
-      const saved = await enqueue(async () => {
+      saved = await enqueue(async () => {
         const target = runMessage ? await runSnapshot(snapshot, runMessage, isCurrent, turnMutation)
           : ownedMessage ? await agentSnapshot(snapshot, ownedMessage) : snapshot;
         if (!target || (isCurrent && !isCurrent())) return null;
@@ -183,7 +190,22 @@ export function createConversationSaver({
     } catch (error) {
       onError(conversation.id, error);
       if (required) throw error;
+    } finally {
+      // Only the returned version can confirm which turns survived a merged write.
+      for (const callback of merged) settle(callback, saved);
+      settle(options.onSettled, saved);
     }
+  }
+
+  async function save(conversation = getConversation(), options: ConversationSaveOptions = {}): Promise<StoredConversation> {
+    if (!conversation || (options.isCurrent && !options.isCurrent())) {
+      settle(options.onSettled, null);
+      return conversation ? null : undefined;
+    }
+    const pending = scheduled?.conversation.id === conversation.id ? takeScheduled() : null;
+    const merged = pending?.merged ?? [];
+    if (pending?.options.onSettled) merged.push(pending.options.onSettled);
+    return write(conversation, options, merged);
   }
 
   // A preference is independent of the visible message sequence. Never
@@ -215,26 +237,26 @@ export function createConversationSaver({
   }
 
   function flush() {
-    const entry = scheduled;
-    const conversation = cancelScheduled();
-    if (conversation) void save(conversation, entry!.options);
+    const entry = takeScheduled();
+    if (entry) void write(entry.conversation, entry.options, entry.merged);
   }
 
   function schedule(conversation = getConversation(), options: ConversationSaveOptions = {}): Timer | null {
     if (!conversation) return null;
     if (options.isCurrent && !options.isCurrent()) return null;
     if (scheduled?.conversation.id === conversation.id) {
+      if (scheduled.options.onSettled) scheduled.merged.push(scheduled.options.onSettled);
       scheduled.conversation = conversation;
       scheduled.options = options;
       return scheduled.timer;
     }
     // Moving to another conversation cannot silently replace its pending save.
     flush();
-    const entry: ScheduledSave = { conversation, options, timer: null };
+    const entry: ScheduledSave = { conversation, options, merged: [], timer: null };
     entry.timer = setTimer(() => {
       if (scheduled !== entry) return;
       scheduled = null;
-      void save(entry.conversation, entry.options);
+      void write(entry.conversation, entry.options, entry.merged);
     }, 450);
     scheduled = entry;
     return entry.timer;

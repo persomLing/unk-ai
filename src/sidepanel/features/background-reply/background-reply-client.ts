@@ -123,6 +123,7 @@ export function createBackgroundReplyClient({
 
   const activeRuns = new Map<string, BackgroundActiveReply>();
   const recentRuns = new Map<string, RecentRun>();
+  const persistenceListeners = new Set<(ref: TurnRef) => void>();
   const delegatedRunIds = new Set<string>();
   const workerRunIds = new Set<string>();
   const pendingStarts = new Map<string, PendingStart>();
@@ -158,6 +159,14 @@ export function createBackgroundReplyClient({
 
   function notifyRunsChanged() {
     try { onRunsChanged(runsSnapshot()); } catch { /* UI observers cannot release runs. */ }
+  }
+
+  function rememberTerminal(item: RecentRun): void {
+    recentRuns.set(item.ref.conversationId, item);
+    if (item.persisted !== true) return;
+    for (const listener of persistenceListeners) {
+      try { listener(item.ref); } catch { /* Never interrupt terminal delivery. */ }
+    }
   }
 
   function settleAttached(entry: AttachedRun | null | undefined, { status, assistant, error }: SettledReply): void {
@@ -198,7 +207,7 @@ export function createBackgroundReplyClient({
         if (item?.ref?.conversationId) activeRuns.set(item.ref.conversationId, item);
       }
       for (const item of message.recentRuns || []) {
-        if (item?.ref?.conversationId) recentRuns.set(item.ref.conversationId, item);
+        if (item?.ref?.conversationId) rememberTerminal(item);
       }
       for (const item of newerStarts) {
         if (!activeRuns.has(item!.ref.conversationId)) activeRuns.set(item!.ref.conversationId, item!);
@@ -295,10 +304,11 @@ export function createBackgroundReplyClient({
         if (activeRuns.get(conversationId)?.ref?.runId === message.ref.runId) {
           activeRuns.delete(conversationId);
         }
-        recentRuns.set(conversationId, {
+        rememberTerminal({
           ref: message.ref,
           status: message.status,
           assistant: message.assistant,
+          persisted: message.persisted,
           ...(message.error ? { error: message.error } : {}),
           settledAt: now(),
         });
@@ -639,6 +649,7 @@ export function createBackgroundReplyClient({
   }
 
   function dispose({ preserveBackground = false } = {}) {
+    persistenceListeners.clear();
     if (preserveBackground) {
       disposed = true;
       detach();
@@ -665,6 +676,10 @@ export function createBackgroundReplyClient({
     observe,
     detach,
     dispose,
+    onPersisted(listener: (ref: TurnRef) => void) {
+      persistenceListeners.add(listener);
+      return () => persistenceListeners.delete(listener);
+    },
     getActiveRun: (conversationId: string) => activeRuns.get(conversationId) || null,
     getRecentRun: (conversationId: string) => recentRuns.get(conversationId) || null,
     hasActiveRun: (conversationId?: string) => (conversationId ? activeRuns.has(conversationId) : activeRuns.size > 0),

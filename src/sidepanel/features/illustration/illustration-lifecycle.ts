@@ -43,7 +43,7 @@ export type IllustrationPersistence = (update: { ref: TurnRef; content: Message[
   patch: IllustrationPatch; isLatest(): boolean }) => void;
 
 interface ScopeOptions {
-  repository: Pick<ConversationRepository, 'get' | 'decorate' | 'schedule'>;
+  repository: Pick<ConversationRepository, 'get' | 'decorate' | 'schedule'> & Partial<Pick<ConversationRepository, 'hold'>>;
   isCurrent?: (ref: TurnRef) => boolean;
   persist?: IllustrationPersistence;
   onCancel?: (job: IllustrationJob) => void;
@@ -80,6 +80,7 @@ export function createIllustrationScope({ repository, isCurrent = () => true, pe
   }
   function open(ref: TurnRef, initial: TurnPair): IllustrationJob {
     const key = illustrationKey(ref), controller = new AbortController();
+    const releaseHold = repository.hold?.(ref) || (() => {});
     const content = initial.assistant.content;
     const snapshot = { ...initial, assistant: { ...initial.assistant } };
     let publication = 0;
@@ -112,7 +113,10 @@ export function createIllustrationScope({ repository, isCurrent = () => true, pe
           isLatest: () => published === publication });
         return true;
       },
-      finish() { if (jobs.get(key) === job) jobs.delete(key); },
+      finish() {
+        if (jobs.get(key) === job) jobs.delete(key);
+        releaseHold();
+      },
       cancel(reason) {
         if (controller.signal.aborted) return;
         try { onCancel(job); } catch { /* Cancellation must still revoke every job. */ }

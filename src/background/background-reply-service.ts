@@ -84,7 +84,7 @@ interface ReplyJob {
 }
 
 import { createTurnRunner } from '../app/turn-runner.ts';
-import { createConversationRepository } from '../app/conversation-repository.ts';
+import { createConversationRepository, hasPersistedTurn } from '../app/conversation-repository.ts';
 import { createChatService } from '../app/chat-service.ts';
 import { createContextService } from '../app/context-service.ts';
 import { createContextAssembler } from '../app/context-assembler.ts';
@@ -316,6 +316,7 @@ export function createBackgroundReplyService({
       recentRuns: [...recentSettled.values()].map(entry => ({
         ref: entry.ref,
         status: entry.status,
+        persisted: entry.persisted,
         assistant: structuredClone(entry.assistant),
         ...(entry.error ? { error: entry.error } : {}),
         ...(entry.contextSummary ? { contextSummary: structuredClone(entry.contextSummary) } : {}),
@@ -638,10 +639,11 @@ export function createBackgroundReplyService({
 
         unsubscribe();
         void trackEffect((async () => {
-          if (pair) await persistAssistant(structuredClone(pair.assistant));
+          const saved = pair && await persistAssistant(structuredClone(pair.assistant));
           if (disposed) return;
+          const persisted = hasPersistedTurn(saved, boundRef, finalAssistant?.runRevision || 0);
           const recent: RecentReply = {
-            ref: boundRef, status: event.status as TerminalRunStatus, assistant: structuredClone(finalAssistant),
+            ref: boundRef, status: event.status as TerminalRunStatus, assistant: structuredClone(finalAssistant), persisted,
             ...(terminalError ? { error: terminalError } : {}),
             ...(conversation.contextSummary ? { contextSummary: structuredClone(conversation.contextSummary) } : {}),
             settledAt: now(),
@@ -653,6 +655,7 @@ export function createBackgroundReplyService({
             type: 'terminal',
             ref: boundRef,
             status: event.status as TerminalRunStatus,
+            persisted,
             assistant: finalAssistant,
             ...(terminalError ? { error: terminalError } : {}),
           });
