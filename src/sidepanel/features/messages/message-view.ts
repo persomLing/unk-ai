@@ -403,6 +403,8 @@ function assistantParts(message: RenderedMessage, { showSuggestions = false, fra
   const sources = textOnly ? '' : sourcesMarkup(message);
   const fundCharts = textOnly ? '' : fundChartsMarkup(message);
   const fundMeta = textOnly ? '' : fundMetaMarkup(message);
+  const reportMenuId = !textOnly && message.fundMode && status !== 'streaming' && message.content?.trim()
+    ? `fund-report-export-${encodeURIComponent(message.id)}` : '';
   const tryNext = textOnly ? '' : tryNextMarkup(message, { showSuggestions });
   const details = textOnly ? '' : videoNotesDetailsMarkup(message.videoNotesScope);
   const frameButtons = frameActions?.buttons?.length ? `<div class="video-frame-actions" role="group" aria-label="视频画面识别">${frameActions.buttons.map(button =>
@@ -417,14 +419,12 @@ function assistantParts(message: RenderedMessage, { showSuggestions = false, fra
     actions: `<div class="message-actions"${status === 'streaming' ? ' inert' : ''}>
       <button class="icon-button" data-action="copy" type="button" aria-label="复制回答" title="选择复制格式" aria-haspopup="menu" aria-expanded="false">${icon('copy')}</button>
       ${assistantRetryActionsMarkup(message, { frameActions })}
-      ${!textOnly && message.fundMode && status !== 'streaming' && message.content?.trim() ? `
-        <details class="fund-report-export">
-          <summary>${icon('download')}导出研报</summary>
-          <div class="fund-report-export-options" role="group" aria-label="研报导出格式">
-            <button class="action-text" type="button" data-action="export-fund-report-html">离线 HTML</button>
-            <button class="action-text" type="button" data-action="print-fund-report">打印 PDF</button>
-          </div>
-        </details>` : ''}
+      ${reportMenuId ? `
+        <button class="fund-report-export" type="button" popovertarget="${reportMenuId}">${icon('download')}导出研报${icon('chevron-up')}</button>
+        <div id="${reportMenuId}" class="fund-report-export-options ui-popover" popover="auto" role="group" aria-label="研报导出格式">
+          <button type="button" data-action="export-fund-report-html">${icon('globe')}离线 HTML</button>
+          <button type="button" data-action="print-fund-report">${icon('file')}打印 PDF</button>
+        </div>` : ''}
     </div>`,
   };
 }

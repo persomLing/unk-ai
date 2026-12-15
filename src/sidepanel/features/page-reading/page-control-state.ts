@@ -36,9 +36,14 @@ export function pageControlState({ active, page, enabled = true, reading = false
   const url = active?.url || '';
   const available = isReadablePageUrl(url);
   const tabId = (value: ReadableTab | null | undefined) => value?.tabId ?? value?.id;
+  const differentTab = (value: ReadableTab | null | undefined) => Boolean(
+    Number.isInteger(tabId(value)) && Number.isInteger(tabId(active)) && tabId(value) !== tabId(active));
   const different = (value: ReadableTab | null | undefined) => Boolean(value?.url && (value.url !== url
-    || Number.isInteger(tabId(value)) && Number.isInteger(tabId(active)) && tabId(value) !== tabId(active)));
-  const changed = available && (draftPageChanged || different(page));
+    || value.documentId && active?.documentId && value.documentId !== active.documentId || differentTab(value)));
+  const targetChanged = Boolean(activity?.target && different(activity.target));
+  const changed = available && (draftPageChanged || different(page) || targetChanged);
+  // A same-tab document replacement is also an activity target change. Report
+  // it as a changed source before falling back to the generic “send” hint.
   const sameRead = activity && !different(activity.target);
   const readStatus = sameRead ? activity.status : null;
   const readingOther = activity?.status === 'reading' && !sameRead;

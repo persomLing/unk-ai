@@ -34,6 +34,7 @@ interface AlreadyRestored { alreadyRestored: true; id: string; storageGeneration
 export interface StageWriteOptions {
   expectedRevision?: number;
   guarded?: boolean;
+  preferencesChanged?: boolean;
   loadedTimeline?: { value: string; revision: number };
 }
 interface StageDeletionOptions {
@@ -129,35 +130,50 @@ export function conversationTimeline(conversation: Conversation): string {
   return JSON.stringify((conversation.messages || []).map(message => [message.id, message.role, message.runId || '']));
 }
 
-function writeRevisionRecord(conversation: Conversation, timeline: string) {
+// Older revision records lack this counter. Keep only the revision here, never a
+// duplicate of the skill body or the image bytes in the long-lived index.
+function writeRevisionRecord(conversation: Conversation, timeline: string, preferenceRevision = 0) {
   const assistants = (conversation.messages || []).filter(message => message.role === 'assistant' && message.terminalRunId === message.runId && message.runId);
   return {
     number: conversation.writeRevision,
     timelineRevision: conversation.writeTimelineRevision,
+    preferenceRevision,
     timeline,
     title: conversation.title,
     autoTitle: conversation.autoTitle,
     assistants: assistants.map(message => ({
       id: message.id, runId: message.runId, status: message.status, runRevision: message.runRevision || 0,
       suggestions: message.suggestions,
-      imageIds: (message.illustration || message.videoIllustration) ? (message.attachments || []).filter(item => item.type === 'image').map(item => item.id) : [],
+      imageIds: (message.attachments || []).filter(item => item.type === 'image').map(item => item.id),
     })),
   };
 }
 
-function protectCommittedResults(conversation: Conversation, previous: LegacyRevision, guarded: boolean): Conversation | null {
+export class ConversationMergeRequired extends Error {
+  readonly revision: number;
+  constructor(revision: number) {
+    super('会话偏好或图片已更新，需要重新核对。');
+    this.revision = revision;
+  }
+}
+
+function protectCommittedResults(conversation: Conversation, previous: LegacyRevision, guarded: boolean): Conversation | null | ConversationMergeRequired {
   if (!previous || typeof previous === 'number') return conversation;
   const assistants = new Map(previous.assistants.map(item => [item.id, item]));
+  let missingImage = false;
   const messages = (conversation.messages || []).map(message => {
     const saved = assistants.get(message.id);
     if (!saved || saved.runId !== message.runId) return message;
     if (guarded && (message.terminalRunId !== saved.runId || message.status !== saved.status)) return null;
-    if (guarded && saved.imageIds.length && !saved.imageIds.every(id => message.attachments?.some(item => item.id === id))) return null;
+    if (guarded && saved.imageIds.some(id => !message.attachments?.some(item => item.type === 'image' && item.id === id))) missingImage = true;
     if (message.terminalRunId !== saved.runId || message.status !== saved.status) return message;
     const suggestions = message.suggestions?.length ? message.suggestions : saved.suggestions;
     return { ...message, ...(suggestions?.length ? { suggestions } : {}), runRevision: Math.max(message.runRevision || 0, saved.runRevision) };
   });
   if (messages.includes(null)) return null;
+  if (missingImage || (guarded && (previous.preferenceRevision ?? 0) > (conversation.writeRevision ?? 0))) {
+    return new ConversationMergeRequired(revisionNumber(previous));
+  }
   const newerTitle = conversation.titleSource !== 'manual' && (previous.autoTitle?.turns || 0) > (conversation.autoTitle?.turns || 0);
   return { ...conversation, messages: messages as Message[], ...(newerTitle ? { title: previous.title, autoTitle: previous.autoTitle } : {}) };
 }
@@ -175,7 +191,7 @@ export function getConversationWriteRevision(id: string): Promise<number> {
   });
 }
 
-export function stageConversationWrite(conversation: Conversation, selectedDirectory: ConversationDirectoryHandle | null, { expectedRevision, guarded = false, loadedTimeline }: StageWriteOptions = {}): Promise<PendingConversationWrite> {
+export function stageConversationWrite(conversation: Conversation, selectedDirectory: ConversationDirectoryHandle | null, { expectedRevision, guarded = false, loadedTimeline, preferencesChanged }: StageWriteOptions = {}): Promise<PendingConversationWrite> {
   requireConversationId(conversation);
   return transaction([OUTBOX, TARGETS, TRASH, REVISIONS], 'readwrite', (tx, finish, fail) => {
     const targets = tx.objectStore(TARGETS);
@@ -217,6 +233,10 @@ export function stageConversationWrite(conversation: Conversation, selectedDirec
           }
           const protectedConversation = protectCommittedResults(conversation, previous.result, guarded);
           if (!protectedConversation) { fail(staleRevisionError()); return; }
+          if (protectedConversation instanceof ConversationMergeRequired) {
+            fail(expectedRevision === undefined ? protectedConversation : staleRevisionError());
+            return;
+          }
           const nextRevision = Math.max(current, Number.isSafeInteger(conversation.writeRevision) ? conversation.writeRevision! : 0) + 1;
           const writeTimelineRevision = sameTimeline ? priorTimelineRevision : nextRevision;
           const entry = {
@@ -228,7 +248,8 @@ export function stageConversationWrite(conversation: Conversation, selectedDirec
             error: '',
           };
           if (directoryHandle) targets.put(directoryHandle, conversation.id);
-          revisions.put(writeRevisionRecord(entry.conversation, timeline), conversation.id);
+          const preferenceRevision = preferencesChanged ? nextRevision : previous.result?.preferenceRevision ?? 0;
+          revisions.put(writeRevisionRecord(entry.conversation, timeline, preferenceRevision), conversation.id);
           tx.objectStore(OUTBOX).put(entry, conversation.id);
           finish(entry);
         };

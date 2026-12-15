@@ -12,6 +12,8 @@ interface AddMenuOptions {
   getSelectedSkillId?: () => string;
   onApplySkill: (record: SkillRecord) => unknown;
   onOpenSkills: (options?: { recordId?: string }) => unknown;
+  onOpenPlugins?: () => unknown;
+  onTogglePlugin?: (id: string) => void;
   onNotice?: (text: string, level: 'info' | 'error') => unknown;
 }
 
@@ -22,7 +24,7 @@ import { icon } from '../../icons.ts';
 
 /** A composer menu owns selection only; file, Agent and send actions keep their existing owners. */
 export function createComposerAddMenu({ root, trigger, store, getContextKey = () => '',
-  getSkillBlockReason = () => '', getSelectedSkillId = () => '', onApplySkill, onOpenSkills,
+  getSkillBlockReason = () => '', getSelectedSkillId = () => '', onApplySkill, onOpenSkills, onOpenPlugins, onTogglePlugin,
   onNotice = () => {} }: AddMenuOptions) {
   const document = root.ownerDocument;
   const list = root.querySelector<HTMLElement>('[data-menu-skills]')!;
@@ -109,6 +111,14 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
     const button = (event.target as Element).closest('button');
     if (!button || !root.contains(button) || button.disabled) return;
     if (!session || !current(session)) { close(); return; }
+    // Switching workbenches replaces the entry buttons. Close while this
+    // selection still belongs to the current menu session.
+    if (button.dataset.pluginEntry && onTogglePlugin) {
+      const id = button.dataset.pluginEntry;
+      close({ restoreFocus: true });
+      onTogglePlugin(id);
+      return;
+    }
     const record = records.find(item => item.id === button.dataset.skillId);
     if (record) {
       const parsed = parseSkillMarkdown(record.raw, { fileName: record.sourceFileName });
@@ -120,6 +130,7 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
       return;
     }
     if (button.dataset.menuAction === 'skills') { close(); onOpenSkills(); return; }
+    if (button.dataset.menuAction === 'plugins') { close(); onOpenPlugins?.(); return; }
     // Existing input and Agent listeners execute the selected action.
     close();
   };

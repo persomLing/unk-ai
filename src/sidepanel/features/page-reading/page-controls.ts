@@ -202,6 +202,7 @@ export function createPageControls({ state, input, document, find, pastedText, g
       tabId: tab!.id,
       windowId: tab!.windowId,
       url: tab!.url,
+      documentId: tab!.documentId,
       title: String(tab!.title || '').trim(),
       favIconUrl: tab!.favIconUrl || '',
     };
@@ -210,7 +211,8 @@ export function createPageControls({ state, input, document, find, pastedText, g
   function syncActivePageSignal(tab: ReadableTab | null | undefined = null) {
     markActiveTabResolved();
     const next = activePageSignal(tab);
-    if (state.activePageSignal?.tabId !== next?.tabId || state.activePageSignal?.url !== next?.url) visualPreparation.cancel();
+    if (state.activePageSignal?.tabId !== next?.tabId || state.activePageSignal?.url !== next?.url
+      || state.activePageSignal?.documentId !== next?.documentId) visualPreparation.cancel();
     const enabled = pageContextEnabledForNavigation(state.activePageSignal, next, state.pageContextPreference);
     state.disablePageContext = !enabled;
     const toggle = $<HTMLInputElement>('#composer-page-toggle');

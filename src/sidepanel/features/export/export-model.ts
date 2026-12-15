@@ -1,7 +1,7 @@
 import { assertImageAttachmentsAvailable, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
 import { presentVideoNotesMessage, videoAttachmentName } from '../video-notes/video-notes-presentation.ts';
 import { copyIllustrationPlacement } from '../illustration/illustration-placement.ts';
-import { copyIllustrationLayout, illustrationDimensions } from '../illustration/illustration-layout.ts';
+import { copyIllustrationLayout, illustrationDimensions, isAnswerIllustration } from '../illustration/illustration-layout.ts';
 import { visibleUserAttachments } from '../messages/message-decorations.ts';
 
 
@@ -10,10 +10,12 @@ import type { Attachment, Conversation, IllustrationLayout, IllustrationPlacemen
 export type ExportFormat = 'png' | 'pdf' | 'html';
 export type ExportPicture = { name: string; dataUrl?: string; imagePath?: string; loadError?: string };
 type ExportAttachment = ExportPicture & { type: 'image' | 'document' };
-type Source = { title: string; url: string };
+export type ExportSource = { title: string; url: string };
+type Source = ExportSource;
 type SourceInput = { title?: string; url?: string };
 type ExportIllustration = ExportPicture & {
   generated: boolean;
+  workbench?: true;
   videoGenerated?: boolean;
   frameTime?: number;
   frameVerified?: boolean;
@@ -76,6 +78,7 @@ function illustrationFor(file: ImageAttachment): ExportIllustration {
   const placement = copyIllustrationPlacement(file.placement);
   const layout = copyIllustrationLayout(file.illustrationLayout);
   return { name: text(file.name) || '生成图片', generated: file.generated === true,
+    ...(file.source === 'plugin' ? { workbench: true } : {}),
     ...(placement ? { placement } : {}),
     ...(layout ? { illustrationLayout: layout } : {}), ...illustrationDimensions(file),
     ...(file.videoGenerated ? { videoGenerated: true } : {}),
@@ -109,11 +112,24 @@ export function createExportSnapshot(conversation: Conversation | null | undefin
         ...(message.fundMode ? { fundMode: true, ...(message.fundSkillId ? { fundSkillId: text(message.fundSkillId) } : {}) } : {}),
         sources: (Array.isArray(message.sources) ? message.sources : []).map(sourceFor).filter(Boolean) as Source[],
         illustrations: (Array.isArray(message.attachments) ? message.attachments : [])
-          .filter((file): file is ImageAttachment => file?.type === 'image' && (file.generated || file.videoFrame)! as boolean).map(illustrationFor) };
+          .filter(isAnswerIllustration).map(illustrationFor) };
     }
   }
   return freeze({ id: text(conversation.id), title: text(conversation.title) || '未命名对话',
     createdAt: text(conversation.createdAt), turns });
+}
+
+/** Summarize source hosts for raster exports without exposing long URLs in the artwork. */
+export function summarizeExportSources(sources: readonly ExportSource[], maxDomains = 5): { count: number; domains: string[]; omittedDomains: number } {
+  const limit = Number.isFinite(maxDomains) ? Math.max(0, Math.floor(maxDomains)) : 5;
+  const domains = [...new Set(sources.map(source => {
+    try {
+      return new URL(source.url).hostname.replace(/^www\./i, '');
+    } catch {
+      return '';
+    }
+  }).filter(Boolean))];
+  return { count: sources.length, domains: domains.slice(0, limit), omittedDomains: Math.max(0, domains.length - limit) };
 }
 
 export function selectExportSnapshot(snapshot: ExportSnapshot | null | undefined, selectedIds: Iterable<string> | null | undefined, { title }: { title?: string } = {}): ExportSnapshot {

@@ -33,6 +33,6 @@ export function createPageSummaryCommand({ state, getDraft, consumeSlash = () =>
     state.draftSource = null;
     state.rewoundCommand = null;
     state.lastSentFingerprint = '';
-    await send(custom || PROMPT, { requirePage: true });
+    await send(custom || PROMPT, { requirePage: true, pageSummary: true });
   };
 }

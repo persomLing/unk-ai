@@ -85,6 +85,7 @@ import { createWebResearchTools } from '../sidepanel/features/web-research/resea
 import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.ts';
 import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
 import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.ts';
+import { pluginForMessage, PLUGIN_PROVIDER_ID } from '../sidepanel/features/plugins/plugin-context.ts';
 import { appendProviderContext, requiredContextReserve } from './context-request.ts';
 import { awaitWithAbort } from '../utils/abortable.ts';
 import { assertPageTarget } from '../utils/page-target.ts';
@@ -164,9 +165,11 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       if (!run.ref) run.bind({ conversation, user, assistant });
       selectedSkill(user.attachments);
       const submittedUser = structuredClone(user);
+      const plugin = pluginForMessage(submittedUser);
       const policy = replyPolicyFor(submittedUser);
       const formatContent = policy.formatContent || ((content: string) => content);
       const requiredContext = [...new Set([...(hasSelectedSkill(user.attachments) ? [SKILL_PROVIDER_ID] : []), ...(policy.requiredContext || [])])];
+      if (plugin?.context) requiredContext.push(PLUGIN_PROVIDER_ID);
       if (requiredContext.length && !contextAssembler) throw new Error('本轮 Skill 或必需上下文能力未装配，无法执行所选任务。');
       const ref = run.ref!;
       const assertCurrent = () => {
@@ -223,6 +226,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           + (readOnlySetup ? readOnlyContextReserve(readOnlySetup) : 0);
         const requestConversation = policy.isolated ? { messages: [submittedUser, assistant] } : conversation;
         let contextInput: PrepareInput = { question, selection: submittedUser.selection || null, attachments: submittedUser.attachments || [] };
+        if (plugin) contextInput.plugin = plugin;
         if (policy.prepareContext) {
           // Registration failures must precede any auxiliary model work.
           for (const id of requiredContext) {
@@ -263,7 +267,8 @@ export function createChatService({ repository, runner, modelGateway, contextAss
             ...ref, signal: run.signal, deadlineAt: run.deadlineAt, mode: 'chat',
             model: connection!.modelInfo, target: pageSourceFor(requestPage),
             budget: { contextWindow, maxTokens: fixedProfile.maxTokens || 0 },
-          }, { required: requiredContext, ...(policy.contextMaxChars === undefined ? {} : { maxChars: policy.contextMaxChars }) });
+          }, { required: requiredContext, ...(plugin ? { maxChars: 60000 }
+            : policy.contextMaxChars === undefined ? {} : { maxChars: policy.contextMaxChars }) });
           assertCurrent();
           if (collected.issues.length) run.update({ contextIssues: collected.issues.map(issue => ({ providerId: issue.providerId || (issue as typeof issue & { id?: string }).id!, code: issue.code })) });
         }

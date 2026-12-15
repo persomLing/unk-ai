@@ -28,6 +28,7 @@ export interface ModelRequestOptions {
   tools?: readonly ToolDefinition[];
   toolChoice?: 'auto' | 'none';
   onDelta?: StreamOptions['onDelta'];
+  onAssistDelta?: (delta: string) => void;
   onReasoning?: StreamOptions['onReasoning'];
   query?: string;
   maxResults?: number;
@@ -38,7 +39,7 @@ export interface ModelRequestOptions {
   retried?: boolean;
 }
 
-type TransportRequest = Omit<Partial<ModelRequestOptions>, 'requestId' | 'purpose' | 'onDelta' | 'onReasoning' | 'retried'> & {
+type TransportRequest = Omit<Partial<ModelRequestOptions>, 'requestId' | 'purpose' | 'onDelta' | 'onAssistDelta' | 'onReasoning' | 'retried'> & {
   reasoningEnabled?: boolean;
 };
 type RunProfile = Partial<Pick<RequestProfile, typeof PROFILE_FIELDS[number]>>;
@@ -155,14 +156,14 @@ import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
-  'prompt-optimize',
+  'prompt-optimize', 'plugin-assist',
 ] as const);
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
   answer: ANSWER_TIMEOUT_MS, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
   'research-decision': 8000, 'web-search': 25000, 'web-fetch': 25000, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
   'video-summary': 60000, 'video-frame-transcript': 45000, 'image-generation': IMAGE_TURN_TIMEOUT_MS, 'illustration-plan': 15000,
-  'prompt-optimize': 15000,
+  'prompt-optimize': 15000, 'plugin-assist': 30000,
 });
 
 const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
@@ -170,7 +171,7 @@ const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
   'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'] as const;
 // These requests use small classification budgets by default. Video outlining
 // may explicitly use reasoning under the frozen model's supported settings.
-const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize']);
+const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize', 'plugin-assist']);
 const PROMPT_OPTIMIZE_MAX_TOKENS = 1200;
 const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', ...MODEL_FIELDS] as const;
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
@@ -267,6 +268,7 @@ export function createModelTransport({ fetchImpl }: { fetchImpl?: typeof fetch }
       return complete({ ...input, includeUsage: true, onDelta, onReasoning, onStreamActivity, ...(onUsage ? { onUsage } : {}) });
     }
     if (purpose === 'agent-decision') return requestAgentDecision(input);
+    if (purpose === 'plugin-assist' && onDelta) return streamChatCompletion({ ...input, onDelta });
     if (purpose === 'image-generation') return requestImageGeneration({ ...input, model: profile.imageProfile?.model });
     if (purpose === 'web-search') return requestGatewayWebSearch({ ...input, endpointName: profile.webSearchEndpoint, maxResults: input.maxResults });
     if (purpose === 'web-fetch') return requestGatewayWebFetch({ ...input, endpointName: profile.webFetchEndpoint });
@@ -321,6 +323,10 @@ export function createModelGateway({
     function request<O extends ModelRequestOptions>(options: O): Promise<ModelRequestResult<O>>;
     function request(options: ModelRequestOptions = {} as ModelRequestOptions): Promise<TransportResult | undefined> {
       const { requestId, purpose, signal, onDelta, onReasoning } = options;
+      const { onAssistDelta } = options;
+      if (onAssistDelta !== undefined && (purpose !== 'plugin-assist' || typeof onAssistDelta !== 'function')) {
+        return Promise.reject(errorWith('ERR_MODEL_PURPOSE', '仅插件辅助请求可使用独立输出回调。'));
+      }
       if (controller.signal.aborted) return Promise.reject(safeFailure(cancellation(controller.signal.reason), config.apiKey));
       if (runDeadline !== undefined && now() >= runDeadline) {
         return Promise.reject(errorWith('ERR_MODEL_TIMEOUT', '模型运行已超过截止时间。', 'TimeoutError'));
@@ -380,7 +386,7 @@ export function createModelGateway({
         return Promise.reject(new TypeError('Model request timeout/deadline must be finite.'));
       }
       const streamsAnswer = purpose === 'answer';
-      const timeoutMs = streamsAnswer || purpose === 'image-generation' || purpose === 'prompt-optimize'
+      const timeoutMs = streamsAnswer || purpose === 'image-generation' || purpose === 'prompt-optimize' || purpose === 'plugin-assist'
         ? Math.min(requestedTimeout, DEFAULT_MODEL_TIMEOUTS[purpose]) : requestedTimeout;
       const defaultTokens = ['answer', 'agent-decision', 'suggestions'].includes(purpose) ? config.maxTokens
         : purpose === 'visual-decision' ? 400
@@ -415,6 +421,7 @@ export function createModelGateway({
             : NON_REASONING_PURPOSES.has(purpose) ? { reasoningEnabled: false } : {}),
         }));
         fingerprint = JSON.stringify(canonical({ purpose, input, timeoutMs, deadlineAt: options.deadlineAt,
+          ...(onAssistDelta ? { stream: true } : {}),
           ...(purpose === 'image-generation' ? { imageProfile: config.imageProfile } : {}) }));
       } catch {
         return Promise.reject(new TypeError('Model request data must be serializable.'));
@@ -523,6 +530,7 @@ export function createModelGateway({
         if (!live()) return undefined;
         return transport({ purpose, profile: config, request: input, signal: requestController.signal,
           ...(observes || streamsAnswer ? { onDiagnostic } : {}),
+          ...(onAssistDelta ? { onDelta: (chunk: string) => { if (live()) onAssistDelta(chunk); } } : {}),
           ...(streamsAnswer ? {
             onStreamActivity: streamActivity,
             onDelta: (...args) => { if (streamActivity()) { firstOutput('content', args); if (live()) onDelta?.(...args); } },

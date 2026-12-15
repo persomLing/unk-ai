@@ -30,7 +30,7 @@ const simpleKeys = new Set(['name', 'description', 'allowed-tools', 'metadata', 
 const descriptiveTextKeys = new Set(['title', 'summary']);
 const descriptiveMetaKeys = new Set([
   'tags', 'created', 'updated', 'date', 'author', 'version',
-  'type', 'category', 'categories', 'lang', 'language', 'source',
+  'type', 'category', 'categories', 'lang', 'language', 'source', 'manual',
 ]);
 const EXTERNAL_TOOL_PATTERN = new RegExp([
   '\\bmcp__[a-z0-9_-]+',

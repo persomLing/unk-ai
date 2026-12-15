@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, relative, resolve } from 'node:path';
+import { unzipSync } from 'fflate';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -12,6 +13,20 @@ const jsonFile = path => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/
 function git(args, cwd = root) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim();
+}
+
+// Inspect each outgoing commit, including changes reverted in a later commit.
+const privateDocTerms = 'ecommerce-studio|/ecom([^a-z]|$)|电商图文工作台';
+export function assertPublicHistory(runGit = git) {
+  const log = ['log', '--full-history', '-m', '-1', '--format=%h'];
+  const outgoing = ['HEAD', '--not', '--remotes=origin', '--'];
+  const blocked = runGit([...log, ...outgoing, 'src/plugins', 'output/workbench', 'dist', '*.zip'])
+    || runGit([...log, '-G' + privateDocTerms, ...outgoing, 'README.md', 'CHANGELOG.md', 'docs/USER-GUIDE.md', 'docs/USER-GUIDE.html']);
+  if (blocked) throw new Error('待推送提交 ' + blocked + ' 含本机私有插件、构建产物或私有插件文档。请用独立的公开提交历史发布。');
+}
+
+function checkPublicDocument(text) {
+  if (new RegExp(privateDocTerms, 'i').test(text)) throw new Error('发布说明或操作手册中含有本机工作台资料。');
 }
 
 export function githubRepository(remote) {
@@ -41,10 +56,12 @@ export function prepareReleaseFiles(cwd = root, { skipGuide = false } = {}) {
   }
   if (!skipGuide) {
     const guide = readFileSync(resolve(cwd, 'docs/USER-GUIDE.html'), 'utf8');
+    checkPublicDocument(guide);
     const guideVersion = guide.match(/适用版本：(\d+\.\d+\.\d+)/)?.[1];
     if (guideVersion !== version) throw new Error('请先更新操作手册并运行 npm run docs:build。');
   }
   const section = releaseNotes(readFileSync(resolve(cwd, 'CHANGELOG.md'), 'utf8'), version);
+  checkPublicDocument(section.body);
   const guideNote = skipGuide ? '' : '包内 `USER-GUIDE.html` 可离线阅读。';
   const notes = '# UNK AI v' + version + '\n\n' + section.body + '\n\n## 安装与更新\n\n'
     + '下载并解压 `unk-ai-v' + version + '.zip`，在 Chrome 扩展管理页加载直接包含 `manifest.json` 的目录。'
@@ -62,6 +79,29 @@ export function validatePackage(packagePath, report, version, commit) {
   const bytes = readFileSync(packagePath);
   if (bytes.length !== report.bytes || digest(bytes) !== report.sha256) throw new Error('版本包的大小或 SHA-256 与校验记录不同。');
   return { path: packagePath, name: basename(packagePath), bytes: bytes.length, sha256: report.sha256 };
+}
+
+/** A cached ZIP must still contain exactly this build and its current documentation. */
+export function assertPublicPackage(cwd, bytes, { version, commit, notes, skipGuide = false }) {
+  const dist = resolve(cwd, 'dist');
+  const scope = jsonFile(resolve(dist, 'assets/build-scope.json'));
+  if (scope.version !== 1 || scope.scope !== 'public') throw new Error('只能发布公开构建。');
+  const entries = new Map(Object.entries(unzipSync(bytes)));
+  function verify(name, expected) {
+    const actual = entries.get(name);
+    if (!actual || digest(actual) !== digest(expected)) throw new Error('版本包与当前公开构建不一致，文件 ' + name);
+    entries.delete(name);
+  }
+  for (const file of readdirSync(dist, { recursive: true, withFileTypes: true })) {
+    if (file.isDirectory()) continue;
+    if (!file.isFile()) throw new Error('公开构建中存在非常规文件。');
+    const path = resolve(file.parentPath, file.name);
+    verify(relative(dist, path).replaceAll('\\', '/'), readFileSync(path));
+  }
+  verify('RELEASE-NOTES.md', notes);
+  if (!skipGuide) verify('USER-GUIDE.html', readFileSync(resolve(cwd, 'docs/USER-GUIDE.html')));
+  const info = JSON.parse(Buffer.from(entries.get('RELEASE-INFO.json') ?? []).toString('utf8'));
+  if (entries.size !== 1 || info.version !== version || info.commit !== commit) throw new Error('版本包包含额外文件或版本信息不匹配。');
 }
 
 export function createGitHubClient({ token, fetchImpl = fetch } = {}) {
@@ -142,24 +182,22 @@ export async function publishGitHubRelease({ client, repository, tag, commit, no
 
 async function releaseCurrent({ skipGuide } = {}) {
   if (git(['status', '--porcelain'])) throw new Error('请先提交本次版本代码，再运行 npm run release。');
+  assertPublicHistory();
   const prepared = prepareReleaseFiles(root, { skipGuide });
   const commit = git(['rev-parse', 'HEAD']);
   const branch = git(['branch', '--show-current']);
   if (!branch) throw new Error('请在明确的发布分支上运行。');
   const remote = git(['remote', 'get-url', 'origin']);
   const repository = githubRepository(remote);
-  const client = authenticatedGitHubClient(remote);
-  const details = await client.json('/repos/' + repository);
-  if (details.permissions?.push !== true) throw new Error('当前 GitHub 登录没有仓库发布权限。');
   const existingTag = git(['tag', '--list', prepared.tag])
     ? git(['rev-parse', '--verify', 'refs/tags/' + prepared.tag + '^{commit}']) : null;
   if (existingTag && existingTag !== commit) throw new Error('该版本 tag 已绑定其他提交，请递增版本号。');
   console.log('检查版本 ' + prepared.version + '（' + commit.slice(0, 7) + '）');
-  if (process.platform === 'win32') execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm run check'], { cwd: root, stdio: 'inherit', windowsHide: true });
-  else execFileSync('npm', ['run', 'check'], { cwd: root, stdio: 'inherit' });
+  if (process.platform === 'win32') execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm run check:release'], { cwd: root, stdio: 'inherit', windowsHide: true });
+  else execFileSync('npm', ['run', 'check:release'], { cwd: root, stdio: 'inherit' });
   if (git(['status', '--porcelain']) || git(['rev-parse', 'HEAD']) !== commit) throw new Error('检查期间源码或提交发生变化，请重新提交并发布。');
   writeFileSync(resolve(root, 'output/release-check-v' + prepared.version + '.json'), JSON.stringify({
-    version: prepared.version, commit, command: 'npm run check', passed: true, completedAt: new Date().toISOString(),
+    version: prepared.version, commit, command: 'npm run check:release', passed: true, completedAt: new Date().toISOString(),
   }, null, 2) + '\n');
   const packagePath = resolve(root, 'unk-ai-v' + prepared.version + '.zip');
   const reportPath = resolve(root, 'output/package-v' + prepared.version + '-validation.json');
@@ -175,6 +213,7 @@ async function releaseCurrent({ skipGuide } = {}) {
   }
   const packageReport = jsonFile(reportPath);
   const packageInfo = validatePackage(packagePath, packageReport, prepared.version, commit);
+  assertPublicPackage(root, readFileSync(packagePath), { ...prepared, commit, skipGuide });
   if (packageReport.releaseFiles?.includes('USER-GUIDE.html') !== !skipGuide) {
     throw new Error('版本包内的操作手册与发布选项不符。');
   }
@@ -189,6 +228,12 @@ async function releaseCurrent({ skipGuide } = {}) {
     assets.push(guidePath);
   }
   writeFileSync(checksum, checksumContents);
+  const client = authenticatedGitHubClient(remote);
+  const details = await client.json('/repos/' + repository);
+  if (details.permissions?.push !== true) throw new Error('当前 GitHub 登录没有仓库发布权限。');
+  if (git(['status', '--porcelain']) || git(['rev-parse', 'HEAD']) !== commit || git(['branch', '--show-current']) !== branch) {
+    throw new Error('打包期间工作区或分支发生变化，请重新检查。');
+  }
   if (!existingTag) git(['tag', '-a', prepared.tag, commit, '-F', prepared.notesPath]);
   console.log('推送 ' + branch + ' 与 ' + prepared.tag);
   git(['push', '--atomic', 'origin', 'HEAD:refs/heads/' + branch, 'refs/tags/' + prepared.tag]);

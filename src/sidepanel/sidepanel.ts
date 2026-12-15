@@ -139,7 +139,7 @@ import { createFundModeController, FUND_WORKFLOW_ITEMS, MARKET_TEMP_PROMPT_SCENA
 import { appendFundBasketCodes } from './features/fund-mode/fund-compare-basket.ts';
 import { createFundReportExporter } from './features/fund-mode/fund-report-export.ts';
 import './features/fund-mode/fund-mode.css';
-import { imageReplyLayout } from './features/illustration/illustration-layout.ts';
+import { imageReplyLayout, isAnswerIllustration } from './features/illustration/illustration-layout.ts';
 import { directImageForMessage, IMAGE_DRAFT_PREFIX, IMAGE_MODEL_REQUIRED, imageReferenceForGeneration } from '../utils/image-generation-command.ts';
 import { createVideoNotesEntry } from './features/video-notes/video-notes-entry.ts';
 import { VIDEO_NOTES_LABEL } from './features/video-notes/video-notes-command.ts';
@@ -251,6 +251,9 @@ import { createBackgroundReplyClient } from './features/background-reply/backgro
 import { createSkillLibrary } from './features/skills/skill-library.ts';
 import { BUILTIN_SKILLS, isBuiltinSkillId } from './features/skills/builtin-skills.ts';
 import { createSkillLibraryView } from './features/skills/skill-library-view.ts';
+import { resolveBundledSkillManual } from './features/skills/skill-vite-manuals.ts';
+import { createLocalManualStore } from './core/local-manual-store.ts';
+import './core/manual-preview.css';
 import { createSkillAttachment } from './features/skills/skill-context.ts';
 import { parseSkillMarkdown } from './features/skills/skill-format.ts';
 import {
@@ -260,6 +263,19 @@ import {
   renderComposerSkillBar,
 } from './features/skills/conversation-skill.ts';
 import { modeConflictReason } from './features/composer/mode-exclusivity.ts';
+import {
+  createPluginStore,
+  createPluginSourceDirectory,
+  createPluginRuntimeDirectory,
+  loadRuntimePluginEntries,
+  mergePluginEntries,
+  createDefaultPluginRegistryClient,
+  createPluginPanel,
+  createPluginLibraryView,
+  createPluginImageSaver,
+  pluginEntries,
+} from './features/plugins/plugin-workbench.ts';
+import { withPluginSnapshot } from './features/plugins/plugin-submission.ts';
 import { getFundSkill } from './features/fund-mode/fund-skills.ts';
 import { recallQueuedDraft } from './features/composer/queue-recall.ts';
 import { createPageSummaryCommand } from './features/page-reading/page-summary-command.ts';
@@ -352,6 +368,9 @@ let modelSelectionSave: ConversationSave | null = null;
 let draftConversationSkill: NonNullable<Conversation['activeSkill']> | null = null;
 let conversationSkillSave: ConversationSave | null = null;
 let conversationFundModeSave: ConversationSave | null = null;
+let pluginPreferenceSave: ConversationSave | null = null;
+let pluginPanel: ReturnType<typeof createPluginPanel> | undefined;
+let pluginLibraryView: ReturnType<typeof createPluginLibraryView> | undefined;
 const conversationOrganization = createConversationOrganizationStore();
 let selectionExplainActionReady = false;
 
@@ -434,7 +453,7 @@ const pageReadState = createPageReadState({ onChange: activity => {
 const pageQuestionChoice = createPageQuestionChoice({
   snapshot: () => ({ conversation: state.conversation, draft: pastedText.getValue(),
     tabId: state.activePageSignal?.tabId, url: state.activePageSignal?.url, title: state.activePageSignal?.title,
-    mode: `${Boolean(agentSlot?.isMode())}:${state.disablePageContext}`,
+    mode: `${Boolean(agentSlot?.isMode())}:${state.disablePageContext}:${pluginPanel?.current()?.id ?? ''}`,
     source: normalizeDraftSource(state.draftSource)?.topicId || '',
     selection: JSON.stringify([state.pageSelection || null, state.webpageSelection || null]), attachments: [...state.attachments] }),
   render: value => {
@@ -497,6 +516,9 @@ function renderQueueBar() {
 }
 
 function recallQueueItem() {
+  const item = state.messageQueue[0];
+  if (pluginPanel?.current() && item && (item.pageCommand || item.attachments?.some(a => a.type === 'skill')
+    || directImageForMessage(item))) { toast('请先退出工作台再撤回其他模式的提问。'); return; }
   if (!recallQueuedDraft({ state, input, pastedText, notify: toast, setPageSelection })) return;
   renderAttachments();
   resizeInput();
@@ -582,6 +604,8 @@ const messageRewind = createMessageRewind({
     if (!state.ready || state.preparingAttachments) return '正在准备附件或会话，请稍后回退。';
     if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy() || agentTaskRestart.isPending()) return '任务仍在运行，请先停止再回退。';
     if (message?.pageCommand?.kind === 'video-notes') return composerModeBlockReason('video');
+    if (pluginPanel?.current() && directImageForMessage(message)) return composerModeBlockReason('image');
+    if (pluginPanel?.current() && message?.attachments?.some(a => a.type === 'skill')) return composerModeBlockReason('skill');
     return '';
   },
   applyDraft: draft => {
@@ -728,6 +752,7 @@ function composerModeSnapshot() {
   const skillName = turnSkill?.skill?.name || state.conversationSkill?.name || '';
   const skillScope = turnSkill ? 'turn' : state.conversationSkill ? 'conversation' : '';
   return {
+    pluginName: pluginPanel?.current()?.name,
     skillName,
     skillScope,
     fundMode: Boolean(state.fundMode),
@@ -787,7 +812,7 @@ function persistLastActiveConversation(conversationId: string | null) {
   persistLastActiveConversationValue(chrome.storage?.local, conversationId);
 }
 
-const { showConversation, renderPreviousChatButton } = createPreviousConversationView({
+const { showConversation: displayConversation, renderPreviousChatButton } = createPreviousConversationView({
   state, previousChatWrap, previousChatBtn, previousChatTip,
   getPreviousConversation: () => previousConversationSwitch,
   setPreviousConversation: value => { previousConversationSwitch = value; },
@@ -802,6 +827,11 @@ const { showConversation, renderPreviousChatButton } = createPreviousConversatio
   getPastedText: () => pastedText,
   toggleModelDropdown, persistLastActiveConversation, recentContextUsage, syncConversationModel, syncConversationSkill,
 });
+
+function showConversation(conversation: Conversation | null | undefined) {
+  displayConversation(conversation);
+  void pluginPanel?.showConversation(conversation);
+}
 
 function rememberConversationModel(model: Parameters<typeof modelSelectionFor>[0], effort?: string) {
   const selection = modelSelectionFor(model, effort);
@@ -869,7 +899,10 @@ function renderPageSelection() {
 
 const welcomeView = createWelcomeView($('#welcome')!);
 function openOptionsAt(mode = '') {
-  const query = mode === 'account' ? '?mode=account#account-section' : mode === 'api' ? '?mode=api#connection-section' : '';
+  const query = mode === 'account' ? '?mode=account#account-section'
+    : mode === 'api' ? '?mode=api#connection-section'
+      : mode === 'plugins' ? '#plugins-section'
+        : '';
   if (query && chrome.runtime?.getURL && chrome.tabs?.create) {
     try {
       const url = chrome.runtime.getURL(`src/options/index.html${query}`);
@@ -1503,7 +1536,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   const enteringWelcome = !hasMessages && !messagesElement.hidden;
   welcome.hidden = hasMessages;
   messagesElement.hidden = !hasMessages;
-  welcomeView.setActive(!hasMessages && !state.fundMode);
+  welcomeView.setActive(!hasMessages && !state.fundMode && !pluginPanel?.current());
   if (typeof fundModeUi !== 'undefined') fundModeUi.syncView({ hasMessages });
   const heading = $('#conversation-title')!;
   const title = hasMessages ? conversation!.title || '新对话' : '';
@@ -1542,6 +1575,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
     disposeChartsIn(discarded);
     discarded.remove();
   }
+  pluginPanel?.syncMessages();
   renderMessageWindowBars(windowSnapshot, hasMessages);
   replyClock.sync();
   renderContextChip();
@@ -1809,10 +1843,13 @@ function updateComposer() {
   }
   const skillsButton = $<HTMLButtonElement>('#skills-button');
   if (skillsButton) skillsButton.disabled = !state.ready || state.preparingAttachments;
+  const pluginsButton = $<HTMLButtonElement>('#plugins-button');
+  if (pluginsButton) pluginsButton.disabled = !state.ready || state.preparingAttachments;
   if (promptOptimizer) promptOptimizer.sync();
   else syncComposerReadOnly(false);
   $('#composer')!.classList.toggle('is-generating', busy);
   updatePageToolbar();
+  pluginPanel?.notifyChatState();
 }
 
 function scrollToLatest(force = false) {
@@ -1889,7 +1926,8 @@ async function ensureConversation(signal?: AbortSignal | null): Promise<PanelCon
   });
   signal?.throwIfAborted();
   state.storageInfo = storageInfo;
-  showConversation(conversation);
+  displayConversation(conversation);
+  void pluginPanel?.showConversation(conversation, true);
   renderConversation();
   return conversation;
 }
@@ -1947,7 +1985,7 @@ const { selectConversation, newConversation, historyDeletionBlocked } = createHi
   getAgentTurnCallbacks: () => agentTurnCallbacks,
   getSelectionChats: () => selectionChats,
   getModelSelectionSave: () => {
-    const pending = [modelSelectionSave, conversationSkillSave, conversationFundModeSave].filter(Boolean);
+    const pending = [modelSelectionSave, conversationSkillSave, conversationFundModeSave, pluginPreferenceSave].filter(Boolean);
     return pending.length ? Promise.all(pending) : null;
   },
   getHistoryOrganization: () => historyOrganization,
@@ -2505,10 +2543,13 @@ $('#composer-skill-bar')?.addEventListener('click', (event) => {
     void skillLibraryView.open(activeId ? { recordId: activeId } : {});
   }
 });
+const localManualStore = createLocalManualStore();
 const skillLibraryView = createSkillLibraryView({
   root: $<HTMLDialogElement>('#skills-dialog')!, store: skillLibrary,
   getContextKey: () => state.conversation?.id || '',
   getApplyBlockReason: skillApplyBlockReason, onApply: applySkill,
+  resolveBundledManual: resolveBundledSkillManual,
+  manualStore: localManualStore,
   onNotice: (message, kind) => toast(message, kind),
 });
 composerAddMenu = createComposerAddMenu({
@@ -2517,6 +2558,8 @@ composerAddMenu = createComposerAddMenu({
   getSkillBlockReason: skillApplyBlockReason,
   getSelectedSkillId: () => state.attachments.find(item => item.type === 'skill')?.skill?.id || state.conversationSkill?.id || '',
   onApplySkill: applySkill, onOpenSkills: options => { void skillLibraryView.open(options); },
+  onOpenPlugins: () => { void pluginLibraryView?.open(); },
+  onTogglePlugin: id => { void pluginPanel?.toggle(id); },
   onNotice: (message, kind) => toast(message, kind),
 });
 let selectionChatsDisposed = false;
@@ -2737,6 +2780,7 @@ function updateStreamingMessage(id: string) {
     hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
     citationContext: citationContextForReply(message, messages[index - 1], state.conversation),
   });
+  if (message?.status !== 'streaming') pluginPanel?.syncMessages();
   updateLatestVisibility();
 }
 
@@ -2745,6 +2789,8 @@ async function compressContext(...[conversation, beforeAssistantId, options]: Pa
 }
 
 function submitConversationMessage(text: string, options: SubmissionOptions) {
+  try { options = withPluginSnapshot(options, () => pluginPanel?.snapshot()); }
+  catch (error) { toast((error as Error).message, 'error'); return Promise.resolve(false); }
   promptOptimizer?.reset();
   return application.conversations.sendMessage(text, options);
 }
@@ -3102,6 +3148,7 @@ const slashCommands = createSlashCommandPalette({
     return [
       { id: 'fund', group: state.fundMode ? '基金研究 · 盈米 MCP' : '通用指令', command: '/fund', label: state.fundMode ? '退出基金模式' : '基金研究模式', description: state.fundMode ? '返回普通阅读与对话模式' : '开启盈米 MCP 金融基金研究工作台', icon: 'trending-up', keywords: ['jijin', 'fund', '基金', '理财', '盈米', 'mcp'] },
       ...fundOnlyCommands,
+      ...(pluginPanel?.commands() ?? []),
       { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
       { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
       { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '合并≤5集、依次排队≤10集，支持贴链接', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
@@ -3130,6 +3177,7 @@ const slashCommands = createSlashCommandPalette({
     resizeInput();
     updateComposer();
     const fundScenario = (item as { fundScenario?: typeof FUND_WORKFLOW_ITEMS[number] }).fundScenario;
+    if (item.id.startsWith('plugin:')) { void pluginPanel?.toggle(item.id.slice(7)); return; }
     if (fundScenario) { fundModeUi.fillQuickDraft(fundScenario); return; }
     if (item.id === 'fund') { toggleFundMode(); return; }
     if (item.id === 'compare') { openMultiTabCompare(); return; }
@@ -3713,8 +3761,8 @@ messagesElement.addEventListener('click', async (event) => {
     return;
   }
   if (button.dataset.action === 'reference-image') {
-    const image = message.role === 'assistant' && message.attachments?.find((item): item is import('../types/domain.ts').ImageAttachment => item.id === button.dataset.imageId
-      && item.type === 'image' && ((item.generated || item.videoFrame) as boolean));
+    const image = message.role === 'assistant' && message.attachments?.find((item): item is ImageAttachment =>
+      item.id === button.dataset.imageId && isAnswerIllustration(item));
     if (image) activateImageDraft({ id: makeId(), type: 'image', name: `参考图 · ${image.name || '对话图片'}`, dataUrl: image.dataUrl,
       width: image.width, height: image.height, source: 'conversation-image' });
     return;
@@ -3738,6 +3786,7 @@ messagesElement.addEventListener('click', async (event) => {
   if (button.dataset.action === 'export-fund-report-html' || button.dataset.action === 'print-fund-report') {
     const current = state.conversation;
     if (!current || message.role !== 'assistant' || !message.fundMode) return;
+    button.closest<HTMLElement>('.fund-report-export-options:popover-open')?.hidePopover();
     button.disabled = true;
     try { await exportFundReport(current, id, button.dataset.action === 'print-fund-report' ? 'print' : 'html'); }
     finally { button.disabled = false; }
@@ -3888,6 +3937,90 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
   }
 });
 const startupController = new AbortController();
+{
+  const hostVersion = chrome.runtime?.getManifest?.().version;
+  const allPluginEntries = mergePluginEntries(pluginEntries, await loadRuntimePluginEntries({ hostVersion }));
+  const pluginStore = createPluginStore(chrome.storage.local, navigator.locks);
+  const pluginSourceDirectory = createPluginSourceDirectory();
+  const pluginRuntimeDirectory = createPluginRuntimeDirectory();
+  const pluginRegistry = createDefaultPluginRegistryClient();
+  pluginPanel = createPluginPanel({
+    messages: messagesElement,
+    entries: allPluginEntries, changes: chrome.storage.onChanged,
+    getConversation: () => state.conversation,
+    remember(conversation) {
+      const pending = conversationSaver.savePreference(conversation, 'activePluginId');
+      pluginPreferenceSave = pending;
+      void pending.then(() => { if (pluginPreferenceSave === pending) pluginPreferenceSave = null; });
+    },
+    conflict: () => composerModeBlockReason('plugin'),
+    canEnter: () => Boolean(state.ready && !state.preparingAttachments && !historyMutationBusy && !agentTaskRestart.isPending()
+      && !state.isSubmitting && !promptOptimizing),
+    onChange() {
+      if (!state.ready) return;
+      welcomeView.setActive(!state.conversation?.messages.length && !state.fundMode && !pluginPanel?.current());
+      if (slashCommands.isOpen()) slashCommands.sync();
+      pageQuestionChoice.refresh();
+      composerAddMenu?.sync();
+      updateComposer();
+    },
+    ports: {
+      diagnostic: recordDiagnostic,
+      shell: $('#app')!, input, store: pluginStore, modelGateway,
+      profileFor: image => state.accountSession?.mode === 'account' && state.accountSession.status !== 'active'
+        ? null : chatRequestProfile(undefined, undefined, { allowDefaultModel: Boolean(image) }),
+      pageEnabled: () => !state.disablePageContext && !normalizeDraftSource(state.draftSource),
+      // A workbench click is the binding point. Capture the current document
+      // after the background tab lookup instead of rejecting an unchanged tab
+      // against a possibly older SPA document remembered by the sidebar.
+      captureTarget: signal => capturePageTarget({ ...conversationBrowser, signal }),
+      sendPageMessage: conversationBrowser.sendMessage,
+      readPage: (target, deep, signal) => readCurrentPageForRequest('', { target, deep, signal }),
+      download: markdownDownloader,
+      saveImage: createPluginImageSaver({ getConversation: () => state.conversation, saver: conversationSaver,
+        updateConversation: updateConversationByStorage, repository: application.repository,
+        onSaved(saved) { projectConversationStorageStatus(saved.id, saved); renderConversation(); } }),
+      prefill(text) {
+        if (input.readOnly || !state.ready || pastedText.getValue().trim()) throw new Error('请先处理输入框中的草稿。');
+        if (!text.trim() || text.length > 12000 || directImageForMessage({ content: text })) throw new Error('工作台草稿无效。');
+        pastedText.setValue(text);
+        state.draft = pastedText.getValue();
+        state.draftRevision++;
+        state.draftSource = null;
+        state.directModelRequest = '';
+        state.draftPageTarget = state.activePageSignal ? { ...state.activePageSignal } : null;
+        pageQuestionChoice.clear();
+        resizeInput(); updateComposer(); input.focus();
+      },
+      async submit(text) {
+        if (!state.ready || input.readOnly || !text.trim() || text.length > 12000 || directImageForMessage({ content: text })) {
+          throw new Error('暂时无法提交工作台提问。');
+        }
+        await sendMessage(text, { preserveComposerDraft: true, selection: null, pageContextEnabled: false, requestSource: null });
+      },
+      notify: message => toast(message, 'info'),
+      openLightbox: ({ items, index }) => { imagePreview.open({ items, index }); },
+      openSettings: () => openOptionsAt('plugins'),
+      isBusy: () => Boolean(state.generatingId || state.isSubmitting || state.preparingAttachments
+        || state.compressing || agentSlot?.isBusy() || agentTaskRestart.isPending() || application.runner.active()),
+    },
+  });
+  pluginLibraryView = createPluginLibraryView({
+    root: $<HTMLDialogElement>('#plugins-dialog')!,
+    entries: allPluginEntries,
+    store: pluginStore,
+    sourceDir: pluginSourceDirectory,
+    runtimeDir: pluginRuntimeDirectory,
+    registry: pluginRegistry,
+    hostVersion,
+    manualStore: localManualStore,
+    panel: pluginPanel,
+    onTogglePlugin: id => { void pluginPanel?.toggle(id); },
+    onReloadExtension: () => { chrome.runtime?.reload?.(); },
+    onNotice: (message, kind) => toast(message, kind),
+  });
+  window.addEventListener('pagehide', () => { pluginLibraryView?.dispose(); void pluginPanel?.dispose(); }, { once: true });
+}
 window.addEventListener('pagehide', () => disposeSidepanel({
   latestLayoutObserver, messagesElement, disposeChartsIn, disposeNextExploration, conversationMotion,
   sendMotion, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,

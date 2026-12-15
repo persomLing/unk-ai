@@ -101,24 +101,62 @@
   .export-dialog-body { flex: 0 0 auto; overflow: visible; min-height: 0; }
 }
 .fund-report-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 31px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.fund-report-export .icon,
+.fund-report-export-options .icon { width: 14px; height: 14px; }
+.fund-report-export .icon:last-child { width: 12px; height: 12px; }
+.fund-report-export:hover,
+.fund-report-export:has(+ .fund-report-export-options:popover-open) {
+  color: var(--teal);
+  background: var(--surface-alt);
+}
+
+.fund-report-export-options {
+  padding: 5px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+}
+
+/* Use the invoking button as the implicit anchor. Older Chrome centers the popover. */
+@supports (position-area: top span-right) {
+  .fund-report-export-options {
+    inset: auto;
+    margin: 5px 0;
+    position-area: top span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-visibility: anchors-visible;
+  }
+}
+
+.fund-report-export-options button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
   font-size: 12px;
 }
 
-.fund-report-export > summary {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 28px;
-  padding-inline: 6px;
-  border-radius: 5px;
-  cursor: pointer;
-  list-style: none;
+.fund-report-export-options button:is(:hover, :focus-visible) {
+  color: var(--teal);
+  background: var(--teal-soft);
 }
-
-.fund-report-export > summary::-webkit-details-marker { display: none; }
-.fund-report-export > summary svg { width: 14px; height: 14px; }
-.fund-report-export > summary:hover,
-.fund-report-export[open] > summary { color: var(--teal); background: var(--surface-alt); }
-.fund-report-export > summary:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
-.fund-report-export-options { display: flex; flex-wrap: wrap; gap: 3px; }

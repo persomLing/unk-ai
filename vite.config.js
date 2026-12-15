@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import { dirname, resolve } from 'node:path';
-import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { build as esbuild } from 'esbuild';
 
@@ -143,11 +143,63 @@ function copyExtensionAssets() {
   };
 }
 
+function pluginBuildScope() {
+  let isPublic = false;
+  let outputDir = resolve(import.meta.dirname, 'dist');
+  return {
+    name: 'plugin-build-scope',
+    enforce: 'pre',
+    config(config, { mode }) {
+      isPublic = mode === 'public';
+      if (!config.build?.outDir) return { build: { outDir: 'dist' } };
+    },
+    configResolved(config) {
+      outputDir = resolve(config.root, config.build.outDir);
+    },
+    buildStart() {
+      if (!existsSync(outputDir)) return;
+      for (const entry of readdirSync(outputDir)) {
+        if (!isPublic && entry === 'plugins') continue;
+        rmSync(resolve(outputDir, entry), { recursive: true, force: true });
+      }
+    },
+    load(id) {
+      if (!isPublic) return null;
+      const normalized = id.split('?')[0].replaceAll('\\', '/');
+      if (normalized.endsWith('/src/sidepanel/features/plugins/plugin-vite-discovery.ts')) {
+        return 'export const pluginEntries = [];\n';
+      }
+      return null;
+    },
+    generateBundle(_options, bundle) {
+      if (isPublic) {
+        for (const file of Object.values(bundle)) {
+          if (file.type !== 'chunk') continue;
+          for (const id of Object.keys(file.modules)) {
+            const path = id.replaceAll('\\', '/');
+            if (/\/src\/plugins\//.test(path)) {
+              this.error('Public build includes a local plugin module: ' + id);
+            }
+          }
+        }
+      }
+      this.emitFile({
+        type: 'asset',
+        fileName: 'assets/build-scope.json',
+        source: JSON.stringify({
+          version: 1,
+          scope: isPublic ? 'public' : 'local',
+          includesLocalPlugins: !isPublic,
+        }),
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [bundleChartRuntime(), copyExtensionAssets()],
+  plugins: [pluginBuildScope(), bundleChartRuntime(), copyExtensionAssets()],
   build: {
-    outDir: 'dist',
-    emptyOutDir: true,
+    emptyOutDir: false,
     target: 'chrome120',
     rollupOptions: {
       plugins: [bundleMermaidRuntime()],

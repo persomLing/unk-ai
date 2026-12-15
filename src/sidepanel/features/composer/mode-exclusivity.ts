@@ -1,6 +1,7 @@
 export type ComposerMode = typeof COMPOSER_MODES[number];
 
 export interface ComposerModeSnapshot {
+  pluginName?: string;
   skillName?: string;
   skillScope?: string;
   fundMode?: boolean;
@@ -9,9 +10,10 @@ export interface ComposerModeSnapshot {
   videoMode?: boolean;
 }
 
-export const COMPOSER_MODES = Object.freeze(['skill', 'fund', 'image', 'agent', 'video'] as const);
+export const COMPOSER_MODES = Object.freeze(['skill', 'fund', 'image', 'agent', 'video', 'plugin'] as const);
 
 const TARGET_PHRASES = Object.freeze({
+  plugin: '进入插件工作台',
   skill: '使用技能',
   fund: '开启基金研究模式',
   image: '进入生成图片模式',
@@ -35,6 +37,7 @@ export function activeExclusiveMode(snapshot: ComposerModeSnapshot | null = {}):
   if (imageMode) return 'image';
   if (agentMode) return 'agent';
   if (videoMode) return 'video';
+  if (snapshot?.pluginName) return 'plugin';
   return '';
 }
 
@@ -61,6 +64,7 @@ export function modeConflictReason(target: string | null | undefined, snapshot: 
   } = snapshot || {};
 
   if (target === 'compare') {
+    if (snapshot?.pluginName) return `当前处于「${snapshot.pluginName}」，请先退出工作台后再引用标签页。`;
     if (imageMode) return '当前处于生成图片模式，仅支持提示词和参考图，请先退出生图模式后再引用标签页。';
     if (agentMode) return '当前处于页面操作模式，仅作用于当前页，请先关闭页面操作后再引用标签页。';
     if (videoMode) return '当前处于视频笔记模式，请先取消视频笔记后再引用标签页。';
@@ -69,6 +73,9 @@ export function modeConflictReason(target: string | null | undefined, snapshot: 
 
   const targetPhrase = TARGET_PHRASES[target as keyof typeof TARGET_PHRASES];
   if (!targetPhrase) return '';
+  if (snapshot?.pluginName && target !== 'plugin' && target !== 'summary') {
+    return `当前处于「${snapshot.pluginName}」，请先退出工作台后再${targetPhrase}。`;
+  }
 
   const hasSkill = Boolean(skillScope || skillName);
   if (target !== 'skill' && target !== 'summary' && hasSkill) {

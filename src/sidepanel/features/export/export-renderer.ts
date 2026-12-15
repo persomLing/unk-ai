@@ -11,9 +11,10 @@ import { renderEChartSvgString } from '../charts/echarts-runtime.ts';
 import paperCss from './export-document.css?inline';
 import katexStylesheet from 'katex/dist/katex.min.css?raw';
 import './export-document.css';
+import { summarizeExportSources } from './export-model.ts';
 
 
-import type { ExportAnswer, ExportFormat, ExportSnapshot } from './export-model.ts';
+import type { ExportAnswer, ExportFormat, ExportSnapshot, ExportSource } from './export-model.ts';
 
 interface DocumentOptions {
   document?: Document;
@@ -58,6 +59,21 @@ function safeUrl(value: unknown): string {
     const url = new URL(String(value || ''));
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
   } catch { return ''; }
+}
+
+function appendExportSources(doc: Document, answer: HTMLElement, sources: ExportSource[], compact: boolean): void {
+  if (!sources.length) return;
+  const list = textElement(doc, 'div', compact ? 'export-sources export-sources-compact' : 'export-sources', '');
+  if (compact) {
+    const summary = summarizeExportSources(sources);
+    list.append(textElement(doc, 'span', 'export-sources-label', `来源 ${summary.count} 个`));
+    if (summary.domains.length) list.append(textElement(doc, 'span', 'export-source-domains', summary.domains.join(' · ')));
+    if (summary.omittedDomains) list.append(textElement(doc, 'span', 'export-sources-omitted', `等 ${summary.omittedDomains} 个站点`));
+  } else {
+    list.append(textElement(doc, 'p', '', '来源'));
+    sources.forEach((source, index) => list.append(textElement(doc, 'p', '', `${index + 1}. ${source.title || '来源'} — ${safeUrl(source.url)}`)));
+  }
+  answer.append(list);
 }
 
 function validateSnapshot(snapshot: ExportSnapshot | null | undefined, includeQuestions: boolean, fundReport = false): asserts snapshot is ExportSnapshot {
@@ -157,12 +173,7 @@ export async function buildExportDocument(snapshot: ExportSnapshot, { document: 
       answer.append(content);
     }
     const sources = (turn.assistant?.sources || []).filter(source => safeUrl(source.url));
-    if (sources.length) {
-      const list = textElement(doc, 'div', 'export-sources', '');
-      list.append(textElement(doc, 'p', '', '来源'));
-      sources.forEach((source, index) => list.append(textElement(doc, 'p', '', `${index + 1}. ${source.title || '来源'} — ${safeUrl(source.url)}`)));
-      answer.append(list);
-    }
+    appendExportSources(doc, answer, sources, format === 'png' || format === 'pdf');
     const illustrations = (turn.assistant?.illustrations || []).filter(item => RASTER_DATA.test(String(item.dataUrl || '')));
     if (illustrations.length) {
       if (!content) {
@@ -180,7 +191,7 @@ export async function buildExportDocument(snapshot: ExportSnapshot, { document: 
         const seconds = Math.max(0, Math.floor(Number(item.frameTime) || 0));
         const badge = item.frameTime !== undefined
           ? `视频画面 · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}${item.frameVerified === false ? ' · 未做内容核对' : ''}`
-          : item.videoGenerated ? 'AI 生成示意图 · 非视频真实画面' : 'AI 生成';
+          : item.workbench ? '工作台成图' : item.videoGenerated ? 'AI 生成示意图 · 非视频真实画面' : 'AI 生成';
         figure.append(img, textElement(doc, 'figcaption', '', `${badge} · ${item.name}`));
         entries.push({ node: figure, item });
       }
@@ -420,7 +431,7 @@ export async function renderConversationExport(snapshot: ExportSnapshot, { forma
     const style = frameDoc.createElement('style');
     style.textContent = `html,body{margin:0;padding:0;width:800px;background:#fff;overflow:visible;}\n${katexCss}\n${paperCss}`;
     frameDoc.head.append(style);
-    const paper = await buildExportDocument(snapshot, { document: frameDoc, includeQuestions, signal: controller.signal });
+    const paper = await buildExportDocument(snapshot, { document: frameDoc, includeQuestions, format, signal: controller.signal });
     active();
     frameDoc.body.append(paper);
     await bounded(Promise.all([...paper.querySelectorAll('img')].map(async img => {

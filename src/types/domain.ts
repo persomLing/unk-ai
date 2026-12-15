@@ -282,7 +282,17 @@ interface AssistantSyncFields {
   terminalRunId?: string;
 }
 
+export interface PluginSnapshot {
+  version: 1;
+  id: string;
+  name: string;
+  context: string;
+  truncated?: true;
+}
+
 export interface Message extends AssistantSyncFields {
+  pluginId?: string;
+  pluginData?: Record<string, unknown>;
   id: string;
   role: 'user' | 'assistant';
   createdAt?: string;
@@ -319,6 +329,7 @@ type SyncStatus = 'pending' | 'synced' | 'error' | 'deleted';
 
 /** Optional metadata reflects records created before the current storage version. */
 export interface Conversation {
+  activePluginId?: string;
   id: string;
   messages: Message[];
   version?: number;

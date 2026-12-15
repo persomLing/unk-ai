@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.14-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.15-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.14**。安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.15**。已发布的安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -69,7 +69,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 - **优化提示词**：点击输入框的魔法棒，按当前任务润色草稿。发送前可继续编辑，或点击「还原」恢复原文。
 - **图片、文档与生图**：支持上传与粘贴资料；图片可滚轮缩放、拖动查看、单击关闭预览，长文本可预览和编辑；支持聊天生图与参考图引用生图。
 - 图片预览可在当前待发附件或同一条消息的同类图片之间切换。页面视觉证据优先显示高清图，原图加载失败时可在灯箱内改用本地缩略图。
-- **引用追问与 Skill 指南**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；内置不可删除的「专注学习」技能，也支持导入单文件 `SKILL.md` 并一键设为「常驻本对话」或「仅本轮」，与基金、生图、页面操作、视频笔记等专属模式严格互斥。
+- **引用追问、Skill 指南与插件工作台**：选中回答添加引用注释，或在可收起的独立窗口继续讨论；内置不可删除的「专注学习」技能，也支持导入单文件 `SKILL.md` 并一键设为「常驻本对话」或「仅本轮」，与基金、生图、页面操作、视频笔记等专属模式严格互斥。可在「设置 → 插件中心」或「＋ → 工作台 → 管理」发现并校验安装官方插件仓库（`persomLing/unk-ai-plugins`）的免编译工作台插件，也支持离线导入插件 ZIP、单独管理权限、预览插件手册与下载插件开发技术文档。
 - 在回答中查看 **ECharts 图表、Mermaid 流程图与 SVG 图解**。ECharts 支持 14 类图型，包含柱线组合图、瀑布图、箱线图和漏斗图。分步 SVG 可逐步推演，动态 SVG 可播放、暂停和放大查看。离线 HTML 保留 SVG 动效和分步翻页，也可单独下载 `.svg` 文件或复制源码。
 - Mermaid 首次绘图时才加载扩展内的渲染库。生成过程中会显示占位提示，导出前会等待图表排版。若加载失败或图表语法有误，仍可查看和复制源码。
 
@@ -83,7 +83,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 
 ### 方式一：下载安装包（推荐）
 
-需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可使用本地生成的 `unk-ai-v0.20.13.zip`。
+需要支持侧栏的 Chrome。前往 [GitHub Releases](https://github.com/persomLing/unk-ai/releases/latest) 下载安装包，也可按下方步骤从源码构建。
 
 1. 解压安装包，确认目录根部直接包含 `manifest.json`（包内附更新说明与离线操作手册）。
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。
@@ -125,12 +125,15 @@ npm run build
 
 | 命令 | 说明 |
 | --- | --- |
-| `npm run dev` | 监听源码并持续构建扩展 |
+| `npm run build` | 生成包含本机 `src/plugins/` 与插件中心的扩展到 `dist/` |
+| `npm run dev` | 监听源码并持续构建到 `dist/` |
+| `npm run build:public` | 生成公开发布版到 `dist/`（保留插件中心，排除 `src/plugins/`） |
 | `npm run typecheck` | 检查侧栏及设置页、后台 Worker、内容脚本和测试类型配置 |
 | `npm test` | 运行本地 `tests/*.test.js` |
-| `npm run check` | 依次运行类型检查、项目测试和生产构建 |
+| `npm run check` | 依次运行类型检查、项目测试和本机构建 |
+| `npm run check:release` | 依次运行类型检查、项目测试和公开构建 |
 | `npm run docs:build` | 根据操作手册生成带内嵌配图的离线 HTML |
-| `npm run release` | 提交版本代码后，自动运行 `npm run check`、打包、创建 tag 并推送 GitHub Release |
+| `npm run release` | 提交版本代码后，自动运行 `npm run check:release`、打包、创建 tag 并推送 GitHub Release |
 
 本地测试目录和内部开发文档按仓库忽略规则保留在工作区。公开仓库可以按上面的构建步骤生成 `dist/`。持有本地测试目录时可运行完整检查。浏览器交互在 Chrome 加载 `dist/` 后验证。
 

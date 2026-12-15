@@ -24,6 +24,9 @@ export async function capturePageTarget<T extends ReadableTab = ReadableTab>({ q
       if (expectedTarget?.documentId) throw Object.assign(new Error('无法确认原页面文档身份，请重新选择。'), { code: 'PAGE_CHANGED' });
       return tab || null;
     }
+    // A first click binds the latest document in this unchanged tab + URL.
+    // Passing an older remembered document ID here would reject ordinary SPA
+    // document replacement before the user has actually selected a read.
     const identity = await sendMessage({ type: 'CAPTURE_PAGE_TARGET', tabId: tab.id, expectedUrl: tab.url,
       ...(expectedTarget?.documentId ? { documentId: expectedTarget.documentId } : {}) }) as CapturedIdentity | null | undefined;
     signal?.throwIfAborted();

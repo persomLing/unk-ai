@@ -6485,7 +6485,7 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 @media (prefers-reduced-motion: no-preference) {
   .model-dropdown, .conversation-export-menu, .ho-menu { --enter-distance: -5px; }
   .ui-popover, .queue-bar, .agent-panel,
-  dialog:is(.app-dialog, .skills-dialog, .export-dialog, .text-preview-dialog)[open] {
+  dialog:is(.app-dialog, .skills-dialog, .plugins-dialog, .export-dialog, .text-preview-dialog)[open] {
     animation: ui-arrive var(--motion-panel) var(--ease-out);
   }
   dialog[open]::backdrop {

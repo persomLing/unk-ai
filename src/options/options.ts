@@ -68,6 +68,7 @@ import { installTopicSettings } from './topic-settings.ts';
 import { installSuggestionSettings } from './suggestion-settings.ts';
 import { installUpdateSettings } from './update-settings.ts';
 import { installFundSettings } from './fund-settings.ts';
+import { installPluginSettings } from './plugin-settings.ts';
 import { installAccountSettings } from './account-settings.ts';
 import { getAccountSession } from '../utils/account-auth.ts';
 import { awaitWithTimeout } from '../utils/abortable.ts';
@@ -171,6 +172,7 @@ const disposeSuggestionSettings = installSuggestionSettings({ toggle: document.q
   feedback: document.querySelector<HTMLElement>('#next-exploration-status')!, storage: chrome.storage.local, changes: chrome.storage.onChanged });
 const disposeUpdateSettings = installUpdateSettings({ root: document.querySelector<HTMLElement>('#update-section')!, runtime: chrome.runtime });
 const fundSettings = installFundSettings(document);
+const pluginManager = await installPluginSettings(document);
 let appearancePreferences = normalizeAppearance({
   version: 1,
   font: document.documentElement.dataset.font,
@@ -1030,6 +1032,7 @@ window.addEventListener('pagehide', () => {
   disposeSuggestionSettings();
   disposeUpdateSettings();
   fundSettings.dispose();
+  pluginManager?.dispose();
   accountSettings?.dispose();
 });
 

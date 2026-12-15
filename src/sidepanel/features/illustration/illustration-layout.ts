@@ -1,8 +1,13 @@
-import type { IllustrationAspect, IllustrationLayout } from '../../../types/domain.ts';
+import type { Attachment, ImageAttachment, IllustrationAspect, IllustrationLayout } from '../../../types/domain.ts';
 export type { IllustrationAspect, IllustrationLayout } from '../../../types/domain.ts';
 type LayoutInput = { version?: number; aspectRatio?: unknown };
 type LayoutImage = { dataUrl?: string; width?: number; height?: number; videoFrame?: object | null };
 type Dimensions = { width?: number; height?: number };
+
+/** Saved workbench images remain ordinary answer illustrations after uninstall. */
+export function isAnswerIllustration(item: Attachment | null | undefined): item is ImageAttachment {
+  return item?.type === 'image' && Boolean(item.generated || item.videoFrame || item.source === 'plugin');
+}
 
 const ASPECTS = Object.freeze(['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'] as const);
 const SIZE_ASPECTS: Readonly<Record<string, IllustrationAspect>> = Object.freeze({ '1024x1024': '1:1', '1536x1024': '3:2', '1024x1536': '2:3' });

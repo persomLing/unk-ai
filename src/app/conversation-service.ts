@@ -17,6 +17,8 @@ import { assertPageTarget, requireBoundPageTarget } from '../utils/page-target.t
 import { captureReadingHistory, normalizeReadingOptions, readingOptionsAtSubmission } from '../utils/reading-options.ts';
 import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.ts';
 import { selectedSkill } from '../sidepanel/features/skills/skill-context.ts';
+import { pluginSnapshot } from '../sidepanel/features/plugins/plugin-context.ts';
+import type { PluginSnapshot } from '../types/domain.ts';
 import { effectiveTurnAttachments } from '../sidepanel/features/skills/conversation-skill.ts';
 import { selectedVideoTranscript } from '../sidepanel/features/video-notes/video-request.ts';
 import { rewoundCommandForDraft } from '../sidepanel/features/messages/rewound-command.ts';
@@ -58,6 +60,8 @@ type ConversationSkill = NonNullable<Conversation['activeSkill']>;
 type StorageInfo = { granted?: boolean; name?: string };
 
 export interface SubmissionOptions {
+  pageSummary?: true;
+  plugin?: PluginSnapshot;
   agentTask?: boolean;
   attachments?: Attachment[];
   commandId?: string;
@@ -209,6 +213,7 @@ export function createConversationService(deps: ConversationDependencies) {
   let disposed = false;
   const profiles = new Map<string, RequestProfile>(), connections = new Map<string, ModelRun>();
   const pagePreparations = new WeakSet<TurnRun>();
+  let preparingResend: { owner: TurnRun; conversation: Conversation; fingerprint: string } | undefined;
   const plainText = (value: unknown): string => String(value ?? '');
   const find = <T>(values: T[] | undefined, predicate: (value: T) => boolean): T | undefined => values?.find(predicate);
   const emit = (type: string, data: Record<string, unknown> = {}): void => { for (const listener of listeners) { try { listener({ type, ...data }); } catch {} } };
@@ -461,6 +466,16 @@ export function createConversationService(deps: ConversationDependencies) {
             allowConversationSkill: !command && !imageCommand && !agentTask && !fundMode,
           }),
       );
+    let plugin: PluginSnapshot | undefined;
+    if (options.plugin !== undefined) {
+      try {
+        if (agentTask || command || imageCommand || fundMode || attachments.some(item => item.type === 'skill' || item.type === 'video-transcript')) {
+          throw new Error('请先退出插件工作台，再使用其他专属模式。');
+        }
+        plugin = pluginSnapshot(options.plugin);
+      } catch (error) { toast((error as Error).message, 'error'); return; }
+    }
+    const pluginFields = plugin ? { pluginId: plugin.id, pluginData: { [plugin.id]: plugin } } : {};
     const capturedSelection = command || independent || imageCommand ? null
       : Object.hasOwn(options, 'selection') ? options.selection : options.fromQueue ? options.selection : (state.pageSelection || state.webpageSelection || null);
     const selection = capturedSelection ? structuredClone(capturedSelection) : null;
@@ -507,19 +522,26 @@ export function createConversationService(deps: ConversationDependencies) {
     const inputContext = {
       pageSource: pageContextEnabled ? pageSourceFor(state.activePageSignal) : null,
       pageContextEnabled, researchEnabled, readingPolicy, readingOptions, agentTask, selection, attachments,
-      fundMode, fundSkillId, pageCommand: commandRequest, requestSource,
+      fundMode, fundSkillId, pageCommand: commandRequest, requestSource, ...pluginFields,
     };
+    const fingerprint = sendFingerprint({ text: submittedText, ...inputContext, modelId, effort });
+    // Preflight can outlast the click guard, and an edited draft can enter the queue meanwhile.
+    if (!options.fromQueue && !replaceActiveReply && preparingResend
+      && preparingResend.owner === state.submissionOwner && preparingResend.conversation === state.conversation
+      && preparingResend.fingerprint === fingerprint) return;
     const stoppedReply = !command && !options.fromQueue && !replaceActiveReply && !state.isSubmitting && !state.generatingId && !state.compressing
       ? stoppedReplyForPrompt(state.conversation?.messages, submittedText, inputContext) : null;
     if (stoppedReply) {
-      consumeDraft();
-      renderAttachments();
-      resizeInput();
-      await regenerate(stoppedReply.id, { commandId: deliveryId, prepareFund: options.prepareFund });
+      await retryReply(stoppedReply.id, { commandId: deliveryId, prepareFund: options.prepareFund,
+        resend: { fingerprint, consume() {
+          consumeDraft();
+          renderAttachments();
+          resizeInput();
+        } },
+      });
       return;
     }
 
-    const fingerprint = sendFingerprint({ text: submittedText, ...inputContext, modelId, effort });
     if (!options.fromQueue && !replaceActiveReply && isDuplicateSend({
       fingerprint,
       lastFingerprint: state.lastSentFingerprint,
@@ -563,6 +585,7 @@ export function createConversationService(deps: ConversationDependencies) {
         agentTask,
         fundMode,
         fundSkillId,
+        ...(plugin ? { plugin } : {}),
         ...(fundMode && options.prepareFund ? { prepareFund: options.prepareFund } : {}),
         pageTargetPromise,
         preserveComposerDraft: options.preserveComposerDraft === true,
@@ -694,6 +717,7 @@ export function createConversationService(deps: ConversationDependencies) {
       const turnAttachments = boundTurnAttachments(attachments);
       if (earlyConversation && content && !agentTask) {
         earlyUserMessage = {
+          ...pluginFields,
           id: makeId(),
           role: 'user',
           content: messageWithSelection(content, selection),
@@ -714,6 +738,7 @@ export function createConversationService(deps: ConversationDependencies) {
           optimistic: true,
         };
         earlyAssistantMessage = {
+          ...(plugin ? { pluginId: plugin.id } : {}),
           id: makeId(),
           role: 'assistant',
           content: '',
@@ -1042,6 +1067,7 @@ export function createConversationService(deps: ConversationDependencies) {
       } else {
         const finalAttachments = boundTurnAttachments(attachments);
         earlyUserMessage = {
+            ...pluginFields,
             id: makeId(),
             role: 'user',
             content: messageText,
@@ -1062,6 +1088,7 @@ export function createConversationService(deps: ConversationDependencies) {
             ...(finalAttachments.length ? { attachments: finalAttachments } : {}),
           };
         earlyAssistantMessage = { id: makeId(), role: 'assistant', content: '', status: 'streaming', createdAt: now(), model: modelId ?? activeChatProfile()?.id ?? '', modelId: modelId ?? activeChatProfile()?.id ?? '', reasoningEffort: effort, selectionUsed: selectionForMessage, ...(fundMode ? { fundMode: true, ...(fundSkillId ? { fundSkillId } : {}) } : {}) };
+        if (plugin) earlyAssistantMessage.pluginId = plugin.id;
         Object.assign(earlyAssistantMessage, command?.assistantFields);
         conversation.messages.push(earlyUserMessage, earlyAssistantMessage);
         submissionOwner.bind({ conversation, user: earlyUserMessage, assistant: earlyAssistantMessage });
@@ -1136,8 +1163,13 @@ export function createConversationService(deps: ConversationDependencies) {
     return true;
   }
 
-  async function regenerate(assistantId: string, { preparationAction, commandId, prepareFund }: {
+  function regenerate(assistantId: string, options: { preparationAction?: RetryAction; commandId?: string; prepareFund?: SubmissionOptions['prepareFund'] } = {}) {
+    return retryReply(assistantId, options);
+  }
+
+  async function retryReply(assistantId: string, { preparationAction, commandId, prepareFund, resend }: {
     preparationAction?: RetryAction; commandId?: string; prepareFund?: SubmissionOptions['prepareFund'];
+    resend?: { fingerprint: string; consume(): void };
   } = {}): Promise<void> {
     if (disposed || (commandId && runner.hasCommand(commandId))) return;
     if (agentSlot?.isBusy()) return;
@@ -1180,6 +1212,9 @@ export function createConversationService(deps: ConversationDependencies) {
     state.submissionController = submissionController;
     state.isSubmitting = true;
     state.sendInFlight = true;
+    if (resend) {
+      preparingResend = { owner: submissionOwner, conversation, fingerprint: resend.fingerprint };
+    }
     renderQueueBar();
     updateComposer();
     const commandNeedsRead = command?.needsRead({ attachments: commandAttachments, preparationAction });
@@ -1247,6 +1282,7 @@ export function createConversationService(deps: ConversationDependencies) {
       if (!replacementMessages) throw new Error('找不到这条回答对应的提问，无法重新生成。');
       const question = replacementMessages.findLast((message) => message.role === 'user');
       if (!question) throw new Error('找不到这条回答对应的提问，无法重新生成。');
+      if (question.pluginId) replacement.pluginId = question.pluginId;
       const { target, page: retainedReading } = await waitForCurrent(retryTargetPromise);
       assertCurrent();
       const retryWebSelection = question.selection?.source === 'conversation' ? (question.selection.webpageSelection || null) : question.selection;
@@ -1257,6 +1293,13 @@ export function createConversationService(deps: ConversationDependencies) {
       retryUserMessage = retained.user;
       if (!target && !retainedReading) retained.user.pageContextEnabled = false;
       submissionOwner.bind({ conversation, user: retained.user, assistant: next });
+      // Leave editable input intact until preflight succeeds and the old answer is replaced.
+      if (resend) {
+        state.lastSentFingerprint = resend.fingerprint;
+        state.lastSentAt = Date.now();
+        preparingResend = undefined;
+        resend.consume();
+      }
       renderConversation({ scroll: true });
       setAssistantPhase(next, 'preparing');
       if (command) {
@@ -1350,6 +1393,7 @@ export function createConversationService(deps: ConversationDependencies) {
       }
       if (!cancelled) toast((error as Error).message || '重新生成失败。', 'error');
     } finally {
+      if (preparingResend?.owner === submissionOwner) preparingResend = undefined;
       releaseRunAutoVisual(retryUserMessage, submissionOwner.ref, attachedAutoVisualIds);
       pagePreparations.delete(submissionOwner);
       if (!['completed', 'failed', 'cancelled'].includes(submissionOwner.status)) submissionOwner.cancel();
@@ -1359,6 +1403,7 @@ export function createConversationService(deps: ConversationDependencies) {
         state.submissionController = null;
         state.isSubmitting = false;
         state.sendInFlight = false;
+        if (resend && state.lastSentFingerprint === resend.fingerprint) state.lastSentFingerprint = '';
         updateComposer();
         processQueue();
       }

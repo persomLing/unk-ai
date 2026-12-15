@@ -33,8 +33,8 @@ const compact = (value: unknown) => String(value || '').replace(/\s+/g, ' ').tri
 const summary = (value: unknown, limit: number) => { const text = compact(value); return text.length > limit ? `${text.slice(0, limit)}…` : text; };
 const FORMAT_LABELS = Object.freeze({ png: '长图 PNG', pdf: '文档 PDF', html: '网页 HTML' });
 const FORMAT_NOTES = Object.freeze({
-  png: '浅色长图版式 · 宽表自动紧凑排版，仅包含选中的正文和来源',
-  pdf: 'PDF 按图片分页，文字不可选中；需要复制文字或宽表横滑可改用 HTML',
+  png: '浅色长图版式 · 宽表自动紧凑排版，来源以摘要显示',
+  pdf: 'PDF 按图片分页，来源以摘要显示；需要复制文字或查看完整链接可改用 HTML',
   html: '单文件离线网页 · 支持亮暗主题切换、ECharts 交互图表、文字复制与宽表横滑',
 });
 
@@ -226,7 +226,7 @@ export function createExportController({ document = globalThis.document, downloa
       const renderer = await awaitWithTimeout(loadRenderer(), { signal: session.controller.signal, timeoutMs: 15000, message: '预览加载超时，请重试。' });
       if (!active(session) || version !== previewVersion) return;
       const snapshot = selectExportSnapshot(session.snapshot, session.selected, { title: session.title });
-      const paper = await renderer.buildExportDocument(snapshot, { document, includeQuestions: session.includeQuestions, signal: session.controller.signal });
+      const paper = await renderer.buildExportDocument(snapshot, { document, includeQuestions: session.includeQuestions, format: session.format, signal: session.controller.signal });
       if (!active(session) || version !== previewVersion) return;
       canvas.replaceChildren(paper);
       renderer.fitExportDocument?.(paper, { format: session.format });

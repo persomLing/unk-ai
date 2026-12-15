@@ -1,5 +1,5 @@
 import type {
-  Attachment, BackgroundAssistantSnapshot, ImageAttachment, Message, PageCommandRequest,
+  Attachment, BackgroundAssistantSnapshot, ImageAttachment, Message, PageCommandRequest, PluginSnapshot,
   PageContext, PageSource, PageTarget, ReplyPhase, RequestProfile, SelectionSource, TurnRef,
 } from './domain.ts';
 import type { TokenMessage } from '../utils/token-usage.ts';
@@ -104,6 +104,7 @@ export interface ContextBlock {
 }
 
 interface ContextInput {
+  plugin?: PluginSnapshot;
   question: string;
   selection: SelectionSource | null;
   attachments: readonly Attachment[];

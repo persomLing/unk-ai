@@ -1909,6 +1909,11 @@
 }
 
 /* Fund 6-digit Code Pill and menu */
+.fund-code-group {
+  display: inline-block;
+  white-space: nowrap;
+}
+
 .fund-code-pill,
 .fund-code-chip {
   display: inline-block;
@@ -2033,10 +2038,15 @@ button.fund-code-chip[aria-expanded="true"] {
   min-width: 76px;
 }
 
+/* Wrap long labels without splitting the code or its parentheses. */
 .assistant-message[data-fund-mode="true"] .message-content tbody td:has(.fund-code-pill),
+.table-preview-viewport [data-fund-mode="true"] tbody td:has(.fund-code-pill) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .assistant-message[data-fund-mode="true"] .message-content tbody td:has(.fund-badge),
 .assistant-message[data-fund-mode="true"] .message-content tbody td:has(.fund-risk-badge),
-.table-preview-viewport [data-fund-mode="true"] tbody td:has(.fund-code-pill),
 .table-preview-viewport [data-fund-mode="true"] tbody td:has(.fund-badge),
 .table-preview-viewport [data-fund-mode="true"] tbody td:has(.fund-risk-badge) {
   min-width: 0;

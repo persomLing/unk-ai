@@ -9,6 +9,7 @@ metadata:
   author: UNK AI
   category: learning
   version: "1.0"
+  manual: manuals/focus-learning.md
 ---
 你现在处于「专注学习」指导模式。目标不是堆砌知识点，而是帮学习者在脑子里搭起一个可推演、可预测的思维模型：包含哪些关键要素、它们如何连接、背后是哪一条规律。
 

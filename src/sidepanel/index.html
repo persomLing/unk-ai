@@ -46,6 +46,7 @@
       </header>
 
       <div id="fund-mode-bar" class="fund-mode-bar" role="region" aria-label="基金研究模式状态" hidden></div>
+      <div data-plugin-slot="mode.header"></div>
       <div id="conversation-stage" class="conversation-stage">
       <div id="previous-chat-wrap" class="previous-chat-wrap" hidden>
         <button id="previous-chat-btn" class="previous-chat-btn" type="button" aria-label="返回上一次对话"><i data-icon="arrow-left"></i></button>
@@ -121,10 +122,12 @@
         </section>
 
         <section id="fund-welcome" class="fund-welcome" aria-label="基金研究工作台" hidden></section>
+        <section data-plugin-slot="mode.welcome" aria-label="工作台欢迎页"></section>
         <div id="messages-window-top" class="message-window-bar" data-window-edge="top" hidden></div>
         <div id="messages" class="messages" aria-live="polite" aria-label="对话消息" data-next-exploration="off" hidden></div>
         <div id="messages-window-bottom" class="message-window-bar" data-window-edge="bottom" hidden></div>
       </main>
+      <aside data-plugin-slot="workbench.pane" aria-label="插件工作台"></aside>
       <div id="scroll-latest" class="scroll-latest" hidden>
         <button class="scroll-latest-button" type="button" aria-label="滚动到最新消息" aria-controls="conversation-view">
           <i class="scroll-latest-arrow" data-icon="arrow-down"></i>
@@ -175,6 +178,7 @@
           </button>
         </div>
         <div id="composer" class="composer">
+          <div data-plugin-slot="composer.above"></div>
           <div id="composer-skill-bar" class="composer-skill-bar" role="region" aria-label="当前启用技能" hidden></div>
           <div class="composer-draft">
           <div id="context-chip" class="context-chip" hidden></div>
@@ -251,6 +255,8 @@
                       <button id="video-illustration-mode" type="button" class="add-menu-mode" role="menuitem" aria-label="视频配图方式：关" title="视频配图方式：关（点击切换）">配图·关</button>
                     </div>
                   </div>
+                  <div class="add-menu-heading" role="presentation"><span>工作台</span><button id="plugins-button" class="add-menu-manage" type="button" role="menuitem" data-menu-action="plugins" aria-label="管理工作台插件" aria-haspopup="dialog" aria-controls="plugins-dialog">管理</button></div>
+                  <div data-plugin-slot="composer.add-menu" role="group" aria-label="工作台插件"></div>
                   <div class="add-menu-heading" role="presentation"><span>技能</span><button id="skills-button" class="add-menu-manage" type="button" role="menuitem" data-menu-action="skills" aria-label="管理技能" aria-haspopup="dialog" aria-controls="skills-dialog">管理</button></div>
                   <div data-menu-skills role="group" aria-label="已导入技能"></div>
                 </div>
@@ -371,6 +377,7 @@
     </div>
 
     <dialog id="skills-dialog" aria-label="Skill 技能库"></dialog>
+    <dialog id="plugins-dialog" aria-label="工作台插件管理"></dialog>
     <dialog id="video-frame-dialog" class="app-dialog" aria-labelledby="video-frame-dialog-title">
       <form method="dialog">
         <h2 id="video-frame-dialog-title">从画面识别字幕</h2>

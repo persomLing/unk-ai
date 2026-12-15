@@ -2142,7 +2142,13 @@ function decorateFundCodes(doc: Document, node: Text, interactive: boolean, code
       if (!FUND_CODE_LEAD_RE.test(lead) && !bracketed && !(end && /^[\s、，,和及与]+$/.test(value.slice(end, start)))) continue;
     }
     fragment ??= doc.createDocumentFragment();
-    if (start > end) fragment.append(doc.createTextNode(value.slice(end, start)));
+    // Keep the original punctuation with the button when a long table label wraps.
+    const opening = before.match(/[（(]\s*$/)?.[0];
+    const closing = after.match(/^\s*[）)]/)?.[0];
+    const group = interactive && opening && closing && node.parentElement?.closest('td')
+      ? doc.createElement('span') : null;
+    const labelEnd = group && opening ? start - opening.length : start;
+    if (labelEnd > end) fragment.append(doc.createTextNode(value.slice(end, labelEnd)));
     if (interactive) {
       const button = doc.createElement('button');
       button.setAttribute('type', 'button');
@@ -2152,14 +2158,18 @@ function decorateFundCodes(doc: Document, node: Text, interactive: boolean, code
       button.setAttribute('aria-haspopup', 'menu');
       button.setAttribute('aria-expanded', 'false');
       button.textContent = code;
-      fragment.append(button);
+      if (group && opening && closing) {
+        group.className = 'fund-code-group';
+        group.append(doc.createTextNode(opening), button, doc.createTextNode(closing));
+        fragment.append(group);
+      } else fragment.append(button);
     } else {
       const pill = doc.createElement('span');
       pill.className = 'fund-code-pill';
       pill.textContent = code;
       fragment.append(pill);
     }
-    end = start + code.length;
+    end = start + code.length + (group && closing ? closing.length : 0);
   }
   if (!fragment) return;
   if (end < value.length) fragment.append(doc.createTextNode(value.slice(end)));

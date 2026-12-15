@@ -4,14 +4,14 @@ import type { IllustrationEntry } from './illustration-placement.ts';
 
 type IllustrationMessage = Pick<Message, 'attachments' | 'illustration' | 'videoIllustration'>;
 type PositionedImage = { id?: string; name?: string; placement?: IllustrationPlacement | null; videoFrame?: ImageAttachment['videoFrame']; time?: number };
-type BadgeImage = Pick<ImageAttachment, 'videoFrame' | 'videoGenerated'>;
+type BadgeImage = Pick<ImageAttachment, 'videoFrame' | 'videoGenerated' | 'source'>;
 type FailureView = { reason?: string; httpStatus?: number };
 type OwnedGallery = { groups: Element[]; entries: IllustrationEntry[] };
 
 import { escapeHtml } from '../../core/dom.ts';
 import { imageAttachmentLoadError, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
 import { copyIllustrationPlacement, placeIllustrationNodes } from './illustration-placement.ts';
-import { illustrationDimensions, illustrationLayoutStyle } from './illustration-layout.ts';
+import { illustrationDimensions, illustrationLayoutStyle, isAnswerIllustration } from './illustration-layout.ts';
 import { icon } from '../../icons.ts';
 
 const ownedIllustrations = new WeakMap<Element, OwnedGallery>();
@@ -38,6 +38,7 @@ function timestamp(seconds: unknown): string {
 }
 
 function badge(item: BadgeImage): string {
+  if (item.source === 'plugin') return '工作台成图';
   if (!item.videoFrame) return item.videoGenerated ? 'AI 生成示意图 · 非视频真实画面' : 'AI 生成';
   const review = item.videoFrame.verified;
   const status = review === true ? ' · 模型已审阅' : review === false ? ' · 未做内容核对' : '';
@@ -99,7 +100,7 @@ function pendingFigure(item: IllustrationItem, index: number, total: number): st
  * are metadata, never empty image attachments passed to disk image storage. */
 export function generatedImagesMarkup(message: IllustrationMessage, { allowImageReference = false } = {}) {
   const files = (Array.isArray(message.attachments) ? message.attachments : [])
-    .filter((item): item is ImageAttachment => item?.type === 'image' && (item.generated || item.videoFrame) as boolean);
+    .filter(isAnswerIllustration);
   const info = (message.videoIllustration || message.illustration || {}) as IllustrationInfo;
   const maxItems = message.videoIllustration ? MAX_VIDEO_ILLUSTRATION_ITEMS : MAX_CHAT_ILLUSTRATION_ITEMS;
   const items = (Array.isArray(info.items) ? info.items : []).slice(0, maxItems).filter(item => typeof item?.id === 'string');

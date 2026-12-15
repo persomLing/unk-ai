@@ -4,6 +4,8 @@ param([switch]$SkipGuide)
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $distRoot = Join-Path $taskRoot 'dist'
+$scope = Get-Content -LiteralPath (Join-Path $distRoot 'assets/build-scope.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($scope.version -ne 1 -or $scope.scope -cne 'public') { throw 'Only a public build can be packaged.' }
 $sourceManifest = Get-Content -LiteralPath (Join-Path $taskRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $distManifest = Get-Content -LiteralPath (Join-Path $distRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $metadata = Get-Content -LiteralPath (Join-Path $taskRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json

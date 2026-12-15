@@ -19,6 +19,10 @@ output/
 /docs/images/*
 !/docs/images/user-guide-*
 
+# Local-only developer plugins under src/plugins/ (never committed to UNK AI core repo).
+# UNK AI's own plugin base (`src/sidepanel/features/plugins/`, `src/types/plugin-sdk.ts`) stays tracked.
+/src/plugins/
+
 # Local browser and test artifacts
 .playwright-cli/
 .playwright/

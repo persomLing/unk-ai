@@ -1,7 +1,8 @@
 import type { Conversation, Message } from '../../../types/domain.ts';
+import { copyPreferences, retainReplyImages } from '../../../utils/conversation-merge.ts';
 
 type StoredConversation = Conversation | null | undefined;
-type PreferenceKey = 'modelSelection' | 'activeSkill' | 'fundMode';
+type PreferenceKey = 'modelSelection' | 'activeSkill' | 'fundMode' | 'activePluginId';
 type Awaitable<T> = T | PromiseLike<T>;
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -175,13 +176,21 @@ export function createConversationSaver({
           if (conversation.storageGeneration) target.storageGeneration = conversation.storageGeneration;
         }
         if (conversation.writeRevision! > (target.writeRevision || 0)) {
+          copyPreferences(target, conversation);
           target.writeRevision = conversation.writeRevision;
           target.writeTimelineRevision = conversation.writeTimelineRevision;
         }
         const saved = await writeConversation(stripAutoVisualFromConversation(target));
-        if (saved?.writeRevision! > (conversation.writeRevision || 0)) {
-          conversation.writeRevision = saved!.writeRevision;
-          conversation.writeTimelineRevision = saved!.writeTimelineRevision;
+        if (saved && saved.id === conversation.id && saved.storageGeneration === conversation.storageGeneration
+          && (saved.writeRevision ?? 0) > (conversation.writeRevision || 0)) {
+          copyPreferences(conversation, saved, target);
+          const byId = new Map(saved.messages.map(item => [item.id, item]));
+          for (const item of conversation.messages) {
+            const merged = retainReplyImages(item, byId.get(item.id));
+            if (merged !== item) Object.assign(item, merged);
+          }
+          conversation.writeRevision = saved.writeRevision;
+          conversation.writeTimelineRevision = saved.writeTimelineRevision;
         }
         return saved;
       });

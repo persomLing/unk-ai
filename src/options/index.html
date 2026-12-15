@@ -36,6 +36,7 @@
             <a href="#fund-section" data-settings-nav="fund-section"><i data-icon="trending-up"></i><span>基金研究</span></a>
             <a href="#storage-section" data-settings-nav="storage-section"><i data-icon="folder"></i><span>本地数据</span></a>
             <a href="#agent-section" data-settings-nav="agent-section"><i data-icon="shield"></i><span>浏览器控制</span></a>
+            <a href="#plugins-section" data-settings-nav="plugins-section"><i data-icon="layers"></i><span>插件中心</span></a>
             <a href="#update-section" data-settings-nav="update-section"><i data-icon="history"></i><span>版本更新</span></a>
           </nav>
           <div class="sidebar-note"><i data-icon="lock"></i><p>使用你选择的模型服务。<br />配置与对话不经过我们的服务器。</p></div>
@@ -512,6 +513,16 @@
               <div id="agent-settings-feedback" class="inline-feedback" role="status" hidden></div>
               <details class="settings-details"><summary>需要你接管的操作<i data-icon="chevron-down"></i></summary><p>Agent 不会自动输入密码、CVV 或 PIN，不执行支付或下单。验证码与登录需要你接管。</p></details>
             </div>
+          </section>
+
+          <section id="plugins-section" class="form-section" data-settings-section aria-labelledby="plugins-title">
+            <div class="section-heading">
+              <span class="section-symbol"><i data-icon="layers"></i></span>
+              <div><h2 id="plugins-title">插件中心 <span class="section-badge">自动保存</span></h2>
+                <p>默认收起展示各工作台简介与版本，支持导入插件 ZIP、查看或复制 AI 开发技术文档、预览本地手册、按需调整权限或确认删除插件。</p></div>
+            </div>
+            <div data-plugin-slot="settings.section"></div>
+            <p class="inline-feedback" role="status" data-plugin-feedback hidden></p>
           </section>
 
           <section id="update-section" class="form-section" data-settings-section aria-labelledby="update-title">

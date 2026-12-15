@@ -1533,7 +1533,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .map(tab => ({
           id: tab.id,
           title: String(tab.title || tab.url || '').slice(0, 200),
-          url: String(tab.url || '').slice(0, 2000),
+          url: String(tab.url || ''),
           favIconUrl: typeof tab.favIconUrl === 'string' && tab.favIconUrl.length <= 16384 ? tab.favIconUrl : '',
           active: Boolean(tab.active),
         }));

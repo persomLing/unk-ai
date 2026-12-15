@@ -34,6 +34,7 @@ import {
 import {
   acknowledgeConversationWrite,
   bindConversationWriteTarget,
+  ConversationMergeRequired,
   conversationTimeline,
   forgetConversationWrite,
   getConversationDeletion,
@@ -50,7 +51,8 @@ import {
   updateConversationDeletion,
   withConversationSyncLock,
 } from './conversation-outbox.ts';
-import { awaitWithAbort } from './abortable.ts';
+import { awaitWithAbort, awaitWithTimeout } from './abortable.ts';
+import { copyPreferences, preferenceSnapshot, retainReplyImages } from './conversation-merge.ts';
 import {
   collectConversationImageFilenames,
   hydrateConversationImages,
@@ -169,10 +171,7 @@ function keepTemporaryResults(snapshot: Conversation, current: Conversation): Co
   const next = versionTemporary(snapshot, current);
   if ((snapshot.writeRevision ?? 0) < (current.writeRevision ?? 0)) {
     // A concurrent settings change does not invalidate a valid new turn.
-    for (const key of ['modelSelection', 'activeSkill', 'fundMode'] as const) {
-      if (current[key] === undefined) delete next[key];
-      else Object.assign(next, { [key]: current[key] });
-    }
+    copyPreferences(next, current);
   }
   const byId = new Map(current.messages.map(message => [message.id, message]));
   const messages = snapshot.messages.map(message => {
@@ -181,7 +180,7 @@ function keepTemporaryResults(snapshot: Conversation, current: Conversation): Co
     const storedTerminal = stored.terminalRunId === message.runId;
     if ((storedTerminal && message.terminalRunId !== message.runId)
       || (stored.runRevision || 0) > (message.runRevision || 0)) return stored;
-    return message;
+    return retainReplyImages(message, stored);
   });
   const newerTitle = snapshot.titleSource !== 'manual'
     && (current.autoTitle?.turns || 0) > (snapshot.autoTitle?.turns || 0);
@@ -218,7 +217,24 @@ async function stageLocalConversation(conversation: Conversation, options?: Save
   signal?.throwIfAborted();
   // This transaction is the required save boundary. It must never wait for a
   // disk writer or the Web Lock that protects that writer.
-  return stageConversationWrite(saved, target, options);
+  try {
+    return await stageConversationWrite(saved, target, options);
+  } catch (error) {
+    if (!(error instanceof ConversationMergeRequired) || !options?.guarded || options.expectedRevision !== undefined) throw error;
+    // Only a conflicting snapshot needs a read. Never hold an IDB transaction
+    // over filesystem I/O. The second write checks both revisions again.
+    const current = await awaitWithTimeout(loadLocalConversation(saved.id, { bound: true }), {
+      signal, timeoutMs: 5000, message: '核对原会话图片和设置超时，未覆盖原记录。',
+    });
+    signal?.throwIfAborted();
+    if (!current || current.id !== saved.id || current.storageGeneration !== saved.storageGeneration
+      || current.writeRevision !== error.revision) throw staleRevisionError();
+    const byId = new Map(current.messages.map(message => [message.id, message]));
+    saved.messages = saved.messages.map(message => retainReplyImages(message, byId.get(message.id)));
+    copyPreferences(saved, current);
+    saved.writeRevision = error.revision;
+    return stageConversationWrite(saved, target, { ...options, expectedRevision: error.revision });
+  }
 }
 
 function pendingConversation(pending: PendingConversationWrite, error = pending.error || ''): Conversation {
@@ -653,9 +669,11 @@ export async function updateConversationByStorage(id: string, mutate: (conversat
     signal?.throwIfAborted();
     if (!current) return null;
     const loadedTimeline = { value: conversationTimeline(current), revision: current.writeTimelineRevision ?? 0 };
+    const before = preferenceSnapshot(current);
     if (!mutate(current)) return null;
     try {
-      return await saveLocalConversation(current, { expectedRevision: revision, loadedTimeline, signal });
+      return await saveLocalConversation(current, { expectedRevision: revision, loadedTimeline, signal,
+        preferencesChanged: before !== preferenceSnapshot(current) });
     } catch (error) {
       if ((error as { code: string }).code === 'CONVERSATION_DELETED' || (error as { code: string }).code === 'CONVERSATION_GENERATION_MISMATCH') return null;
       if ((error as { code: string }).code !== 'CONVERSATION_REVISION_CHANGED' || attempt === 2) throw error;

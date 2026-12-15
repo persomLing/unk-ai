@@ -271,7 +271,8 @@ function formatVideoTimestamp(totalSeconds: unknown): string {
 export function normalizePageContext(value: PageContextInput | null | undefined) {
   if (!value || typeof value !== 'object') return null;
   const rawText = String(value.text || value.content || '').replace(/\r\n?/g, '\n').trim();
-  const url = text(value.url || value.sourceUrl, 1000);
+  // The full URL identifies a document, including long query strings and SKU fragments.
+  const url = String(value.url || value.sourceUrl || '').trim();
   const research = normalizeResearch(value.structure?.research, url);
   const videoPlayer = normalizeVideoPlayer(value.videoPlayer);
   const viewportSlice = normalizeViewportSlice(value.viewportSlice);

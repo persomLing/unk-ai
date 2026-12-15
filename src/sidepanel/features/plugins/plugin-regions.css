@@ -1,0 +1,134 @@
+[data-plugin-slot]:empty, [data-plugin-slot="workbench.pane"] { display: none; }
+[data-plugin-slot="mode.header"] { flex: none; }
+[data-active-plugin] .conversation-view:has([data-plugin-slot="mode.welcome"] > *) #welcome,
+[data-active-plugin] .conversation-view:has(#messages:not([hidden])) [data-plugin-slot="mode.welcome"] { display: none; }
+[data-plugin-slot="mode.welcome"] { width: min(100%, 640px); margin: auto; padding-block: 18px; }
+[data-plugin-slot="composer.add-menu"] button[aria-pressed="true"] { background: var(--teal-soft); color: var(--teal); }
+[data-plugin-view="workbench"] .conversation-stage {
+  container: workbench-stage / inline-size;
+  flex-direction: row;
+}
+[data-plugin-view="workbench"] .conversation-stage > :not([data-plugin-slot="workbench.pane"]) { display: none; }
+[data-plugin-view="workbench"] [data-plugin-slot="workbench.pane"]:not(:empty) {
+  display: block; flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain;
+  container-type: inline-size; padding: 0 var(--workspace-gutter) 16px;
+}
+/* The stage excludes docked history. Keep at least 480px for each pane. */
+@container workbench-stage (min-width: 960px) {
+  [data-plugin-view="workbench"] .conversation-stage > #conversation-view { display: flex; min-width: 0; }
+  [data-plugin-view="workbench"] [data-plugin-slot="workbench.pane"] { border-inline-start: 1px solid var(--line); }
+}
+
+/* Host Paper & Ink semantic theme contract for plugins */
+[data-active-plugin],
+.unk-plugin-root {
+  --unk-bg: var(--surface-alt);
+  --unk-surface: var(--surface);
+  --unk-surface-alt: var(--surface-alt);
+  --unk-surface-card: var(--surface-card);
+  --unk-surface-glass: var(--surface-glass);
+  --unk-ink: var(--ink);
+  --unk-ink-secondary: var(--ink-secondary);
+  --unk-muted: var(--muted);
+  --unk-subtle: var(--subtle);
+  --unk-line: var(--line);
+  --unk-line-strong: var(--line-strong);
+  --unk-accent: var(--teal);
+  --unk-accent-hover: var(--teal-dark);
+  --unk-accent-light: var(--teal-light);
+  --unk-accent-soft: var(--teal-soft);
+  --unk-accent-glow: var(--teal-glow);
+  --unk-accent-fill: var(--accent-fill);
+  --unk-accent-fill-hover: var(--accent-fill-hover);
+  --unk-accent-line: var(--accent-line);
+  --unk-on-accent: var(--on-teal);
+  --unk-warm: var(--warm);
+  --unk-warm-soft: var(--warm-soft);
+  --unk-warm-line: var(--warm-line);
+  --unk-danger: var(--danger);
+  --unk-danger-hover: var(--danger-dark);
+  --unk-danger-soft: var(--danger-soft);
+  --unk-danger-line: var(--danger-line);
+  --unk-info: var(--information);
+  --unk-font: var(--interface-font);
+  --unk-display-font: var(--display-font);
+  --unk-mono-font: var(--folio-font);
+  --unk-font-size: var(--chat-font-size, 13px);
+  --unk-density: var(--density-factor, 1);
+  --unk-radius-xs: var(--radius-xs);
+  --unk-radius-sm: var(--radius-sm);
+  --unk-radius-md: var(--radius-md);
+  --unk-radius-lg: var(--radius-lg);
+  --unk-radius-pill: var(--radius-pill);
+  --unk-shadow-xs: var(--shadow-xs);
+  --unk-shadow-sm: var(--shadow-sm);
+  --unk-shadow-md: var(--shadow-md);
+  --unk-transition: var(--control-transition);
+}
+
+/* Zero-specificity Paper & Ink defaults so plugin @scope CSS can override cleanly */
+:where(.unk-plugin-root) {
+  min-width: 0;
+  color: var(--unk-ink);
+  font-family: var(--unk-font);
+  font-size: var(--unk-font-size);
+  line-height: 1.55;
+  accent-color: var(--unk-accent);
+}
+:where([data-plugin-slot="mode.header"] > .unk-plugin-root) {
+  padding: 7px var(--workspace-gutter);
+  border-bottom: 1px solid var(--unk-line);
+  background: color-mix(in srgb, var(--unk-accent) 5.5%, var(--unk-surface));
+  color: var(--unk-ink);
+}
+:where(.unk-plugin-root :is(button, input, select, textarea)) {
+  font-family: inherit;
+}
+:where(.unk-plugin-root button) {
+  border: 1px solid var(--unk-line-strong);
+  border-radius: var(--unk-radius-sm);
+  background: var(--unk-surface);
+  color: var(--unk-ink);
+  transition: var(--unk-transition);
+}
+:where(.unk-plugin-root button:enabled:hover) {
+  background: var(--unk-accent-soft);
+  border-color: var(--unk-accent-line);
+  color: var(--unk-accent);
+}
+:where(.unk-plugin-root button:disabled) {
+  opacity: .45;
+  cursor: not-allowed;
+}
+:where(.unk-plugin-root button:is(.button-primary, [data-variant="primary"])) {
+  border-color: transparent;
+  background: var(--unk-accent);
+  color: var(--unk-on-accent);
+  box-shadow: var(--unk-shadow-xs);
+}
+:where(.unk-plugin-root button:is(.button-primary, [data-variant="primary"]):enabled:hover) {
+  border-color: transparent;
+  background: var(--unk-accent-hover);
+  color: var(--unk-on-accent);
+}
+:where(.unk-plugin-root :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), select, textarea)) {
+  border: 1px solid var(--unk-line-strong);
+  border-radius: var(--unk-radius-sm);
+  background: var(--unk-surface);
+  color: var(--unk-ink);
+}
+:where(.unk-plugin-root :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), select, textarea):focus-visible) {
+  outline: none;
+  border-color: var(--unk-accent);
+  box-shadow: 0 0 0 3px var(--unk-accent-glow);
+}
+:where(.unk-plugin-root :is(button, summary, a):focus-visible) {
+  outline: 2px solid var(--unk-accent);
+  outline-offset: 2px;
+}
+:where(.unk-plugin-root :is(a, summary)) {
+  color: var(--unk-accent);
+}
+:where(.unk-plugin-root code) {
+  font-family: var(--unk-mono-font);
+}

@@ -11,6 +11,7 @@ export function isArticleDecoration(node: Node | null | undefined) {
     element?.closest?.('.message-illustrations')
     || element?.closest?.('.generated-image')
     || element?.closest?.('[data-fund-decoration="true"]')
+    || element?.closest?.('[data-plugin-decoration="true"]')
     || element?.closest?.('[data-mermaid-decoration="true"]')
     || element?.closest?.('[data-svg-decoration="true"]')
     || element?.closest?.('[data-image-handoff-decoration="true"]')

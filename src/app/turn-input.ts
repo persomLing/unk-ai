@@ -3,6 +3,7 @@ import type { Message, PageSource } from '../types/domain.ts';
 type Prompt = { displayContent?: unknown; content?: unknown };
 type RetrySource = Partial<PageSource> & { docId?: string };
 type RetryContext = {
+  pluginId?: string; pluginData?: Message['pluginData'];
   pageContextEnabled?: boolean; pageSource?: RetrySource | null; page?: RetrySource | null;
   selection?: unknown; attachments?: readonly unknown[]; agentTask?: boolean; researchEnabled?: boolean;
   fundMode?: boolean; fundSkillId?: string; pageCommand?: Message['pageCommand'] | null;
@@ -47,6 +48,7 @@ function turnContext(value: RetryContext | null | undefined) {
   return {
     pageEnabled, source: sourceContext(value),
     selection: value?.selection || null, attachments: value?.attachments || [],
+    plugin: value?.pluginId ? [value.pluginId, value.pluginData?.[value.pluginId]] : null,
     agentTask: Boolean(value?.agentTask), fundMode: Boolean(value?.fundMode),
     fundSkillId: value?.fundMode ? String(value.fundSkillId || '').trim() : '',
     pageCommand: value?.pageCommand || null, requestSource: value?.requestSource || null,
