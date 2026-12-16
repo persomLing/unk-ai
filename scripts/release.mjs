@@ -29,10 +29,36 @@ function checkPublicDocument(text) {
   if (new RegExp(privateDocTerms, 'i').test(text)) throw new Error('发布说明或操作手册中含有本机工作台资料。');
 }
 
-export function githubRepository(remote) {
-  const match = String(remote).match(/^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
-  if (!match || match.slice(1).some(part => part === '.' || part === '..')) throw new Error('发布仅支持明确的 GitHub 仓库地址。');
+export function parseRepositoryUrl(remote, host, label) {
+  const escaped = host.replaceAll('.', '\\.');
+  const pattern = new RegExp('^(?:https:\\/\\/' + escaped + '\\/|git@' + escaped + ':)([\\w.-]+)\\/([\\w.-]+?)(?:\\.git)?\\/?$');
+  const match = String(remote).match(pattern);
+  if (!match || match.slice(1).some(part => part === '.' || part === '..')) throw new Error(label + '。');
   return match[1] + '/' + match[2];
+}
+
+export function githubRepository(remote) {
+  return parseRepositoryUrl(remote, 'github.com', '发布仅支持明确的 GitHub 仓库地址');
+}
+
+export function giteeRepository(remote) {
+  return parseRepositoryUrl(remote, 'gitee.com', 'Gitee 发布仅支持明确的 Gitee 仓库地址');
+}
+
+export function readGiteeToken(env = process.env) {
+  const direct = env.GITEE_TOKEN?.trim();
+  if (direct) return direct;
+  if (process.platform === 'win32') {
+    try {
+      const value = execFileSync('powershell', ['-NoProfile', '-Command', "[Environment]::GetEnvironmentVariable('GITEE_TOKEN','User')"], {
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (value) return value;
+    } catch { /* Treat unreadable user environment variable as absent. */ }
+  }
+  return '';
 }
 
 export function releaseNotes(markdown, version) {
@@ -139,6 +165,99 @@ export function authenticatedGitHubClient(remote, cwd = root) {
   return createGitHubClient({ token });
 }
 
+function readReleaseAssets(assets) {
+  const files = assets.map(path => {
+    const bytes = readFileSync(path), name = basename(path);
+    if (!/^[\w.-]+$/.test(name)) throw new Error('无效的版本资产文件名。');
+    return { name, bytes, sha256: digest(bytes) };
+  });
+  if (new Set(files.map(file => file.name)).size !== files.length) throw new Error('版本资产不能同名。');
+  return files;
+}
+
+export function createGiteeClient({ token, fetchImpl = fetch } = {}) {
+  if (!token) throw new Error('Gitee 登录凭据不可用。');
+  async function request(url, { method = 'GET', body, form, missingOkay = false, timeoutMs = 30000 } = {}) {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'gitee.com' || !parsed.pathname.startsWith('/api/v5/')) {
+      throw new Error('无效的 Gitee 发布地址。');
+    }
+    const headers = { Authorization: 'Bearer ' + token, 'User-Agent': 'unk-ai-release' };
+    let payload;
+    if (form) {
+      payload = form;
+    } else if (body) {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify({ ...body, access_token: token });
+    }
+    const response = await fetchImpl(url, {
+      method,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+      ...(payload !== undefined ? { body: payload } : {}),
+    });
+    if (missingOkay && response.status === 404) return null;
+    if (!response.ok) throw new Error('Gitee 发布请求失败（HTTP ' + response.status + '）。');
+    return response.json();
+  }
+  return {
+    json: (path, options) => request('https://gitee.com/api/v5' + path, options),
+    upload: (repository, releaseId, name, bytes) => {
+      const form = new FormData();
+      form.append('access_token', token);
+      form.append('file', new Blob([bytes]), name);
+      return request('https://gitee.com/api/v5/repos/' + repository + '/releases/' + releaseId + '/attach_files', {
+        method: 'POST',
+        form,
+        timeoutMs: 180000,
+      });
+    },
+  };
+}
+
+export async function publishGiteeRelease({ client, repository, tag, commit, notes, assets, defaultBranch = 'main',
+  progress = () => {} }) {
+  giteeRepository('https://gitee.com/' + repository);
+  if (!/^v\d+\.\d+\.\d+$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit) || !notes?.trim() || !assets?.length) {
+    throw new Error('Gitee 发布信息不完整。');
+  }
+  const files = readReleaseAssets(assets);
+  const repoPath = '/repos/' + repository;
+  let release = await client.json(repoPath + '/releases/tags/' + encodeURIComponent(tag), { missingOkay: true });
+  if (!release) {
+    const body = { tag_name: tag, target_commitish: commit, name: 'UNK AI ' + tag, body: notes, prerelease: false };
+    try {
+      release = await client.json(repoPath + '/releases', { method: 'POST', body });
+    } catch (error) {
+      if (commit === defaultBranch) throw error;
+      release = await client.json(repoPath + '/releases', { method: 'POST', body: { ...body, target_commitish: defaultBranch } });
+    }
+  } else {
+    await client.json(repoPath + '/releases/' + release.id, {
+      method: 'PATCH',
+      body: { tag_name: tag, name: 'UNK AI ' + tag, body: notes, prerelease: false },
+    });
+  }
+  if (!Number.isSafeInteger(release?.id) || release.id <= 0) throw new Error('Gitee 未返回有效的 Release。');
+  const existingList = await client.json(repoPath + '/releases/' + release.id + '/attach_files?per_page=100');
+  const existingNames = new Set((Array.isArray(existingList) ? existingList : []).map(item => item?.name).filter(Boolean));
+  for (const file of files) {
+    if (existingNames.has(file.name)) {
+      progress('Gitee 保留 ' + file.name);
+      continue;
+    }
+    progress('Gitee 上传 ' + file.name);
+    await client.upload(repository, release.id, file.name, file.bytes);
+  }
+  return {
+    tag,
+    commit,
+    url: 'https://gitee.com/' + repository + '/releases/tag/' + tag,
+    assets: files.map(file => ({ name: file.name, bytes: file.bytes.length, sha256: file.sha256 })),
+  };
+}
+
 export async function publishGitHubRelease({ client, repository, tag, commit, notes, assets, latest = true,
   progress = () => {} }) {
   githubRepository('https://github.com/' + repository);
@@ -152,12 +271,7 @@ export async function publishGitHubRelease({ client, repository, tag, commit, no
   }
   if (object?.type !== 'commit' || object.sha !== commit) throw new Error('远端 tag 未指向待发布的提交。');
   // Hash every local artifact before creating a draft or changing a release.
-  const files = assets.map(path => {
-    const bytes = readFileSync(path), name = basename(path);
-    if (!/^[\w.-]+$/.test(name)) throw new Error('无效的版本资产文件名。');
-    return { name, bytes, sha256: digest(bytes) };
-  });
-  if (new Set(files.map(file => file.name)).size !== files.length) throw new Error('版本资产不能同名。');
+  const files = readReleaseAssets(assets);
   let release = await client.json(repoPath + '/releases/tags/' + tag, { missingOkay: true });
   // Drafts may be absent from the by-tag endpoint; retry the same draft safely.
   if (!release) release = (await client.json(repoPath + '/releases?per_page=100')).find(item => item.tag_name === tag);
@@ -231,14 +345,46 @@ async function releaseCurrent({ skipGuide } = {}) {
   const client = authenticatedGitHubClient(remote);
   const details = await client.json('/repos/' + repository);
   if (details.permissions?.push !== true) throw new Error('当前 GitHub 登录没有仓库发布权限。');
+  let giteeRepo = '';
+  let giteeClient = null;
+  let giteeRemote = '';
+  try { giteeRemote = git(['remote', 'get-url', 'gitee']); } catch { /* Gitee dual push is optional. */ }
+  const giteeToken = giteeRemote ? readGiteeToken() : '';
+  if (giteeRemote && giteeToken) {
+    giteeRepo = giteeRepository(giteeRemote);
+    giteeClient = createGiteeClient({ token: giteeToken });
+    await giteeClient.json('/user');
+  }
   if (git(['status', '--porcelain']) || git(['rev-parse', 'HEAD']) !== commit || git(['branch', '--show-current']) !== branch) {
     throw new Error('打包期间工作区或分支发生变化，请重新检查。');
   }
   if (!existingTag) git(['tag', '-a', prepared.tag, commit, '-F', prepared.notesPath]);
   console.log('推送 ' + branch + ' 与 ' + prepared.tag);
   git(['push', '--atomic', 'origin', 'HEAD:refs/heads/' + branch, 'refs/tags/' + prepared.tag]);
-  const result = await publishGitHubRelease({ client, repository, tag: prepared.tag, commit, notes: prepared.notes,
-    assets, progress: console.log });
+  if (giteeClient) {
+    console.log('推送 Gitee ' + branch + ' 与 ' + prepared.tag);
+    git(['push', 'gitee', 'HEAD:refs/heads/' + branch, 'refs/tags/' + prepared.tag]);
+  }
+  let result;
+  if (giteeClient) {
+    const [githubResult, giteeResult] = await Promise.all([
+      publishGitHubRelease({ client, repository, tag: prepared.tag, commit, notes: prepared.notes, assets, progress: console.log }),
+      publishGiteeRelease({
+        client: giteeClient,
+        repository: giteeRepo,
+        tag: prepared.tag,
+        commit,
+        notes: prepared.notes,
+        assets,
+        defaultBranch: branch,
+        progress: console.log,
+      }),
+    ]);
+    result = { ...githubResult, gitee: giteeResult };
+  } else {
+    result = await publishGitHubRelease({ client, repository, tag: prepared.tag, commit, notes: prepared.notes,
+      assets, progress: console.log });
+  }
   writeFileSync(resolve(root, 'output/release-v' + prepared.version + '-published.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(JSON.stringify(result));
 }
