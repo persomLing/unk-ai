@@ -164,28 +164,101 @@ async function put(file: FileSystemFileHandle, bytes: PackageBytes | ArrayBuffer
   }
 }
 
+type IterableDir = FileSystemDirectoryHandle & {
+  entries?: () => AsyncIterable<[string, { kind: 'file' | 'directory' }]>;
+};
+
+function errorName(error: unknown): string {
+  return error && typeof error === 'object' && typeof (error as { name?: unknown }).name === 'string'
+    ? (error as { name: string }).name
+    : '';
+}
+
+async function findMatchingChildDirectory(root: FileSystemDirectoryHandle, installed: UpdateManifest): Promise<string | null> {
+  const entries = (root as IterableDir).entries;
+  if (typeof entries !== 'function') return null;
+  const deadline = Date.now() + 2500;
+  let scanned = 0;
+  let fallbackCandidate: string | null = null;
+  try {
+    for await (const [name, handle] of entries.call(root)) {
+      if (scanned >= 24 || Date.now() > deadline) break;
+      scanned += 1;
+      if (handle.kind !== 'directory' || !name || name.startsWith('.')) continue;
+      try {
+        const child = await awaitWithTimeout(root.getDirectoryHandle(name, { create: false }), { timeoutMs: 600 });
+        const fileHandle = await awaitWithTimeout(child.getFileHandle('manifest.json', { create: false }), { timeoutMs: 600 });
+        const file = await awaitWithTimeout(fileHandle.getFile(), { timeoutMs: 600 });
+        if (file.size > 128 * 1024) continue;
+        const parsed = JSON.parse(await awaitWithTimeout(file.text(), { timeoutMs: 600 })) as Partial<UpdateManifest>;
+        if (parsed.manifest_version === 3 && parsed.name === installed.name) {
+          if (parsed.version === installed.version) return name;
+          if (!fallbackCandidate) fallbackCandidate = name;
+        }
+      } catch {
+        /* Ignore unreadable or non-extension child directories. */
+      }
+    }
+  } catch {
+    /* Ignore directory iteration failures. */
+  }
+  return fallbackCandidate;
+}
+
 export async function verifyInstallDirectory(root: FileSystemDirectoryHandle, runtime: UpdateRuntime, { fetchImpl = fetch }: { fetchImpl?: typeof fetch } = {}): Promise<void> {
+  const installed = runtime.getManifest() as UpdateManifest;
   let manifest: UpdateManifest;
   try {
     const { file } = await fileAt(root, 'manifest.json', false);
     const current = await disk(file.getFile());
     if (current.size > 128 * 1024) throw new Error('manifest size');
     manifest = JSON.parse(await disk(current.text()));
-  } catch { throw new Error('请选择 Chrome 当前加载的扩展文件夹。'); }
-  const installed = runtime.getManifest();
-  if (manifest.version !== installed.version || manifest.name !== installed.name || manifest.manifest_version !== 3) {
-    throw new Error('所选目录与当前扩展的版本不一致。');
+  } catch (error) {
+    const kind = errorName(error);
+    if (kind === 'NotFoundError') {
+      const child = await findMatchingChildDirectory(root, installed);
+      if (child) {
+        throw new Error(`所选文件夹不含 manifest.json，请重新选择里面的「${child}」文件夹（Chrome 当前加载的扩展目录）。`);
+      }
+      throw new Error('所选文件夹不含 manifest.json，请选择 Chrome 当前加载的扩展文件夹（可在 chrome://extensions 查看来源路径）。');
+    }
+    if (kind === 'NotAllowedError' || kind === 'SecurityError') {
+      throw new Error('没有读取所选目录的权限，请重新选择 Chrome 当前加载的扩展文件夹并允许访问。');
+    }
+    if (kind === 'TimeoutError') {
+      throw new Error('读取所选目录中的 manifest.json 超时，请重试。');
+    }
+    throw new Error('所选目录中的 manifest.json 无法解析，请选择 Chrome 当前加载的扩展文件夹。');
+  }
+  if (manifest.manifest_version !== 3 || manifest.name !== installed.name) {
+    throw new Error('所选目录不是当前扩展目录，请选择 Chrome 当前加载的扩展文件夹。');
+  }
+  if (manifest.version !== installed.version) {
+    throw new Error(`所选目录版本（v${manifest.version}）与当前运行版本（v${installed.version}）不一致，请选择 Chrome 当前加载的扩展文件夹。`);
   }
   const marker = `unk-ai-update-${crypto.randomUUID()}.txt`;
   const bytes = new TextEncoder().encode(crypto.randomUUID());
-  const { file } = await fileAt(root, marker, true);
+  let created = false;
   try {
+    const { file } = await fileAt(root, marker, true);
+    created = true;
     await put(file, bytes);
     const signal = AbortSignal.timeout(4500);
     const response = await disk(fetchImpl(runtime.getURL(marker), { cache: 'no-store', signal }));
     if (!response.ok || await disk(response.text()) !== decoder.decode(bytes)) throw new Error('directory mismatch');
-  } catch { throw new Error('无法确认此文件夹是 Chrome 当前加载的扩展目录。'); }
-  finally { await disk(root.removeEntry(marker)); }
+  } catch (error) {
+    const kind = errorName(error);
+    if (kind === 'NotAllowedError' || kind === 'SecurityError') {
+      throw new Error('没有写入所选扩展目录的权限，请重新授权或更换目录。');
+    }
+    const child = await findMatchingChildDirectory(root, installed);
+    if (child) {
+      throw new Error(`此文件夹不是 Chrome 当前加载的扩展目录，请改选里面的「${child}」文件夹。`);
+    }
+    throw new Error('无法确认此文件夹是 Chrome 当前加载的扩展目录。可在 chrome://extensions 查看 UNK AI 来源路径。');
+  } finally {
+    if (created) await disk(root.removeEntry(marker)).catch(() => {});
+  }
 }
 
 export async function writeUnpackedUpdate(root: FileSystemDirectoryHandle, entries: readonly UpdateEntry[]): Promise<void> {

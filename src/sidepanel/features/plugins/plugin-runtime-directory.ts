@@ -1,5 +1,13 @@
 import { verifyInstallDirectory } from '../../../options/unpacked-update.ts';
 import type { PluginManifest } from '../../../types/plugin-sdk.ts';
+import {
+  clearExtensionDirectoryHandle,
+  isExtensionDirectoryPickerSupported,
+  pickExtensionDirectory,
+  queryExtensionDirectoryPermission,
+  readExtensionDirectoryHandle,
+  writeExtensionDirectoryHandle,
+} from '../../../utils/extension-directory-store.ts';
 import { MAX_MANUAL_BYTES, isValidRelativeManualPath, normalizeManualText } from '../../core/manual-preview.ts';
 import { validPluginId } from './plugin-context.ts';
 import type { ParsedPluginPackage } from './plugin-package.ts';
@@ -54,96 +62,6 @@ interface RuntimeDirectoryOptions {
   now?: () => Date;
 }
 
-const DB_NAME = 'unk-ai-plugin-install-directory';
-const DB_VERSION = 1;
-const STORE_NAME = 'handles';
-const HANDLE_KEY = 'extension-root';
-
-type PickerGlobal = typeof globalThis & {
-  showDirectoryPicker?: (options: { id: string; mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
-};
-
-function indexedDbAvailable(): boolean {
-  return typeof globalThis.indexedDB !== 'undefined';
-}
-
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (!indexedDbAvailable()) {
-      reject(new Error('当前浏览器不支持保存扩展目录句柄。'));
-      return;
-    }
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
-        request.result.createObjectStore(STORE_NAME);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('无法打开扩展目录存储。'));
-  });
-}
-
-async function defaultReadHandle(): Promise<FileSystemDirectoryHandle | null> {
-  if (!indexedDbAvailable()) return null;
-  const db = await openDatabase();
-  try {
-    return await new Promise<FileSystemDirectoryHandle | null>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(HANDLE_KEY);
-      req.onsuccess = () => resolve((req.result as FileSystemDirectoryHandle | undefined) ?? null);
-      req.onerror = () => reject(req.error || new Error('无法读取已绑定的扩展目录。'));
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function defaultWriteHandle(handle: FileSystemDirectoryHandle): Promise<void> {
-  const db = await openDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(handle, HANDLE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error || new Error('保存扩展目录权限已取消。'));
-      tx.onerror = () => reject(tx.error || new Error('无法保存扩展目录权限。'));
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function defaultClearHandle(): Promise<void> {
-  if (!indexedDbAvailable()) return;
-  const db = await openDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(HANDLE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error || new Error('清除扩展目录绑定失败。'));
-      tx.onerror = () => reject(tx.error || new Error('清除扩展目录绑定失败。'));
-    });
-  } finally {
-    db.close();
-  }
-}
-
-function defaultSupported(): boolean {
-  return typeof (globalThis as PickerGlobal).showDirectoryPicker === 'function';
-}
-
-function defaultPickDirectory(): Promise<FileSystemDirectoryHandle> {
-  if (!defaultSupported()) {
-    throw new Error('当前浏览器不支持选择本地文件夹，请使用最新版 Chrome。');
-  }
-  return (globalThis as PickerGlobal).showDirectoryPicker!({
-    id: 'unk-ai-extension-install-root',
-    mode: 'readwrite',
-  });
-}
-
 function isAbortError(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError');
 }
@@ -156,26 +74,6 @@ function isUserGestureError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const { name = '', message = '' } = error as { name?: string; message?: string };
   return name === 'SecurityError' || name === 'NotAllowedError' || /user activation|user gesture/i.test(message);
-}
-
-type PermissionCapableHandle = FileSystemDirectoryHandle & {
-  queryPermission?(options: { mode: 'read' | 'readwrite' }): Promise<PermissionState>;
-  requestPermission?(options: { mode: 'read' | 'readwrite' }): Promise<PermissionState>;
-};
-
-async function permissionFor(handle: FileSystemDirectoryHandle | null, request = false): Promise<PermissionState> {
-  if (!handle) return 'denied';
-  try {
-    const target = handle as PermissionCapableHandle;
-    if (typeof target.queryPermission !== 'function') return 'granted';
-    let state = await target.queryPermission({ mode: 'readwrite' });
-    if (state === 'prompt' && request && typeof target.requestPermission === 'function') {
-      state = await target.requestPermission({ mode: 'readwrite' });
-    }
-    return state;
-  } catch {
-    return 'denied';
-  }
 }
 
 async function writeBytes(
@@ -259,11 +157,11 @@ async function writeInstalledIndex(
 
 /** Verified read-write store for zero-build compiled plugins under `<extRoot>/plugins/`. */
 export function createPluginRuntimeDirectory({
-  readHandle = defaultReadHandle,
-  writeHandle = defaultWriteHandle,
-  clearHandle = defaultClearHandle,
-  pickDirectory = defaultPickDirectory,
-  supported = defaultSupported,
+  readHandle = readExtensionDirectoryHandle,
+  writeHandle = writeExtensionDirectoryHandle,
+  clearHandle = clearExtensionDirectoryHandle,
+  pickDirectory = () => pickExtensionDirectory(),
+  supported = () => isExtensionDirectoryPickerSupported(),
   verifyDirectory = verifyInstallDirectory,
   runtime = globalThis.chrome?.runtime,
   now = () => new Date(),
@@ -282,7 +180,7 @@ export function createPluginRuntimeDirectory({
       return { supported: false, configured: false, granted: false, permission: 'unsupported', name: '' };
     }
     const handle = await currentHandle();
-    const permission = await permissionFor(handle, false);
+    const permission = await queryExtensionDirectoryPermission(handle, false);
     return {
       supported: true,
       configured: Boolean(handle),
@@ -304,7 +202,7 @@ export function createPluginRuntimeDirectory({
       throw new Error('当前浏览器不支持选择本地文件夹，请使用最新版 Chrome。');
     }
     const handle = await pickDirectory();
-    const permission = await permissionFor(handle, true);
+    const permission = await queryExtensionDirectoryPermission(handle, true);
     if (permission !== 'granted') throw new Error('未获得所选扩展目录的读写权限。');
     await verifyRoot(handle);
     cached = handle;
@@ -315,7 +213,7 @@ export function createPluginRuntimeDirectory({
   async function getExtensionRoot({ requestPermission = false }: { requestPermission?: boolean } = {}): Promise<FileSystemDirectoryHandle> {
     const handle = await currentHandle();
     if (!handle) throw new Error('尚未选择 Chrome 当前加载的 UNK AI 扩展目录。');
-    const permission = await permissionFor(handle, requestPermission);
+    const permission = await queryExtensionDirectoryPermission(handle, requestPermission);
     if (permission !== 'granted') throw new Error('尚未获得扩展目录的读写权限，请重新授权。');
     await verifyRoot(handle);
     return handle;

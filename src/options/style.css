@@ -98,6 +98,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--teal-soft); color
 .inline-feedback.error { color: var(--danger); background: var(--danger-soft); }
 .inline-feedback.success { color: var(--teal); background: var(--teal-soft); }
 .update-actions, .update-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.update-directory-status { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .update-links { margin-top: 14px; font-size: 12px; }
 .update-links a { color: var(--teal); text-decoration: underline; text-underline-offset: 3px; }
 .auto-fill-note { color: var(--teal); font-weight: 550; }
