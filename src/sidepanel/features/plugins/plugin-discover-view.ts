@@ -1,4 +1,6 @@
 import { PLUGIN_PERMISSIONS } from '../../../types/plugin-sdk.ts';
+import type { MirrorSource } from '../../../utils/mirror-source.ts';
+import { mirrorSourceLabel, normalizeMirrorSource } from '../../../utils/mirror-source.ts';
 import type { RegistryPluginEntry } from './plugin-registry.ts';
 import { filterRegistryPlugins, isHostVersionCompatible } from './plugin-registry.ts';
 import { compareSemver } from './plugin-package.ts';
@@ -12,17 +14,23 @@ export interface PluginDiscoverViewOptions {
   root: HTMLElement;
   repository: string;
   hostVersion?: string;
+  getSource?: () => MirrorSource;
+  getRepository?: () => string;
+  onChangeSource?: (source: MirrorSource) => Promise<void>;
   getInstalledVersion(id: string): InstalledVersionSnapshot | undefined;
   fetchCatalog(signal?: AbortSignal): Promise<{ repository?: string; updatedAt: string; plugins: readonly RegistryPluginEntry[] }>;
   onInstall(entry: RegistryPluginEntry, isUpdate: boolean): Promise<void>;
   onPreviewManual(entry: RegistryPluginEntry): Promise<void>;
 }
 
-/** Shared discover/search pane for browsing and installing plugins from the GitHub registry. */
+/** Shared discover/search pane for browsing and installing plugins from Gitee or GitHub registry. */
 export function createPluginDiscoverView({
   root,
   repository,
   hostVersion,
+  getSource,
+  getRepository,
+  onChangeSource,
   getInstalledVersion,
   fetchCatalog,
   onInstall,
@@ -44,16 +52,36 @@ export function createPluginDiscoverView({
   searchInput.placeholder = '搜索插件名称、功能、标签或命令（如 /notes）';
   searchInput.setAttribute('aria-label', '搜索插件仓库');
 
+  let sourceSelect: HTMLSelectElement | null = null;
+  if (getSource && onChangeSource) {
+    sourceSelect = doc.createElement('select');
+    sourceSelect.className = 'plugin-discover-source';
+    sourceSelect.setAttribute('aria-label', '插件下载源');
+    for (const [value, label] of [['gitee', 'Gitee 源（默认）'], ['github', 'GitHub 源']] as const) {
+      const opt = doc.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      sourceSelect.append(opt);
+    }
+    sourceSelect.value = getSource();
+    controls.append(searchInput, sourceSelect);
+  } else {
+    controls.append(searchInput);
+  }
+
   const refreshBtn = doc.createElement('button');
   refreshBtn.type = 'button';
   refreshBtn.className = 'button button-secondary plugin-discover-refresh';
   refreshBtn.textContent = '刷新目录';
 
-  controls.append(searchInput, refreshBtn);
+  controls.append(refreshBtn);
+
+  const activeSourceLabel = () => (getSource ? mirrorSourceLabel(getSource()) : 'GitHub');
+  const activeRepoName = () => (getRepository ? getRepository() : repository);
 
   const metaLine = doc.createElement('p');
   metaLine.className = 'plugin-discover-meta';
-  metaLine.textContent = `官方插件仓库：${repository}`;
+  metaLine.textContent = `${activeSourceLabel()} 插件仓库：${activeRepoName()}`;
 
   const statusLine = doc.createElement('p');
   statusLine.className = 'plugin-discover-status';
@@ -80,11 +108,15 @@ export function createPluginDiscoverView({
   function render(): void {
     list.replaceChildren();
     refreshBtn.disabled = loading || globalBusy || Boolean(busyPluginId);
+    if (sourceSelect) {
+      sourceSelect.disabled = loading || globalBusy || Boolean(busyPluginId);
+      if (getSource) sourceSelect.value = getSource();
+    }
 
     if (loading && !loadedOnce) {
       const note = doc.createElement('p');
       note.className = 'plugin-discover-empty';
-      note.textContent = '正在从 GitHub 拉取插件目录...';
+      note.textContent = `正在从 ${activeSourceLabel()} 拉取插件目录...`;
       list.append(note);
       return;
     }
@@ -244,7 +276,7 @@ export function createPluginDiscoverView({
       if (combined.aborted || activeFetch !== controller) return;
       catalog = docResult.plugins;
       loadedOnce = true;
-      metaLine.textContent = `官方插件仓库：${docResult.repository ?? repository} · 共 ${catalog.length} 个插件`;
+      metaLine.textContent = `${activeSourceLabel()} 插件仓库：${docResult.repository ?? activeRepoName()} · 共 ${catalog.length} 个插件`;
     } catch (error) {
       if (combined.aborted || (error as { name?: string })?.name === 'AbortError') return;
       setStatus((error as Error).message || '加载插件目录失败，可尝试刷新或使用本地「导入插件 ZIP」。', true);
@@ -259,6 +291,19 @@ export function createPluginDiscoverView({
 
   searchInput.addEventListener('input', () => { render(); }, { signal });
   refreshBtn.addEventListener('click', () => { void refresh({ force: true }); }, { signal });
+  if (sourceSelect && onChangeSource) {
+    sourceSelect.addEventListener('change', () => {
+      const next = normalizeMirrorSource(sourceSelect!.value);
+      loadedOnce = false;
+      catalog = [];
+      void onChangeSource(next).then(() => {
+        metaLine.textContent = `${mirrorSourceLabel(next)} 插件仓库：${getRepository ? getRepository() : repository}`;
+        return refresh({ force: true });
+      }).catch(error => {
+        if (!signal.aborted) setStatus((error as Error).message || '切换下载源失败。', true);
+      });
+    }, { signal });
+  }
 
   return {
     activate() {

@@ -42,13 +42,25 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 import { getProviderConfig, saveProviderConfig } from '../utils/storage.ts';
+import { bindProviderRoutes } from './provider-routes.ts';
+import { bindMemories } from './memory-controls.ts';
+import { bindArchive } from './conversation-archive.ts';
+import { bindUsage } from './usage-controls.ts';
+import { bindBackupControls } from './backup-controls.ts';
+import { withPreferenceLock } from '../utils/preference-lock.ts';
 import { fetchModels, probeResearchCapabilities, resolveApiUrl } from '../utils/llm-client.ts';
-import { credentialForModel, normalizeProfile } from '../utils/profiles.ts';
+import { credentialForModel, normalizeProfile, providerConfigUsable } from '../utils/profiles.ts';
 import {
   chooseConversationDirectory,
   getDirectoryInfo,
+  readLocalUserDataRecord,
   refreshDirectoryMeta,
+  syncConversationOrganizationWithDirectory,
+  syncLocalUserDataWithDirectory,
+  writeLocalUserDataRecord,
 } from '../utils/local-directory.ts';
+import { installLocalUserDataWatcher } from '../utils/local-user-data-sync.ts';
+import { openNativeHelperFolder } from '../utils/native-helper-client.ts';
 import {
   getAgentSettings,
   listOriginGrants,
@@ -61,7 +73,7 @@ import { applyAppearance, DEFAULT_APPEARANCE, normalizeAppearance } from '../ui/
 import { emptyState } from '../ui/empty-state.ts';
 import { createModelSelection, updateModelDraft } from './model-selection.ts';
 import { createModelCatalog } from './model-catalog.ts';
-import { installSettingsNavigation } from './settings-navigation.ts';
+import { installSettingsNavigation, shouldShowSetupBanner } from './settings-navigation.ts';
 import { validateModelGeneration } from './model-validation.ts';
 import { installAgentSettings } from './agent-settings.ts';
 import { installTopicSettings } from './topic-settings.ts';
@@ -98,6 +110,10 @@ const reasoningEffortField = document.querySelector<HTMLElement>('#reasoning-eff
 const storageLocation = document.querySelector<HTMLElement>('#storage-location')!;
 const storageStatus = document.querySelector<HTMLElement>('#storage-status')!;
 const storageFeedback = document.querySelector<HTMLElement>('#storage-feedback')!;
+bindBackupControls();
+bindMemories();
+bindArchive();
+bindUsage();
 const setupBanner = document.querySelector<HTMLElement>('#setup-banner')!;
 const chooseDirectoryButton = document.querySelector<HTMLButtonElement>('#choose-directory')!;
 const parametersModelName = document.querySelector<HTMLElement>('#parameters-model-name')!;
@@ -165,7 +181,82 @@ document.querySelector<HTMLButtonElement>('#flush-diagnostics')!.addEventListene
 });
 
 hydrateIcons();
-const navigation = installSettingsNavigation(document);
+let setupBannerRequired = false;
+let setupBannerTarget = '';
+let storageSpotlightTimer: number | null = null;
+const storagePanel = document.querySelector<HTMLElement>('#storage-section .storage-panel');
+
+function syncSetupBannerVisibility(activeSection = navigation?.current?.() || document.body.dataset.settingsCard || '') {
+  setupBanner.hidden = !shouldShowSetupBanner({
+    setupRequired: setupBannerRequired,
+    targetSection: setupBannerTarget,
+    activeSection,
+  });
+}
+
+function spotlightStorageControl() {
+  if (storageSpotlightTimer !== null) {
+    window.clearTimeout(storageSpotlightTimer);
+    storageSpotlightTimer = null;
+  }
+  if (storagePanel) {
+    storagePanel.classList.remove('is-spotlight');
+    void storagePanel.offsetWidth;
+    storagePanel.classList.add('is-spotlight');
+    storageSpotlightTimer = window.setTimeout(() => {
+      storagePanel.classList.remove('is-spotlight');
+      storageSpotlightTimer = null;
+    }, 1600);
+  }
+  chooseDirectoryButton.focus({ preventScroll: true });
+}
+
+const navigation = installSettingsNavigation(document, {
+  onShow(id, { source }) {
+    syncSetupBannerVisibility(id);
+    if (id === 'storage-section' && source !== 'nav') {
+      spotlightStorageControl();
+    }
+  },
+});
+
+function onRuntimeMessage(message: unknown) {
+  if (disposed || !message || typeof message !== 'object') return;
+  const payload = message as { type?: unknown; sectionId?: unknown };
+  if (payload.type !== 'UNK_FOCUS_OPTIONS_SECTION' || typeof payload.sectionId !== 'string') return;
+  navigation.show(payload.sectionId);
+  if (payload.sectionId === 'storage-section') {
+    spotlightStorageControl();
+  }
+}
+chrome.runtime?.onMessage?.addListener(onRuntimeMessage);
+function removeModelById(id: string, { silentStatus = false } = {}) {
+  if (accountManaged) return;
+  const previousId = activeProfile()?.id;
+  modelSelection.remember();
+  profileLibrary = profileLibrary.filter((profile) => profile.id !== id);
+  const selected = modelSelection.reset(previousId);
+  renderLibrary();
+  if (selected) {
+    applyProfileSettings(selected);
+  } else {
+    renderModelMeta(null);
+  }
+  restoreDiscoveredModels();
+  markDirty();
+  if (!silentStatus) setStatus('已从模型库移除；保存后生效。', 'success');
+  void renderStorage();
+}
+
+const routes = bindProviderRoutes(profile => {
+  modelSelection.remember();
+  profileLibrary.push(profile);
+  modelSelection.reset(profile.id);
+  renderLibrary();
+  applyProfileSettings(profile);
+  markDirty();
+  void renderStorage();
+}, markDirty, id => removeModelById(id, { silentStatus: true }));
 const topicSettings = installTopicSettings({ root: document.querySelector<HTMLElement>('#topics-section')!,
   storage: chrome.storage.local, storageChanges: chrome.storage.onChanged });
 const disposeSuggestionSettings = installSuggestionSettings({ toggle: document.querySelector<HTMLInputElement>('#next-exploration-enabled')!,
@@ -228,7 +319,10 @@ function updateAppearance(update: AppearanceDraft): Promise<void> {
   const revision = ++appearanceRevision;
   const next = normalizeAppearance({ ...appearancePreferences, ...update, version: 1 });
   applySettingsAppearance(next);
-  appearanceSaveQueue = appearanceSaveQueue.then(() => chrome.storage.local.set({ interfacePreferences: next })).then(() => {
+  appearanceSaveQueue = appearanceSaveQueue.then(() => withPreferenceLock('interfacePreferences', signal => {
+    signal.throwIfAborted();
+    return chrome.storage.local.set({ interfacePreferences: next });
+  })).then(() => {
     const status = document.querySelector('#appearance-status')!;
     if (revision === appearanceRevision) status.textContent = '外观偏好已自动保存。';
   }).catch(() => {
@@ -273,8 +367,14 @@ document.querySelector<HTMLButtonElement>('#settings-theme')?.addEventListener('
 function renderSaveState() {
   const node = document.querySelector<HTMLElement>('#save-state');
   if (!node) return;
-  if (accountManaged) { node.dataset.state = 'saved'; node.textContent = '当前由账号登录托管（只读）'; return; }
+  if (accountManaged) {
+    document.body.dataset.settingsDirty = 'false';
+    node.dataset.state = 'saved';
+    node.textContent = '当前由账号登录托管（只读）';
+    return;
+  }
   const dirty = settingsRevision !== savedRevision;
+  document.body.dataset.settingsDirty = dirty ? 'true' : 'false';
   node.dataset.state = dirty ? 'dirty' : 'saved';
   node.textContent = !settingsReady ? '正在读取配置…' : dirty ? '有未保存的修改' : hasSavedConfig ? '模型配置已保存' : '配置后保存以开始使用';
 }
@@ -306,24 +406,42 @@ function setResearchLoading(loading: boolean) {
   detectResearchLabel.textContent = loading ? '检测中…' : '检测接口';
 }
 
+const localUserDataSync = installLocalUserDataWatcher({
+  fileStore: {
+    read: () => readLocalUserDataRecord(),
+    write: snapshot => writeLocalUserDataRecord(snapshot),
+  },
+});
+
 const agentSettings = installAgentSettings({ root: document, getSettings: getAgentSettings, saveSettings: saveAgentSettings,
   listGrants: listOriginGrants, revokeGrant: revokeOrigin, storageEvents: chrome.storage.onChanged });
 
 async function renderStorage() {
   void renderDiagnostics();
   const info = await getDirectoryInfo();
-  storageLocation.textContent = info.configured
-    ? `已选择：${info.name || '本地文件夹'}`
-    : '尚未选择保存位置';
-  storageStatus.textContent = info.granted
-    ? '正式对话会写入此文件夹，并同步删除对应文件'
-    : info.configured
-      ? '文件夹授权已失效，请重新选择或授权'
-      : '首次使用需授权一个本地文件夹';
-  chooseDirectoryButton.lastChild!.textContent = info.configured ? (info.granted ? '更换文件夹' : '恢复权限') : '选择文件夹';
-  const hasModel = Boolean((accountManaged || form.elements.endpointUrl.value.trim()) && profileLibrary.length);
+  if (info.managedByHelper) {
+    storageLocation.textContent = `已由本机助手接管：${info.name || 'D:\\unkai\\data'}`;
+    storageStatus.textContent = '已自动配置，无需手动选文件夹，正式对话与分组直接保存到本地数据目录';
+    chooseDirectoryButton.lastChild!.textContent = '打开文件夹';
+    chooseDirectoryButton.dataset.helperManaged = 'true';
+  } else {
+    delete chooseDirectoryButton.dataset.helperManaged;
+    storageLocation.textContent = info.configured
+      ? `已选择：${info.name || '本地文件夹'}`
+      : '尚未选择保存位置';
+    storageStatus.textContent = info.granted
+      ? '正式对话会写入此文件夹，并同步删除对应文件'
+      : info.configured
+        ? '文件夹授权已失效，请重新选择或授权'
+        : '首次使用需授权一个本地文件夹';
+    chooseDirectoryButton.lastChild!.textContent = info.configured ? (info.granted ? '更换文件夹' : '恢复权限') : '选择文件夹';
+  }
+  const hasModel = accountManaged ? profileLibrary.length > 0 : providerConfigUsable({ endpointUrl:form.elements.endpointUrl.value.trim(),
+    models:profileLibrary,routes:routes.values() });
   const setupRequired = !info.granted || !hasModel;
-  setupBanner.hidden = !setupRequired;
+  setupBannerRequired = setupRequired;
+  setupBannerTarget = !info.granted ? 'storage-section' : (!hasModel ? 'account-section' : '');
+  syncSetupBannerVisibility();
   saveButton.disabled = configBusy || accountManaged || !info.granted;
   if (!info.configured) {
     setupBanner.querySelector('strong')!.textContent = '先选择本地对话存储位置';
@@ -333,7 +451,7 @@ async function renderStorage() {
     setupBanner.querySelector('span')!.textContent = '请重新点击“选择文件夹”恢复读写权限，再保存模型设置。';
   } else if (!hasModel) {
     setupBanner.querySelector('strong')!.textContent = accountManaged ? '当前账号暂无可用模型' : '选择接入方式开始使用';
-    setupBanner.querySelector('span')!.textContent = accountManaged ? '请联系管理员在后台为当前账号分配可用模型，或刷新同步配置。' : '可自主配置 API 接入，或使用管理员分配的账户登录自动同步模型。';
+    setupBanner.querySelector('span')!.textContent = accountManaged ? '请联系管理员在后台为当前账号分配可用模型，或刷新同步配置。' : '可填写主服务 API 接入，或在「其他服务」为每个模型单独配置地址和密钥。';
   }
   const setupAction = document.querySelector<HTMLAnchorElement>('#setup-action');
   if (setupAction) { setupAction.href = !info.granted ? '#storage-section' : '#account-section'; setupAction.textContent = !info.granted ? '前往本地数据' : (accountManaged ? '账号管理' : '选择接入方式'); }
@@ -487,6 +605,7 @@ function moveLibraryModel(fromIndex: number, toIndex: number): boolean {
 }
 
 function renderLibrary() {
+  routes.refresh(profileLibrary);
   const selectedProfile = activeProfile();
   const selectedId = selectedProfile?.id;
   const total = profileLibrary.length;
@@ -619,6 +738,7 @@ async function loadModels({ quiet = false } = {}) {
     const message = `已获取 ${allModels.length} 个模型${withParameters ? `，其中 ${withParameters} 个带生成参数` : ''}。选择后添加到模型库。`;
     setStatus(message, 'success');
     setLoadModelsFeedback(message, 'success');
+    navigation.show('models-section');
     return allModels;
   } finally {
     if (modelsController === controller) { modelsController = null; if (!disposed) setLoadModelsLoading(false); }
@@ -628,6 +748,7 @@ async function loadModels({ quiet = false } = {}) {
 function readForm() {
   return {
     version: 5,
+    routes:routes.values(),
     endpointUrl: form.elements.endpointUrl.value.trim(),
     apiKey: form.elements.apiKey.value.trim(),
     webSearchEndpoint: form.elements.webSearchEndpoint.value.trim() || 'web_search',
@@ -650,11 +771,16 @@ function readForm() {
 
 function validate(config: TestConfig): void {
   form.querySelectorAll('[aria-invalid]').forEach((input) => input.removeAttribute('aria-invalid'));
-  if (!config.endpointUrl) {
-    form.elements.endpointUrl.setAttribute('aria-invalid', 'true');
-    throw new Error('请填写 API Base URL。');
-  }
   if (!config.models.length) throw new Error('请先获取模型并添加到模型库。');
+  if (!providerConfigUsable(config)) {
+    if (!config.endpointUrl) {
+      navigation.show('providers-section');
+      throw new Error('请填写主服务 API Base URL，或为模型库中的每个模型配置独立服务。');
+    }
+    form.elements.endpointUrl.setAttribute('aria-invalid', 'true');
+    navigation.show('connection-section');
+    throw new Error('请核对 API Base URL，或检查每个独立服务模型是否都有唯一有效的服务路由。');
+  }
   for (const [name, label] of [['webSearchEndpoint', '搜索接口名'], ['webFetchEndpoint', '抓取接口名']] as const) {
     if (config[name] && (!/^[a-z0-9][a-z0-9_./-]*$/i.test(config[name]) || config[name].includes('..'))) {
       form.elements[name]?.setAttribute('aria-invalid', 'true');
@@ -669,6 +795,7 @@ function validate(config: TestConfig): void {
     }
     const field = form.elements[(error as { field: NumericField }).field as NumericField];
     field?.setAttribute('aria-invalid', 'true');
+    navigation.show('parameters-section');
     field?.focus();
     throw error;
   }
@@ -697,8 +824,10 @@ form.addEventListener('submit', async (event) => {
     const storage = await getDirectoryInfo();
     if (!storage.granted) {
       setStorageFeedback('请先选择并授权本地对话存储文件夹，再保存设置。', 'error');
-      storageLocation.scrollIntoView({ block: 'center' });
-      setupBanner.hidden = false;
+      setupBannerRequired = true;
+      setupBannerTarget = 'storage-section';
+      navigation.show('storage-section');
+      syncSetupBannerVisibility('storage-section');
       return;
     }
     await persist();
@@ -722,29 +851,38 @@ loadModelsButton.addEventListener('click', async () => {
 });
 
 detectResearchButton.addEventListener('click', async () => {
-  const endpointUrl = form.elements.endpointUrl.value.trim();
+  const selected = activeProfile();
+  const selectedRoute = selected ? routes.values().find(route => route.id === selected.id) : undefined;
+  const endpointUrl = selectedRoute?.endpointUrl || form.elements.endpointUrl.value.trim();
+  const apiKey = selectedRoute?.apiKey ?? form.elements.apiKey.value.trim();
   if (!endpointUrl) {
-    form.elements.endpointUrl.setAttribute('aria-invalid', 'true');
-    setResearchFeedback('请先填写 API Base URL。', 'error');
+    navigation.show('providers-section');
+    setResearchFeedback('请先为当前模型配置独立服务地址，或填写主服务 API Base URL。', 'error');
     return;
   }
   researchController?.abort();
   const controller = new AbortController();
   researchController = controller;
-  const credentials = currentCredentials();
+  const credentials = credentialForModel(endpointUrl, apiKey);
+  const selectedModelId = selected?.id || '';
   const endpointNames = [webSearchEndpoint.value, webFetchEndpoint.value].join('\u0000');
   setResearchLoading(true);
   setResearchFeedback('正在检测搜索与抓取接口…', 'testing');
   try {
     const result = await probeResearchCapabilities({
       endpointUrl,
-      apiKey: form.elements.apiKey.value.trim(),
+      apiKey,
       webSearchEndpoint: form.elements.webSearchEndpoint.value.trim() || 'web_search',
       webFetchEndpoint: form.elements.webFetchEndpoint.value.trim() || 'web_fetch',
       signal: controller.signal,
     });
     controller.signal.throwIfAborted();
-    if (disposed || credentials !== currentCredentials() || endpointNames !== [webSearchEndpoint.value, webFetchEndpoint.value].join('\u0000')) {
+    const current = activeProfile();
+    const currentRoute = current ? routes.values().find(route => route.id === current.id) : undefined;
+    const currentEndpoint = currentRoute?.endpointUrl || form.elements.endpointUrl.value.trim();
+    const currentKey = currentRoute?.apiKey ?? form.elements.apiKey.value.trim();
+    if (disposed || selectedModelId !== (current?.id || '') || credentials !== credentialForModel(currentEndpoint, currentKey)
+      || endpointNames !== [webSearchEndpoint.value, webFetchEndpoint.value].join('\u0000')) {
       throw new DOMException('检测期间配置已变化，请重新检测。', 'AbortError');
     }
     if (result.search.supported) {
@@ -796,12 +934,51 @@ addModelButton.addEventListener('click', () => {
 });
 
 chooseDirectoryButton.addEventListener('click', async () => {
+  if (chooseDirectoryButton.dataset.helperManaged === 'true') {
+    chooseDirectoryButton.disabled = true;
+    try {
+      await openNativeHelperFolder('data');
+    } catch (error) {
+      setStorageFeedback((error as Error).message || '无法打开本地数据文件夹。', 'error');
+    } finally {
+      chooseDirectoryButton.disabled = false;
+    }
+    return;
+  }
   chooseDirectoryButton.disabled = true;
   setStorageFeedback('正在等待文件夹授权…', 'testing');
   try {
-    const info = await chooseConversationDirectory();
+    const organizationSync: { result: Awaited<ReturnType<typeof syncConversationOrganizationWithDirectory>> | null } = { result: null };
+    const userDataSync: { result: Awaited<ReturnType<typeof syncLocalUserDataWithDirectory>> | null } = { result: null };
+    const info = await chooseConversationDirectory({
+      async beforeNotify(handle) {
+        try {
+          organizationSync.result = await syncConversationOrganizationWithDirectory({ directoryHandle: handle, preferFile: true });
+        } catch {
+          // A damaged organization.json must not block choosing the folder.
+        }
+        try {
+          userDataSync.result = await syncLocalUserDataWithDirectory({ directoryHandle: handle, preferFile: true });
+        } catch {
+          // A damaged user-data.json must not block choosing the folder.
+        }
+      },
+    });
     await refreshDirectoryMeta();
-    setStorageFeedback(`已选择“${info.name}”，正式对话会保存到 conversations/。`, 'success');
+    const restoredCount = organizationSync.result?.action === 'restored-from-file'
+      ? organizationSync.result.snapshot.groups.length
+      : 0;
+    const restoredDataCount = userDataSync.result?.restoredKeys.length ?? 0;
+    const restoredNotes = [
+      ...(restoredCount > 0 ? [`${restoredCount} 个历史分组`] : []),
+      ...(restoredDataCount > 0 ? [`${restoredDataCount} 项收藏与偏好`] : []),
+    ];
+    setStorageFeedback(
+      restoredNotes.length > 0
+        ? `已选择“${info.name}”，已从本地恢复 ${restoredNotes.join('、')}；正式对话保存到 conversations/。`
+        : `已选择“${info.name}”，正式对话保存到 conversations/，分组与收藏/记忆同步到本目录。`,
+      'success',
+    );
     await renderStorage();
   } catch (error) {
     if ((error as Error).name !== 'AbortError') setStorageFeedback((error as Error).message || '文件夹选择或授权失败。', 'error');
@@ -825,23 +1002,8 @@ modelLibrary.addEventListener('click', (event) => {
     return;
   }
   const button = (event.target as Element).closest<HTMLElement>('[data-model-id]');
-  if (button) {
-    if (accountManaged) return;
-    const id = button.dataset.modelId;
-    const previousId = activeProfile()?.id;
-    modelSelection.remember();
-    profileLibrary = profileLibrary.filter((profile) => profile.id !== id);
-    const selected = modelSelection.reset(previousId);
-    renderLibrary();
-    if (selected) {
-      applyProfileSettings(selected);
-    } else {
-      renderModelMeta(null);
-    }
-    restoreDiscoveredModels();
-    markDirty();
-    setStatus('已从模型库移除；保存后生效。', 'success');
-    renderStorage();
+  if (button?.dataset.modelId) {
+    removeModelById(button.dataset.modelId);
     return;
   }
   const card = (event.target as Element).closest<HTMLElement>('[data-library-model-id]');
@@ -853,7 +1015,7 @@ modelLibrary.addEventListener('click', (event) => {
   renderLibrary();
   markDirty();
   setStatus(`正在编辑：${profile.name}。参数修改后保存即可生效。`, 'success');
-  document.querySelector<HTMLElement>('#parameters-section')!.scrollIntoView({ block: 'start' });
+  navigation.show('parameters-section');
 });
 
 modelLibrary.addEventListener('keydown', (event) => {
@@ -938,9 +1100,12 @@ testButton.addEventListener('click', async () => {
   testController = new AbortController();
   const timeout = setTimeout(() => testController!.abort(), 45000);
   try {
-    const config = accountManaged ? await getAccountTestConfig() : readForm();
-    validate(config);
-    if (activeProfile()?.kind === 'image') {
+    const savedConfig = accountManaged ? await getAccountTestConfig() : readForm();
+    validate(savedConfig);
+    const selectedProfile = savedConfig.models.find(model=>model.id === savedConfig.selectedModelId) || savedConfig.models[0];
+    const route = savedConfig.routes?.find(item=>item.id===selectedProfile?.id);
+    const config = route?{...savedConfig,endpointUrl:route.endpointUrl,apiKey:route.apiKey}:savedConfig;
+    if (selectedProfile?.kind === 'image') {
       const probeHeaders: Record<string, string> = { Accept: 'application/json' };
       if (config.apiKey) probeHeaders.Authorization = `Bearer ${config.apiKey}`;
       const probe = await fetch(resolveApiUrl(config.endpointUrl, 'models'), { method: 'GET', headers: probeHeaders, signal: testController.signal });
@@ -948,14 +1113,14 @@ testButton.addEventListener('click', async () => {
       if (!disposed) setStatus('连接成功，服务已响应。生图能力将在首次使用时验证，测试不实际生图。', 'success');
       return;
     }
-    const profile = config.models.find((model) => model.id === config.selectedModelId) || config.models[0];
+    const profile = selectedProfile;
     const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
     const response = await fetch(resolveApiUrl(config.endpointUrl, 'chat'), {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: profile!.id,
+        model: route?.remote || profile!.id,
         messages: [{ role: 'user', content: 'Reply with OK.' }],
         stream: false,
         max_tokens: Math.min(32, profile!.maxOutputTokens || 32),
@@ -1020,6 +1185,11 @@ form.addEventListener('input', (event) => {
 window.addEventListener('pagehide', () => {
   reducedCompanionMotion.removeEventListener('change', syncCompanionControls);
   disposed = true;
+  if (storageSpotlightTimer !== null) {
+    window.clearTimeout(storageSpotlightTimer);
+    storageSpotlightTimer = null;
+  }
+  chrome.runtime?.onMessage?.removeListener(onRuntimeMessage);
   diagnosticExporter.dispose();
   removeRuntimeDiagnostics();
   void flushDiagnostics();
@@ -1034,6 +1204,7 @@ window.addEventListener('pagehide', () => {
   fundSettings.dispose();
   pluginManager?.dispose();
   accountSettings?.dispose();
+  localUserDataSync.dispose();
 });
 
 let accountSettings: ReturnType<typeof installAccountSettings> | null = null;
@@ -1041,7 +1212,7 @@ let syncingAccountOptions = false;
 
 async function getAccountTestConfig() {
   const saved = await getProviderConfig();
-  if (!saved || !saved.endpointUrl) {
+  if (!saved || !providerConfigUsable(saved)) {
     throw new Error('当前账号尚未同步到可用模型，请先点击“立即同步配置”。');
   }
   const selectedProfile = activeProfile() || saved.models?.[0];
@@ -1065,6 +1236,7 @@ async function loadProviderConfigIntoForm() {
     form.elements.temperature.value = (config.temperature ?? '') as string;
     form.elements.contextLength.value = (config.contextLength ?? '') as string;
     form.elements.maxTokens.value = (config.maxTokens ?? '') as string;
+    routes.reset(config.routes);
     profileLibrary = config.models || [];
     modelSelection.reset(config.selectedModelId);
     const nextCreds = currentCredentials();
@@ -1098,6 +1270,7 @@ async function loadProviderConfigIntoForm() {
     form.elements.temperature.value = '';
     form.elements.contextLength.value = '';
     form.elements.maxTokens.value = '';
+    routes.reset();
     profileLibrary = [];
     modelSelection.reset('');
     if (prevCreds || discoveredCredentials) {
@@ -1122,6 +1295,7 @@ async function loadProviderConfigIntoForm() {
 
 function applyAccountManagedState(session: AccountSession | null): void {
   accountManaged = session?.mode === 'account';
+  routes.managed(accountManaged);
   const managedBanner = document.querySelector<HTMLElement>('#account-managed-banner');
   if (managedBanner) {
     managedBanner.hidden = !accountManaged;
@@ -1221,10 +1395,11 @@ try {
   applyAccountManagedState(initialSession);
   await renderStorage();
   await agentSettings.render();
+  void localUserDataSync.sync().catch(() => {});
   try {
     const hash = window.location.hash;
     if (hash === '#account-section' || hash === '#connection-section') {
-      document.querySelector(hash)?.scrollIntoView?.({ block: 'start' });
+      navigation.show(hash.slice(1));
     }
   } catch {}
 } catch (error) {

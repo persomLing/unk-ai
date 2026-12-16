@@ -27,7 +27,16 @@ interface DirectoryMeta {
   configuredAt: string;
 }
 
+import type { ConversationOrganization, OrganizationSyncResult } from './conversation-organization.ts';
+import { createConversationOrganizationStore, normalizeConversationOrganization } from './conversation-organization.ts';
+import type { LocalUserDataSnapshot, LocalUserDataSyncResult } from './local-user-data-sync.ts';
+import {
+  LOCAL_USER_DATA_FILENAME,
+  normalizeLocalUserDataSnapshot,
+  syncLocalUserData,
+} from './local-user-data-sync.ts';
 import { externalizeConversationImages, withConversationImageLock } from './conversation-images.ts';
+import { createNativeDirectoryHandle, probeNativeHelper } from './native-helper-client.ts';
 
 const DB_NAME = 'unk-ai-file-storage';
 const DB_VERSION = 1;
@@ -35,6 +44,8 @@ const STORE_NAME = 'handles';
 const HANDLE_KEY = 'conversation-directory';
 const META_KEY = 'storageDirectoryMeta';
 const CONVERSATION_DIR = 'conversations';
+export const ORGANIZATION_FILENAME = 'organization.json';
+export { LOCAL_USER_DATA_FILENAME };
 
 function indexedDbAvailable() {
   return typeof globalThis.indexedDB !== 'undefined';
@@ -121,12 +132,16 @@ async function permissionFor(handle: ConversationDirectoryHandle | null, { reque
 
 /** Read the shared selection before consulting the document's session cache. */
 export async function getConversationDirectoryHandle(): Promise<ConversationDirectoryHandle | null> {
+  const helper = await probeNativeHelper();
+  if (helper) return createNativeDirectoryHandle('data', helper.dataDir);
   const handle = await readHandle() || globalThis.__unkAiDirectoryHandle || null;
   if (handle) globalThis.__unkAiDirectoryHandle = handle;
   return handle;
 }
 
 export async function getConversationDirectory({ requestPermission = false } = {}): Promise<ConversationDirectoryHandle | null> {
+  const helper = await probeNativeHelper();
+  if (helper) return createNativeDirectoryHandle('data', helper.dataDir);
   const handle = await getConversationDirectoryHandle();
   if (!handle) return null;
   const permission = await permissionFor(handle, { request: requestPermission });
@@ -134,7 +149,18 @@ export async function getConversationDirectory({ requestPermission = false } = {
   return permission === 'granted' ? handle : null;
 }
 
-export async function getDirectoryInfo(): Promise<{ supported: boolean; configured: boolean; permission: DirectoryMeta['permission']; granted?: boolean; name?: string }> {
+export async function getDirectoryInfo(): Promise<{ supported: boolean; configured: boolean; permission: DirectoryMeta['permission']; granted?: boolean; name?: string; managedByHelper?: boolean }> {
+  const helper = await probeNativeHelper();
+  if (helper) {
+    return {
+      supported: true,
+      configured: true,
+      permission: 'granted',
+      granted: true,
+      name: helper.dataDir,
+      managedByHelper: true,
+    };
+  }
   if (typeof (globalThis as PickerGlobal).showDirectoryPicker !== 'function') {
     return { supported: false, configured: false, permission: 'unsupported' };
   }
@@ -151,7 +177,9 @@ export async function getDirectoryInfo(): Promise<{ supported: boolean; configur
   };
 }
 
-export async function chooseConversationDirectory() {
+export async function chooseConversationDirectory(
+  options?: { beforeNotify?: (handle: ConversationDirectoryHandle) => Promise<void> | void },
+) {
   if (!directoryPickerSupported()) {
     throw new Error('当前浏览器不支持选择本地文件夹，请使用最新版 Chrome。');
   }
@@ -164,6 +192,9 @@ export async function chooseConversationDirectory() {
   if (permission !== 'granted') throw new Error('没有获得该文件夹的读写权限。');
   await writeHandle(handle);
   globalThis.__unkAiDirectoryHandle = handle;
+  if (options?.beforeNotify) {
+    await options.beforeNotify(handle);
+  }
   const meta = {
     name: handle.name || '已选择的文件夹',
     permission,
@@ -177,6 +208,8 @@ export async function chooseConversationDirectory() {
  * Re-request access to the shared folder selection from a user gesture.
  */
 export async function requestDirectoryPermission() {
+  const helper = await probeNativeHelper();
+  if (helper) return true;
   const handle = await getConversationDirectoryHandle();
   if (!handle) return false;
   return permissionFor(handle, { request: true }).then((permission) => permission === 'granted');
@@ -187,6 +220,15 @@ export async function requestDirectoryPermission() {
  * pick it again. Must be called from a user gesture (for example a click).
  */
 export async function restoreConversationDirectory() {
+  const helper = await probeNativeHelper();
+  if (helper) {
+    return {
+      name: helper.dataDir,
+      permission: 'granted' as const,
+      granted: true,
+      configuredAt: new Date().toISOString(),
+    };
+  }
   const handle = await getConversationDirectoryHandle();
   if (!handle) return null;
   const permission = await permissionFor(handle, { request: true });
@@ -300,5 +342,105 @@ export async function readAllConversationRecords({ directoryHandle }: DirectoryO
     }
   }
   return records;
+}
+
+async function readDirectoryJson<T>(
+  fileName: string,
+  label: string,
+  normalize: (parsed: unknown) => T,
+  { directoryHandle }: DirectoryOptions = {},
+): Promise<T | null> {
+  const root = directoryHandle === undefined ? await getConversationDirectory() : directoryHandle;
+  if (!root || await permissionFor(root) !== 'granted') return null;
+  let raw: string;
+  try {
+    const file = await root.getFileHandle(fileName);
+    raw = await (await file.getFile()).text();
+  } catch (error) {
+    if ((error as Error)?.name === 'NotFoundError') return null;
+    throw new Error(`读取${label}失败：${(error as Error)?.message || '文件不可用'}`);
+  }
+  try {
+    return normalize(JSON.parse(raw));
+  } catch (error) {
+    throw new Error(`${label}文件损坏：${(error as Error)?.message || '内容无效'}`);
+  }
+}
+
+async function writeDirectoryJson(
+  fileName: string,
+  value: unknown,
+  { directoryHandle }: DirectoryOptions = {},
+): Promise<boolean> {
+  const root = directoryHandle === undefined ? await getConversationDirectory() : directoryHandle;
+  if (!root || await permissionFor(root) !== 'granted') return false;
+  const file = await root.getFileHandle(fileName, { create: true });
+  const writable = await file.createWritable();
+  try {
+    await writable.write(JSON.stringify(value, null, 2));
+    await writable.close();
+  } catch (error) {
+    await writable.abort?.().catch(() => {});
+    throw error;
+  }
+  return true;
+}
+
+export async function readConversationOrganizationRecord(options: DirectoryOptions = {}): Promise<ConversationOrganization | null> {
+  return readDirectoryJson(ORGANIZATION_FILENAME, '本地历史分组', normalizeConversationOrganization, options);
+}
+
+export async function writeConversationOrganizationRecord(
+  snapshot: ConversationOrganization,
+  options: DirectoryOptions = {},
+): Promise<boolean> {
+  const normalized = normalizeConversationOrganization(snapshot);
+  return writeDirectoryJson(ORGANIZATION_FILENAME, normalized, options);
+}
+
+export async function syncConversationOrganizationWithDirectory({
+  directoryHandle,
+  preferFile = false,
+}: DirectoryOptions & { preferFile?: boolean } = {}): Promise<OrganizationSyncResult> {
+  const store = createConversationOrganizationStore({
+    fileStore: {
+      read: () => readConversationOrganizationRecord({ directoryHandle }),
+      write: snapshot => writeConversationOrganizationRecord(snapshot, { directoryHandle }),
+    },
+  });
+  try {
+    return await store.syncWithFile({ preferFile });
+  } finally {
+    store.dispose();
+  }
+}
+
+export async function readLocalUserDataRecord(options: DirectoryOptions = {}): Promise<LocalUserDataSnapshot | null> {
+  return readDirectoryJson(LOCAL_USER_DATA_FILENAME, '本机用户数据', normalizeLocalUserDataSnapshot, options);
+}
+
+export async function writeLocalUserDataRecord(
+  snapshot: LocalUserDataSnapshot,
+  options: DirectoryOptions = {},
+): Promise<boolean> {
+  const normalized = normalizeLocalUserDataSnapshot(snapshot);
+  return writeDirectoryJson(LOCAL_USER_DATA_FILENAME, normalized, options);
+}
+
+export async function syncLocalUserDataWithDirectory({
+  directoryHandle,
+  preferFile = false,
+}: DirectoryOptions & { preferFile?: boolean } = {}): Promise<LocalUserDataSyncResult> {
+  const result = await syncLocalUserData({
+    fileStore: {
+      read: () => readLocalUserDataRecord({ directoryHandle }),
+      write: snapshot => writeLocalUserDataRecord(snapshot, { directoryHandle }),
+    },
+    preferFile,
+  });
+  return {
+    restoredKeys: result.restoredKeys,
+    writtenToFile: result.writtenToFile,
+  };
 }
 

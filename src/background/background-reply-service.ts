@@ -102,6 +102,7 @@ import { McpClientError } from '../utils/mcp-http-client.ts';
 import { directImageForMessage } from '../utils/image-generation-command.ts';
 import { loadConversation as defaultLoadConversation, updateConversationByStorage } from '../utils/conversation-store.ts';
 import { awaitWithTimeout } from '../utils/abortable.ts';
+import { validateMemory } from '../utils/user-memory.ts';
 import { executeMcpProxyRequest, abortMcpProxyRequest } from './mcp-proxy.ts';
 import {
   BACKGROUND_REPLY_KEEPALIVE_MS,
@@ -434,6 +435,7 @@ export function createBackgroundReplyService({
     });
 
     const modelGateway = createModelGatewayImpl({
+      onAccount: recordUsage,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
       onEvent: event => {
         broadcast({ type: 'model-event', event });
@@ -504,6 +506,7 @@ export function createBackgroundReplyService({
     const videoNotes = createVideoNotesCommand({ readTranscript: null, scanVideo: null, now });
     const publicResearch = createPublicResearchTransport({ fetchImpl });
     const chatService = createChatService({
+      validateMemory: (attachments, id, signal) => validateMemory(attachments, id, signal, chrome.storage.local),
       repository,
       runner,
       modelGateway,
@@ -830,3 +833,4 @@ export function createBackgroundReplyService({
     },
   });
 }
+import { recordUsage } from '../utils/usage-ledger.ts';

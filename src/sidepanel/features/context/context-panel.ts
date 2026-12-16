@@ -33,13 +33,18 @@ export function createContextPanel({ state, find: $, currentContextUsage, recent
   function refreshPlan() {
     if (!manual || !action || !description || state.contextClosed) return;
     const conversation = state.conversation;
+    const anchor = anchoredSummary(state.conversation);
+    const hasSummary = Boolean(anchor?.summary?.text);
     const blocked = manual.blockReason();
     const plan = conversation && !blocked ? manualCompressionPlan(conversation, manual.contextWindow()) : null;
     action.disabled = !plan;
     action.textContent = state.compressing ? '正在整理…' : '整理较早记录';
     description.textContent = blocked || (plan
-      ? `整理至第 ${plan.throughTurn} 轮，保留最近两轮原文。较早内容约 ${formatTokenCount(plan.before)} Token，摘要上限约 ${formatTokenCount(plan.budget)} Token。${plan.before <= plan.budget ? '短对话可能不会节省容量。' : ''}将把旧摘要和新增历史（含文档文字）发给当前模型，可能产生费用。原消息保留。`
-      : '保留最近两轮，暂无可整理的较早记录。');
+      ? '前 ' + plan.throughTurn + ' 轮整理为最多 ' + formatTokenCount(plan.budget) + ' Token，保留最近两轮。历史资料将发给模型，可能计费。'
+      : hasSummary
+        ? '较早记录已整理，当前保留最近两轮原文。'
+        : '暂无较早记录，保留最近两轮。');
+    action.hidden = !plan && !blocked;
     return plan;
   }
   action?.addEventListener('click', () => {

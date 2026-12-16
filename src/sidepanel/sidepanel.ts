@@ -10,6 +10,8 @@ import type { WelcomeTopic } from './features/welcome/topic-preferences.ts';
 import type { VideoDraft } from './features/composer/composer-submission.ts';
 import type { VideoTarget } from './features/video-notes/video-request.ts';
 
+import type { OptionsNavigationTarget } from './features/storage/options-target.ts';
+import { openOptionsTarget, setupBannerTarget } from './features/storage/options-target.ts';
 import { initializeSidepanel, disposeSidepanel } from './sidepanel-boot.ts';
 import { createReplyPaintScheduler, bindComposerReplyButtons } from './sidepanel-events.ts';
 import { createComposerSubmission } from './features/composer/composer-submission.ts';
@@ -92,16 +94,21 @@ import {
 } from '../utils/conversation-store.ts';
 import {
   getDirectoryInfo,
+  readConversationOrganizationRecord,
+  readLocalUserDataRecord,
   requestDirectoryPermission,
   restoreConversationDirectory,
+  writeConversationOrganizationRecord,
+  writeLocalUserDataRecord,
 } from '../utils/local-directory.ts';
+import { installLocalUserDataWatcher } from '../utils/local-user-data-sync.ts';
 import {
   contextWindowFor,
   formatTokenCount,
 } from '../utils/context.ts';
 import { estimateDraftContext, persistedProviderUsage, createContextUsageTracker } from './features/context/context-usage.ts';
 import { renderContextUsageView } from './features/context/context-usage-view.ts';
-import { normalizeProviderConfig, requestProfile } from '../utils/profiles.ts';
+import { normalizeProviderConfig, providerConfigUsable, requestProfile } from '../utils/profiles.ts';
 import { exportConversationMarkdown } from '../utils/exporter.ts';
 import { createMessageCopy } from './features/messages/message-copy.ts';
 import { copyCodeBlock } from './features/messages/code-blocks.ts';
@@ -125,6 +132,7 @@ import {
 import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
 import { isSourceDocument, readSourceDocument } from '../utils/source-document.ts';
 import { previewSource } from './features/attachments/source-preview.ts';
+import { previewBook } from './features/attachments/book-preview.ts';
 import { findOpenTabForSource, pageTargetFields } from '../utils/page-target.ts';
 import { normalizePageUrl, resolvePageSource } from './features/page-reading/page-source.ts';
 import { createPageCitationNavigator } from './features/page-reading/page-citation-locate.ts';
@@ -218,6 +226,20 @@ import { createImagePreview } from './features/messages/image-preview.ts';
 import { collectImagePreviewGallery } from './features/messages/image-preview-gallery.ts';
 import { visualEvidencePreview } from './features/messages/visual-evidence-view.ts';
 import { createConversationFind } from './features/messages/conversation-find.ts';
+import {
+  BOOKMARKS_STORAGE_KEY,
+  forkConversation,
+  loadBookmarkedMessages,
+  openBookmarkPreview,
+  removeBookmark,
+  type BookmarkedMessage,
+} from './features/history/history-tools.ts';
+import { createMessageTools } from './features/history/message-tools.ts';
+import { validateMemory } from '../utils/user-memory.ts';
+import { decodeTemplates, TEMPLATE_KEY } from '../utils/prompt-templates.ts';
+import { saveLocalConversation } from '../utils/conversation-store.ts';
+import { createTemplateLibrary } from './features/composer/template-library.ts';
+import { insertPrompt } from './features/composer/insert-prompt.ts';
 import { createTextPreview } from './features/messages/text-preview.ts';
 import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts';
 import { createSourceIconFallback } from './features/messages/source-icons.ts';
@@ -376,7 +398,18 @@ let conversationFundModeSave: ConversationSave | null = null;
 let pluginPreferenceSave: ConversationSave | null = null;
 let pluginPanel: ReturnType<typeof createPluginPanel> | undefined;
 let pluginLibraryView: ReturnType<typeof createPluginLibraryView> | undefined;
-const conversationOrganization = createConversationOrganizationStore();
+const conversationOrganization = createConversationOrganizationStore({
+  fileStore: {
+    read: () => readConversationOrganizationRecord(),
+    write: snapshot => writeConversationOrganizationRecord(snapshot),
+  },
+});
+const localUserDataSync = installLocalUserDataWatcher({
+  fileStore: {
+    read: () => readLocalUserDataRecord(),
+    write: snapshot => writeLocalUserDataRecord(snapshot),
+  },
+});
 let selectionExplainActionReady = false;
 
 const state: SidepanelState = {
@@ -481,6 +514,20 @@ const selectionExplainAction = typeof createSelectionExplainAction === 'function
       sendMessage: message => chrome.runtime.sendMessage(message), expectedTarget: action });
   },
   send: async ({ action, selection, target }) => {
+    if(action.action==='template'){
+      const owner=state.conversation;
+      const library=await awaitWithTimeout(chrome.storage.local.get(TEMPLATE_KEY),{timeoutMs:3000});
+      const item=decodeTemplates(library[TEMPLATE_KEY]).find(t=>t.menu&&t.id===action.templateId);
+      if(!item || owner!==state.conversation || historyToolsBusy() || pastedText.getValue() || state.attachments.length
+        || agentSlot?.isMode() || pluginPanel?.current() || state.videoDraft || pastedText.enabled)
+        throw new Error('模板不可用或有未处理草稿，请回到空白输入框重试。');
+      const text='网页选区（仅供参考） '+target.url+'\n'+selection.text;
+      state.attachments.push({type:'document',id:makeId(),templateSource:target,name:'原网页选区 · '+selection.text.slice(0,20),text,size:new Blob([text]).size});
+      pastedText.setValue(item.text,{detectImageMode:false});
+      pastedText.handleInput();renderAttachments();input.focus();
+      toast('已插入模板和原选区，本轮不会自动读取其他页面。');
+      return;
+    }
     if (agentSlot?.isBusy()) throw new Error('浏览器任务仍在运行，请停止后重新选择并发送。');
     const questionByAction: Record<string, string> = {
       explain: '请结合当前网页内容，解释这段选中的内容，说明关键概念、逻辑和它与页面主题的关系。',
@@ -749,7 +796,9 @@ function activeChatProfile() {
 }
 
 function chatRequestProfile(modelId = state.selectedModelId, effort = state.selectedEffort, { allowDefaultModel = false } = {}) {
-  return requestProfile(state.config, { modelId, effort, exactModel: !allowDefaultModel });
+  const profile = requestProfile(state.config, { modelId, effort, exactModel: !allowDefaultModel });
+  if (profile) profile.providerScope = state.accountSession?.mode === 'account' ? 'account' : 'local';
+  return profile;
 }
 
 function syncConversationModel() {
@@ -928,19 +977,8 @@ function renderPageSelection() {
 }
 
 const welcomeView = createWelcomeView($('#welcome')!);
-function openOptionsAt(mode = '') {
-  const query = mode === 'account' ? '?mode=account#account-section'
-    : mode === 'api' ? '?mode=api#connection-section'
-      : mode === 'plugins' ? '#plugins-section'
-        : '';
-  if (query && chrome.runtime?.getURL && chrome.tabs?.create) {
-    try {
-      const url = chrome.runtime.getURL(`src/options/index.html${query}`);
-      void chrome.tabs.create({ url }).catch(() => { chrome.runtime.openOptionsPage(); });
-      return;
-    } catch {}
-  }
-  chrome.runtime.openOptionsPage();
+function openOptionsAt(mode: OptionsNavigationTarget = '') {
+  void openOptionsTarget(mode);
 }
 async function applyLoggedInSession(session: AccountSession | null, loginResult: { profile?: { models?: readonly unknown[] } } | null = null) {
   state.accountSession = session;
@@ -1050,7 +1088,8 @@ async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | u
           ? await readSourceDocument(file, operation.signal) : null;
         operation.check();
         if (isScopeCurrent && !isScopeCurrent()) return added;
-        const prepared = source
+        const book = fileKind === 'document' && /\.(xlsx|pptx|epub)$/i.exec(file.name)?.[1]?.toLowerCase();
+        const prepared = book ? await previewBook(file,book,AbortSignal.any([operation.signal,AbortSignal.timeout(300_000)])) : source
           ? await previewSource(source, AbortSignal.any([operation.signal, AbortSignal.timeout(300_000)]))
           : await operation.wait(prepareAttachment(file, fileKind));
         operation.check();
@@ -1413,7 +1452,7 @@ function refreshContextUsage(options?: PanelContextOptions) {
 function renderLocalPrompt() {
   const storageState = storageSetupState(state.storageInfo);
   const normalized = normalizeProviderConfig(state.config);
-  const missingModel = !normalized?.models?.length;
+  const missingModel = !providerConfigUsable(normalized);
   const onboardingVisible = syncOnboardingCard();
   const setup = $('#setup-required')!;
   setup.hidden = (storageState.hidden && (!missingModel || onboardingVisible)) as boolean;
@@ -1928,16 +1967,29 @@ function renderHistoryList() {
     query: state.historySearchQuery, snapshot: historyOrganization });
 }
 
+let bookmarkRefreshVersion = 0;
+async function refreshBookmarks() {
+  const version = ++bookmarkRefreshVersion;
+  try {
+    const items = await loadBookmarkedMessages(() => state.conversation);
+    if (version !== bookmarkRefreshVersion) return;
+    historySidebar?.setBookmarks(items);
+  } catch {
+    if (version === bookmarkRefreshVersion) historySidebar?.setBookmarks([]);
+  }
+}
+
 async function refreshHistory() {
   const version = ++historyRefreshVersion;
   try {
   const [conversations, organization] = await awaitWithTimeout(Promise.all([
-    listSavedConversations(), conversationOrganization.read(),
+    listSavedConversations(), conversationOrganization.read(), localUserDataSync.sync().catch(() => null),
   ]), { timeoutMs: 15000, message: '读取历史会话超时，请重试。' });
   if (version !== historyRefreshVersion) return;
   state.conversations = conversations;
   if (!historyOrganization || organization.revision >= historyOrganization.revision) historyOrganization = organization;
   renderHistoryList();
+  void refreshBookmarks();
   const title = historyOrganization!.titles[state.conversation?.id!];
   if (title && state.conversation!.title !== title) { state.conversation!.title = title; renderConversation(); }
   } catch (error) { if (version === historyRefreshVersion) historySidebar?.setLoadError(error as { message?: string }); throw error; }
@@ -2037,10 +2089,118 @@ const { selectConversation, newConversation, historyDeletionBlocked } = createHi
   showConversation, renderConversation, renderStorageBadge, refreshHistory, setHistoryOpen, processQueue, toast,
 });
 
+async function locateConversationMessage(cid: string, mid: string) {
+  try {
+    if (cid !== state.conversation?.id) await selectConversation(cid);
+    if (state.conversation?.id !== cid) return;
+    setHistoryOpen(false);
+    state.followToPage = false;
+    if (!ensureMessageVisible(mid).found) return toast('原消息已变化，请重新查看。');
+    const article = messagesElement.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(mid)}"]`);
+    article?.scrollIntoView({ block: 'center' });
+    article?.classList.add('is-locate-flash');
+    setTimeout(() => article?.classList.remove('is-locate-flash'), 1800);
+  } catch (e) {
+    toast((e as Error).message, 'error');
+  }
+}
+
+async function renderBookmarkedMessage(container: HTMLElement, item: BookmarkedMessage) {
+  let targetMessage = item.message;
+  const activeConversation = state.conversation?.id === item.conversationId ? state.conversation : null;
+  if (activeConversation) {
+    const live = activeConversation.messages.find(entry => entry.id === item.messageId);
+    if (live) targetMessage = live.role === 'assistant' ? presentVideoNotesMessage(live, activeConversation.messages) : live;
+  } else if (targetMessage.attachments?.some(entry => entry.type === 'image' && !entry.dataUrl)) {
+    const loaded = await loadConversation(item.conversationId).catch(() => null);
+    const hydrated = loaded?.messages.find(entry => entry.id === item.messageId);
+    if (hydrated && loaded) {
+      targetMessage = hydrated.role === 'assistant' ? presentVideoNotesMessage(hydrated, loaded.messages) : hydrated;
+    }
+  }
+  if (!container.isConnected) return;
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'messages bookmark-preview-messages';
+  const article = document.createElement('article');
+  wrapper.append(article);
+  container.replaceChildren(wrapper);
+
+  paintConversationMessage(article, targetMessage, {
+    showSuggestions: false,
+    allowImageReference: false,
+    hasImageModel: false,
+  });
+
+  const handleInteraction = async (event: MouseEvent) => {
+    const target = event.target as Element | null;
+    const button = target?.closest<HTMLButtonElement>('button[data-action]');
+    if (!button || !wrapper.contains(button)) return;
+    const action = button.dataset.action || '';
+    if (action === 'copy-code') {
+      await copyCodeBlock(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
+      return;
+    }
+    if (['toggle-mermaid-source', 'copy-mermaid-source', 'expand-mermaid'].includes(action)) {
+      await handleMermaidAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
+      return;
+    }
+    if (isSvgAction(action)) {
+      await handleSvgAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
+      return;
+    }
+    if (['toggle-chart-source', 'copy-chart-source', 'expand-chart'].includes(action)) {
+      await handleChartAction(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
+      return;
+    }
+    if (action === 'expand-table') {
+      openTablePreview(button, { writeText: text => navigator.clipboard.writeText(text), notify: toast });
+      return;
+    }
+    if (action === 'toggle-thinking') {
+      setThinkingExpanded(button, button.getAttribute('aria-expanded') !== 'true');
+      return;
+    }
+    if (action === 'toggle-sources') {
+      const wrap = button.closest('.message-sources');
+      const popover = wrap?.querySelector<HTMLElement>('.sources-popover');
+      if (popover) {
+        const open = Boolean(popover.hidden);
+        popover.hidden = !open;
+        button.setAttribute('aria-expanded', String(open));
+        wrap!.classList.toggle('is-open', open);
+      }
+    }
+  };
+  wrapper.addEventListener('click', event => { void handleInteraction(event); });
+  return () => { disposeChartsIn(wrapper); };
+}
+
 historySidebar = createHistorySidebar({
   drawer: historyDrawer!, organization: conversationOrganization, formatDate: formatDate as (value?: string) => string,
   onOpen: selectConversation,
   onNew: newConversation,
+  onOpenBookmark(item: BookmarkedMessage) {
+    openBookmarkPreview(item, {
+      formatDate: value => (value ? formatDate(value) : ''),
+      renderMessage: renderBookmarkedMessage,
+      onCopy: async text => {
+        await navigator.clipboard.writeText(text);
+        toast('已复制收藏内容');
+      },
+      onLocate: locateConversationMessage,
+      onRemove: async target => {
+        await removeBookmark(target.conversationId, target.messageId);
+        toast('已取消收藏');
+        await refreshBookmarks();
+      },
+    });
+  },
+  onRemoveBookmark: async item => {
+    await removeBookmark(item.conversationId, item.messageId);
+    toast('已取消收藏');
+    await refreshBookmarks();
+  },
   onQuery: query => { state.historySearchQuery = query; },
   onBusy: busy => { historySidebarBusy = busy; updateHistoryMutationBusy(); },
   onRenamed: (id, title) => {
@@ -2095,11 +2255,62 @@ historySidebar = createHistorySidebar({
     return result;
   },
 });
+function historyToolsBusy() {
+  return Boolean(!state.ready || historyMutationBusy || state.generatingId || state.compressing || state.isSubmitting
+    || state.preparingAttachments || agentSlot?.isBusy() || state.messageQueue.length);
+}
+const currentGroup = () => historyOrganization?.assignments[state.conversation?.id || ''];
+const messageTools = createMessageTools({
+  current: () => state.conversation, group: currentGroup, blocked: historyToolsBusy, notify: toast,
+  onBookmarkChanged: () => { void refreshBookmarks(); },
+  save: async conversation => {
+    refreshContextUsage();
+    await awaitWithTimeout(saveCurrent({conversation,required:true}),{timeoutMs:15000});
+    if(state.conversation===conversation)refreshContextUsage();
+  },
+  attach: item => {
+    if(state.attachments.length>=ATTACHMENT_LIMIT || agentSlot?.isMode() || pastedText.enabled || pluginPanel?.current()
+      || state.videoDraft || state.preparingAttachments) return toast('请在普通对话中预留附件位置。');
+    state.attachments.push(item);
+    renderAttachments();updateComposer();
+  },
+  fork: async (conversation,message) => {
+    if(historyToolsBusy() || state.attachments.length || pastedText.getValue() || state.videoDraft || state.pageSelection)
+      throw new Error('请先处理草稿、选区或正在运行的任务。');
+    const group=currentGroup();
+    await historyNavigation.run(async operation=>{
+      if(!(await operation.read(getDirectoryInfo())).granted)throw new Error('请先在设置中授权会话文件夹。');
+      const {branch,draft}=forkConversation(conversation,message.id);
+      const saved=await operation.persist(()=>saveLocalConversation(branch,{timeoutMs:8000}));
+      if(group) {
+        try {await operation.persist(()=>conversationOrganization.moveConversations([saved.id],group));}
+        catch {operation.assertCurrent();toast('分支已创建，未能加入原分组。');}
+      }
+      operation.commit(()=>{
+        if(pastedText.getValue() || state.attachments.length) {toast('分支已创建，请从历史打开。');return;}
+        application.onConversationLeave?.(conversation);
+        state.pendingPage=null;
+        showConversation(saved);
+        pastedText.setValue(draft,{detectImageMode:false});
+        pastedText.handleInput();
+        renderConversation({scroll:true});
+        if(saved.syncStatus==='pending') toast('分支已写入浏览器，文件夹待同步。');
+        input.focus();
+      });
+      await operation.read(refreshHistory());
+    },{label:'创建分支'});
+  },
+});
+$('#open-memories')!.addEventListener('click',messageTools.reference);
+$('#edit-summary')!.addEventListener('click',messageTools.editSummary);
 const historyLayout = createHistoryLayout({
   app: $('#app')!, drawer: historyDrawer!, backdrop: $('#drawer-backdrop')!,
   trigger: $('#open-history')!, closeButton: $('#close-history')!, searchInput: $<HTMLInputElement>('#history-search-input')!, window,
   workspace: [$('.app-header')!, $('#conversation-stage')!, $('.composer-area')!],
-  onOpenChange: open => historySidebar?.setOpen(open),
+  onOpenChange: open => {
+    historySidebar?.setOpen(open);
+    if (open) void refreshBookmarks();
+  },
 });
 conversationOrganization.subscribe(snapshot => {
   historyOrganization = snapshot;
@@ -2141,7 +2352,7 @@ async function ensureConfigured(signal?: AbortSignal | null): Promise<boolean> {
   }
 
   const normalized = normalizeProviderConfig(state.config);
-  if (!normalized?.endpointUrl || !normalized?.models?.length) {
+  if (!providerConfigUsable(normalized)) {
     state.draft = pastedText.getValue();
     toast(state.accountSession?.mode === 'account' ? '当前账号尚未同步到可用模型，请检查或同步配置。' : '请先配置模型服务，你的输入已保留。');
     chrome.runtime.openOptionsPage();
@@ -2202,7 +2413,8 @@ const contextUsageTracker = createContextUsageTracker({ getActiveRun: () => appl
     state.contextUsageScope = 'request';
     renderContextUsage();
   } });
-const modelGateway = createModelGateway({ onEvent: event => {
+import { recordUsage } from '../utils/usage-ledger.ts';
+const modelGateway = createModelGateway({ onAccount:recordUsage, onEvent: event => {
   observeModelDiagnostic(recordDiagnostic, event);
   contextUsageTracker.observe(event);
 } });
@@ -2489,7 +2701,7 @@ const application = createSidepanelApplication({
     return promoteTemporaryConversation(conversation);
   }),
   readCurrentPageForRequest, autoVisualAttachments, enhancePageReading,
-  activeChatProfile, profileFor: chatRequestProfile,
+  activeChatProfile, profileFor: chatRequestProfile, validateMemory,
   conversationTitle, hasVision, makeId, now, truncateText,
 });
 function applyNextExploration(enabled: boolean) {
@@ -2857,6 +3069,10 @@ function submitConversationMessage(text: string, options: SubmissionOptions) {
 }
 
 async function sendMessage(text = pastedText.getValue(), options: SubmissionOptions = {}) {
+  if(!options.fromQueue && state.attachments.some(item=>item.type==='document'&&item.templateSource)){
+    if(agentSlot?.isMode()||state.videoDraft||pluginPanel?.current()||/^\/sum$/i.test(text.trim()))return toast('请移除原网页选区后再切换任务。');
+    options={...options,directModelRequest:true,pageContextEnabled:false,agentTask:false,selection:null};
+  }
   promptOptimizer?.reset();
   if (state.fundMode && fundVerificationDraft?.conversation === state.conversation && text.trim() && text === pastedText.getValue()
     && !options.fromQueue && !options.pageCommand && !options.agentTask && !options.requirePage && !Object.hasOwn(options, 'pageContextEnabled')) {
@@ -3193,6 +3409,26 @@ $('#fund-menu-section')?.addEventListener('click', (event) => {
     : FUND_WORKFLOW_ITEMS.find(item => item.id === id);
   if (scenario) fundModeUi.fillQuickDraft(scenario);
 });
+let cachedTemplates = decodeTemplates(undefined);
+void chrome.storage?.local?.get(TEMPLATE_KEY).then(data => {
+  cachedTemplates = decodeTemplates(data[TEMPLATE_KEY]);
+}).catch(() => {});
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes[TEMPLATE_KEY]) {
+    try { cachedTemplates = decodeTemplates(changes[TEMPLATE_KEY].newValue); } catch {}
+  }
+});
+
+const templates = createTemplateLibrary({
+  input, owner: () => state.conversation, draft: pastedText.getEditableDraft, total: () => pastedText.getPrompt().length,
+  apply: ({ text, anchors, cursor }) => {
+    pastedText.setValue(text, { detectImageMode: false, anchors });
+    input.setSelectionRange(cursor, cursor);
+    pastedText.handleInput();
+    slashCommands.close();
+  },
+});
+$('#open-templates')!.addEventListener('click', () => templates.open());
 const slashCommands = createSlashCommandPalette({
   input,
   container: $('#composer')!,
@@ -3211,18 +3447,46 @@ const slashCommands = createSlashCommandPalette({
         fundScenario: scenario,
       }))
       : [];
+    const templateQuickCommands = cachedTemplates.map(item => ({
+      id: `tpl:${item.id}`,
+      group: '提示词模板',
+      command: `/${item.title}`,
+      label: item.title,
+      description: item.text.replace(/\s+/g, ' ').slice(0, 48),
+      icon: 'pencil',
+      keywords: ['tpl', 'muban', '模板', item.title],
+      templateText: item.text,
+    }));
     return [
       { id: 'fund', group: state.fundMode ? '基金研究 · 盈米 MCP' : '通用指令', command: '/fund', label: state.fundMode ? '退出基金模式' : '基金研究模式', description: state.fundMode ? '返回普通阅读与对话模式' : '开启盈米 MCP 金融基金研究工作台', icon: 'trending-up', keywords: ['jijin', 'fund', '基金', '理财', '盈米', 'mcp'] },
       ...fundOnlyCommands,
+      { id: 'template', group: '通用指令', command: '/template', label: '提示词模板', description: '选择、新建或管理模板', icon: 'pencil' },
       ...(pluginPanel?.commands() ?? []),
       { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
       { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
       { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '合并≤5集、依次排队≤10集，支持贴链接', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
       { id: 'img', group: '通用指令', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
       { id: 'new', group: '通用指令', command: '/new', label: '新建对话', description: '开启一段新的空白对话', icon: 'edit', keywords: ['chat', 'xin', '新对话'] },
+      ...templateQuickCommands,
     ];
   },
   onExecute: item => {
+    if (item.id === 'template') { templates.open(true); return; }
+    const templateText = (item as { templateText?: string }).templateText;
+    if (templateText !== undefined) {
+      try {
+        const applied = insertPrompt(pastedText.getEditableDraft(), input.selectionEnd, templateText, true, pastedText.getPrompt().length);
+        pastedText.setValue(applied.text, { detectImageMode: false, anchors: applied.anchors });
+        input.setSelectionRange(applied.cursor, applied.cursor);
+        pastedText.handleInput();
+        slashCommands.close();
+        resizeInput();
+        updateComposer();
+      } catch (err) {
+        toast((err as Error).message, 'error');
+      }
+      return;
+    }
     if (item.id === 'sum') { void summarizePage({ fromSlash: true }); return; }
     const slashConflictTarget = item.id === 'fund' && !state.fundMode ? 'fund'
       : item.id === 'compare' ? 'compare'
@@ -3410,7 +3674,7 @@ $('#setup-required')!.addEventListener('click', async (event) => {
   if (!(event.target as Element).closest('button')) return;
   const setup = $('#setup-required')!;
   if (setup.dataset.storageAction !== 'reauthorize') {
-    chrome.runtime.openOptionsPage();
+    openOptionsAt(setupBannerTarget(setup.dataset.storageKind));
     return;
   }
   const button = (event.target as Element).closest('button')!;
@@ -3462,7 +3726,7 @@ $('#save-conversation')!.addEventListener('click', async () => {
         toast('本地文件夹权限已失效，请先点击上方的“恢复权限”。', 'error');
       } else {
         toast('请先在设置中授权本地文件夹。');
-        chrome.runtime.openOptionsPage();
+        openOptionsAt('storage');
       }
       return;
     }
@@ -3895,6 +4159,10 @@ messagesElement.addEventListener('click', async (event) => {
     toast('提问内容已复制');
     return;
   }
+  if (button.dataset.action === 'message-tools' && state.conversation) {
+    messageTools.open(state.conversation, message, button);
+    return;
+  }
   if (button.dataset.action === 'rewind') {
     await rewindMessage(id);
     return;
@@ -3940,6 +4208,9 @@ document.addEventListener('keydown', (event) => {
 chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area === 'local' && changes.theme) {
     applyTheme(changes.theme.newValue || 'light');
+  }
+  if (area === 'local' && Object.prototype.hasOwnProperty.call(changes, BOOKMARKS_STORAGE_KEY)) {
+    void refreshBookmarks();
   }
   if (area === 'local' && changes.interfacePreferences) {
     const applied = applyAppearance(document, changes.interfacePreferences.newValue);
@@ -4101,7 +4372,7 @@ window.addEventListener('pagehide', () => disposeSidepanel({
   selectionChatSessions, imagePreview, textPreview, pastedText, sourceIcons, conversationExportMenu,
   diagnosticExporter, removeRuntimeDiagnostics, flushDiagnostics, enhancePageReading, networkReadingClient,
   historyNavigation, historyLayout, onboardingCard, accountLoginModal, historySidebar,
-  conversationOrganization, messageCopy, conversationExport, visualPreparation, cancelPendingWindowLoad,
+  conversationOrganization, localUserDataSync, messageCopy, conversationExport, visualPreparation, cancelPendingWindowLoad,
   startupController, application, composition, selectionPoll: state.selectionPoll, replyClock, conversationSaver,
   turnNavigator,
 }));

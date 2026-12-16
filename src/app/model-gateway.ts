@@ -1,5 +1,6 @@
 import type { RequestProfile } from '../types/domain.ts';
 import type { ProviderUsage } from '../utils/llm-client.ts';
+import type { UsageRow } from '../utils/usage-ledger.ts';
 import type { TokenMessage } from '../utils/token-usage.ts';
 
 export type ModelPurpose = typeof MODEL_PURPOSES[number];
@@ -104,6 +105,7 @@ export interface ModelEvent extends Diagnostics {
 type ModelObserver = (event: Readonly<ModelEvent>) => unknown;
 
 interface GatewayOptions {
+  onAccount?: (row:UsageRow)=>unknown;
   transport?: ModelTransport;
   clock?: { now?: () => number; setTimeout?: (callback: () => void, delay: number) => Timer; clearTimeout?: (timer: Timer) => void };
   onEvent?: ModelObserver;
@@ -150,7 +152,7 @@ import {
   streamChatCompletion,
   streamChatToolCompletion,
 } from '../utils/llm-client.ts';
-import { requestTokenUsage, reconcileActualTokenUsage } from '../utils/token-usage.ts';
+import { requestTokenUsage, reconcileActualTokenUsage, estimateTextTokens } from '../utils/token-usage.ts';
 import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.ts';
 import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
 
@@ -173,7 +175,7 @@ const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
 // may explicitly use reasoning under the frozen model's supported settings.
 const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize', 'plugin-assist']);
 const PROMPT_OPTIMIZE_MAX_TOKENS = 1200;
-const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', ...MODEL_FIELDS] as const;
+const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', 'remoteModel', ...MODEL_FIELDS] as const;
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
   'fallback', 'body-started', 'body-completed', 'completed', 'failed', 'cancelled'].map(value => `transport.${value}`));
 const STREAM_ACTIVITY_EVENTS = new Set(['transport.first-byte', 'transport.progress', 'transport.first-reasoning', 'transport.first-content']);
@@ -214,6 +216,17 @@ function errorWith(code: string, message: string, name = 'Error'): Error & { cod
 
 function validId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0 && id.length <= 200;
+}
+
+function estimatedOutputTokens(value: unknown): number | undefined {
+  if (typeof value === 'string') return estimateTextTokens(value);
+  if (!value || typeof value !== 'object') return undefined;
+  const result = value as { content?: unknown; toolCalls?: unknown; reasoning?: unknown };
+  const parts = [typeof result.content === 'string' ? result.content : '',
+    Array.isArray(result.toolCalls) ? JSON.stringify(result.toolCalls) : '',
+    typeof result.reasoning === 'string' ? result.reasoning : ''];
+  const text = parts.filter(Boolean).join(' ');
+  return text ? estimateTextTokens(text) : undefined;
 }
 
 function redact(value: unknown, key?: string | null): string {
@@ -285,6 +298,7 @@ export function createModelGateway({
   transport = createModelTransport(),
   clock = {},
   onEvent: globalObserver,
+  onAccount,
 }: GatewayOptions = {}) {
   if (typeof transport !== 'function') throw new TypeError('Model transport must be a function.');
   if (globalObserver !== undefined && typeof globalObserver !== 'function') throw new TypeError('onEvent must be a function.');
@@ -298,6 +312,7 @@ export function createModelGateway({
     if (runDeadline !== undefined && !Number.isFinite(runDeadline)) throw new TypeError('Run deadlineAt must be finite.');
     if (onEvent !== undefined && typeof onEvent !== 'function') throw new TypeError('onEvent must be a function.');
     const config = freeze(structuredClone(pick(profile, PROFILE_FIELDS)));
+    const auxiliary=structuredClone(profile.auxiliary || []);
     const modelInfo = freeze(structuredClone(pick(config, MODEL_FIELDS)));
     // Optional effects outlive the active turn. Snapshot only their submitted
     // identity; these fields never enter provider requests or execution state.
@@ -402,7 +417,7 @@ export function createModelGateway({
         : (NON_REASONING_PURPOSES.has(purpose) || ['agent-decision', 'research-decision'].includes(purpose)) ? 0 : config.temperature;
       const reasoningOverride = config.reasoningEnabled === true && purpose === 'video-summary'
         && validId(options.reasoningEffort);
-      let input;
+      let input:TransportRequest;
       let fingerprint;
       try {
         input = freeze(structuredClone({ ...(['web-search', 'web-fetch', 'image-generation'].includes(purpose) ? {} : { messages: options.messages }),
@@ -442,6 +457,16 @@ export function createModelGateway({
       entry.promise = new Promise<TransportResult | undefined>((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
       requests.set(requestId, entry);
 
+      const image=purpose==='image-generation'?config.imageProfile:undefined;
+      const aux=['compression','suggestions','conversation-title'].includes(purpose)
+        ? auxiliary.find(route=>route.purposes?.includes(purpose)) : undefined;
+      const transportProfile: RunProfile = aux
+        ? freeze({...config,model:aux.remote,apiKey:aux.apiKey,endpointUrl:aux.endpointUrl,imageProfile:undefined})
+        : image?.endpointUrl
+        ? freeze({...config,endpointUrl:image.endpointUrl,apiKey:image.apiKey??'',model:image.remoteModel,
+          imageProfile:{model:image.remoteModel||image.model}})
+        : config.remoteModel || config.imageProfile?.endpointUrl
+          ? freeze({...config,model:config.remoteModel||config.model,imageProfile:undefined}) : config;
       function settle(error: FailureDetails | null | undefined, value?: TransportResult): void {
         if (entry.settled) return;
         entry.settled = true;
@@ -450,7 +475,7 @@ export function createModelGateway({
         signal?.removeEventListener('abort', cancelRequest);
         controller.signal.removeEventListener('abort', cancelRun);
         if (error) {
-          const safe = safeFailure(error, config.apiKey, purpose);
+          const safe = safeFailure(error, transportProfile.apiKey, purpose);
           requestController.abort(safe);
           emit(safe.name === 'AbortError' ? 'model.request.cancelled' : 'model.request.failed', entry, { errorCode: safe.code,
             ...(safe.name === 'AbortError' ? { reason: 'aborted' } : safe.name === 'TimeoutError' ? { reason: 'timeout' } : {}) });
@@ -467,6 +492,19 @@ export function createModelGateway({
           }
           emit('model.request.completed', entry, completedExtra);
           resolveResult(value);
+        }
+        if(onAccount && purpose!=='web-fetch' && purpose!=='web-search'){
+          try {
+            const actual=entry.providerUsage;
+            const estimated=entry.inputUsage?.used ?? (input.messages?requestTokenUsage({messages:input.messages,tools:input.tools}).used
+              : purpose === 'image-generation' && typeof input.prompt === 'string' ? estimateTextTokens(input.prompt) : undefined);
+            const output=actual?.outputTokens ?? (purpose === 'image-generation' ? undefined : estimatedOutputTokens(value));
+            const row:UsageRow={...diagnosticOwner,runId:runId!,requestId,purpose,at:startedAt,model:image?.model||aux?.id||config.model||'',
+              status:error?(error.name==='AbortError'?'cancelled':'failed'):'completed',
+              input:actual?.inputTokens??estimated,output,cached:actual?.cachedInputTokens,
+              source:actual?.inputTokens!==undefined&&actual.outputTokens!==undefined?'provider':estimated!==undefined?'estimated':'unknown'};
+            Promise.resolve(onAccount(row)).catch(()=>{});
+          } catch { /* Accounting cannot delay or change a terminal result. */ }
         }
       }
       const cancelRequest = () => settle(cancellation(signal!.reason));
@@ -528,7 +566,7 @@ export function createModelGateway({
       emit('model.request.started', entry, inputUsage ? { inputUsage } : {});
       Promise.resolve().then(() => {
         if (!live()) return undefined;
-        return transport({ purpose, profile: config, request: input, signal: requestController.signal,
+        return transport({ purpose, profile: transportProfile, request: input, signal: requestController.signal,
           ...(observes || streamsAnswer ? { onDiagnostic } : {}),
           ...(onAssistDelta ? { onDelta: (chunk: string) => { if (live()) onAssistDelta(chunk); } } : {}),
           ...(streamsAnswer ? {

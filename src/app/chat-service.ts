@@ -47,6 +47,7 @@ type ChatDependencies = {
   suggestionsEnabled?: () => boolean;
   onSuggestionTask?: (task: Promise<void>) => void;
   compress?: ReturnType<typeof createContextService>['compress'] | ((...args: Parameters<ReturnType<typeof createContextService>['compress']>) => Promise<void>);
+  validateMemory?(attachments: NonNullable<Message['attachments']>, conversationId: string, signal: AbortSignal): Promise<void>;
   now?: () => number;
   setInterval?: typeof globalThis.setInterval;
   clearInterval?: typeof globalThis.clearInterval;
@@ -87,7 +88,7 @@ import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features
 import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.ts';
 import { pluginForMessage, PLUGIN_PROVIDER_ID } from '../sidepanel/features/plugins/plugin-context.ts';
 import { appendProviderContext, requiredContextReserve } from './context-request.ts';
-import { awaitWithAbort } from '../utils/abortable.ts';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
 import { assertPageTarget } from '../utils/page-target.ts';
 import { summarizeVisualContext } from '../utils/page-visual-context.ts';
 import { ContextProviderError } from './context-assembler.ts';
@@ -109,7 +110,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
   replyPolicyFor = () => ({}),
   suggestionsEnabled = () => true,
   onSuggestionTask = () => {},
-  compress = async () => {}, now = Date.now, setInterval: every = globalThis.setInterval,
+  compress = async () => {}, validateMemory, now = Date.now, setInterval: every = globalThis.setInterval,
   clearInterval: clearEvery = globalThis.clearInterval }: ChatDependencies = {} as ChatDependencies) {
   const effects = new Set<ModelRun>();
   const generations = new WeakMap<Run, Promise<GeneratedReply | null>>();
@@ -177,6 +178,14 @@ export function createChatService({ repository, runner, modelGateway, contextAss
         assertOwner();
         if (disposed || !repository.get(ref)) throw new DOMException('本轮消息已被替换或运行环境已关闭。', 'AbortError');
       };
+      const validateSelectedMemory = async () => {
+        const attachments = submittedUser.attachments || [];
+        if (!attachments.some(item => item.type === 'document' && item.memoryRef)) return;
+        if (!validateMemory) throw new Error('当前环境无法核对记忆，请移除引用。');
+        await awaitWithTimeout(validateMemory(attachments, ref.conversationId, run.signal), {signal:run.signal, timeoutMs:5000});
+        assertCurrent();
+      };
+      await validateSelectedMemory();
       if (!profile) { run.fail(new Error('请先在设置中添加至少一个模型。')); return null; }
       const fixedProfile = structuredClone(profile);
       const outlineEffort = policy.outlineReasoningEffortFor?.(fixedProfile);
@@ -281,6 +290,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
             reserveTokens: baseReserve, contextWindow, page: requestPage });
         }
         assertCurrent();
+        await validateSelectedMemory();
         const buildRequestMessages = () => appendProviderContext(
           fitMessagesToBudget(requestConversation, requestMessagesFor(requestConversation, assistant.id, requestPage, messageOptions), contextWindow, baseReserve),
           collected.blocks, contextWindow, requestReserve, { required: requiredContext },

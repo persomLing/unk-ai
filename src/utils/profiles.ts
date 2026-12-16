@@ -1,4 +1,4 @@
-import type { ModelProfile, ProviderConfig, RequestProfile } from '../types/domain.ts';
+import type { ModelProfile, ModelRoute, ProviderConfig, RequestProfile } from '../types/domain.ts';
 
 interface RawProfile {
   id?: unknown;
@@ -23,6 +23,7 @@ interface RawProfile {
 type GenerationSettings = Pick<RawProfile, 'contextLength' | 'maxOutputTokens' | 'temperature' | 'reasoningEnabled' | 'visionEnabled' | 'reasoningEffort'>;
 
 interface RawProviderConfig extends RawProfile {
+  routes?: ProviderConfig['routes'];
   version?: number;
   apiKey?: unknown;
   temperature?: string | number | null;
@@ -58,6 +59,64 @@ function endpointName(value: unknown, fallback: string): string {
 
 function capability(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
+}
+
+const ROUTED_PURPOSES = new Set(['compression', 'suggestions', 'conversation-title']);
+
+function validBaseUrl(value: unknown, independent = false): string | null {
+  try {
+    const url = new URL(String(value || '').trim());
+    const allowedHttp = url.protocol === 'http:' && (!independent || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+    return !url.username && !url.password && !url.search && !url.hash && (url.protocol === 'https:' || allowedHttp)
+      ? url.href.replace(/\/$/, '') : null;
+  } catch { return null; }
+}
+
+function normalizeRoute(route: ModelRoute | null | undefined, profileIds: Set<string>): ModelRoute | null {
+  if (!route || typeof route !== 'object') return null;
+  const endpointUrl = validBaseUrl(route.endpointUrl, true);
+  if (route.version !== 1 || !/^unk-route:[a-z0-9-]+$/i.test(route.id) || !profileIds.has(route.id)
+    || route.id.length > 200 || typeof route.remote !== 'string' || !route.remote.trim() || route.remote.length > 180
+    || typeof route.apiKey !== 'string' || route.apiKey.length > 4096 || !endpointUrl || endpointUrl.length > 2048) return null;
+  const purposes = Array.isArray(route.purposes)
+    ? [...new Set(route.purposes.filter(purpose => ROUTED_PURPOSES.has(purpose)))] : [];
+  return { version: 1, id: route.id, remote: route.remote.trim(), endpointUrl, apiKey: route.apiKey, ...(purposes.length ? { purposes } : {}) };
+}
+
+/** A library is usable with a shared endpoint or with one explicit route per model. */
+export function providerConfigUsable(config: Pick<RawProviderConfig, 'endpointUrl' | 'models' | 'routes'> | null | undefined): boolean {
+  if (!config || !Array.isArray(config.models)) return false;
+  const models = config.models.map(normalizeProfile).filter((model): model is ModelProfile => model !== null);
+  if (!models.length || !models.some(model => model.kind === 'chat')) return false;
+  const routed = new Set(normalizeRoutes(config.routes, models).map(route => route.id));
+  const shared = Boolean(validBaseUrl(config.endpointUrl));
+  return models.every(model => model.id.startsWith('unk-route:') ? routed.has(model.id) : shared);
+}
+
+function normalizeRoutes(input: ModelRoute[] | undefined, models: ModelProfile[]): ModelRoute[] {
+  if (!Array.isArray(input) || !input.length) return [];
+  const ids = new Set(models.map(model => model.id));
+  const ambiguous = new Set<string>();
+  const seen = new Set<string>();
+  for (const group of [models, input]) {
+    seen.clear();
+    for (const item of group) {
+      if (typeof item?.id !== 'string') continue;
+      if (seen.has(item.id)) ambiguous.add(item.id);
+      seen.add(item.id);
+    }
+  }
+  const chatIds = new Set(models.filter(model => model.kind === 'chat').map(model => model.id));
+  const routes = input.map(route => normalizeRoute(route, ids))
+    .filter((route): route is ModelRoute => Boolean(route && !ambiguous.has(route.id)));
+  for (const route of routes) if (!chatIds.has(route.id)) delete route.purposes;
+  for (const purpose of ROUTED_PURPOSES) {
+    const matches = routes.filter(route => route.purposes?.includes(purpose));
+    if (matches.length > 1) for (const route of matches) {
+      route.purposes = route.purposes?.filter(value => value !== purpose);
+    }
+  }
+  return routes;
 }
 
 export function modelKey(model: Pick<RawProfile, 'endpointUrl' | 'id' | 'model'> | null | undefined): string {
@@ -120,7 +179,8 @@ export function normalizeProviderConfig(config: RawProviderConfig | null | undef
     ? config.models!.map(normalizeProfile).filter(Boolean) as ModelProfile[]
     : [];
   if (!profiles.length && config.model) profiles = [normalizeProfile(config)!];
-  profiles = profiles.map((profile) => ({ ...profile, endpointUrl: profile.endpointUrl || String(config.endpointUrl || '') }));
+  const routes = normalizeRoutes(config.routes, profiles);
+  profiles = profiles.map((profile) => ({ ...profile, endpointUrl: routes.find(r=>r.id===profile.id)?.endpointUrl || profile.endpointUrl || String(config.endpointUrl || '') }));
   const chatProfiles = profiles.filter((profile) => profile.kind !== 'image');
   const selected = chatProfiles.find((profile) => profile.id === config.selectedModelId)
     || chatProfiles.find((profile) => profile.id === config.model)
@@ -129,6 +189,7 @@ export function normalizeProviderConfig(config: RawProviderConfig | null | undef
   const selectedImage = profiles.find((profile) => profile.kind === 'image' && profile.id === config.selectedImageModelId) || null;
   return {
     version: 4,
+    ...(routes.length?{routes}:{}),
     endpointUrl: String(config.endpointUrl || ''),
     apiKey: String(config.apiKey || ''),
     webSearchEndpoint: endpointName(config.webSearchEndpoint, DEFAULT_WEB_SEARCH_ENDPOINT),
@@ -179,9 +240,15 @@ export function requestProfile(config: RawProviderConfig | null | undefined, ove
   const isSelected = model.id === normalized.selectedModelId;
   const fallbackContextLength = isSelected ? normalized.contextLength : null;
   const fallbackMaxTokens = isSelected ? normalized.maxTokens : null;
+  const route=normalized.routes?.find(r=>r.id===model.id);
+  if (model.id.startsWith('unk-route:') && !route) return null;
+  const image=normalized.routes?.find(r=>r.id===imageModel?.id);
+  if (imageModel?.id.startsWith('unk-route:') && !image) return null;
   return {
-    endpointUrl: normalized.endpointUrl,
-    apiKey: normalized.apiKey,
+    endpointUrl: route?.endpointUrl ?? normalized.endpointUrl,
+    apiKey: route?.apiKey ?? normalized.apiKey,
+    ...(route?{remoteModel:route.remote}:{}),
+    ...(normalized.routes?.some(item=>item.purposes?.length)?{auxiliary:normalized.routes.filter(item=>item.purposes?.length)}:{}),
     webSearchEndpoint: normalized.webSearchEndpoint,
     webFetchEndpoint: normalized.webFetchEndpoint,
     webSearchEnabled: normalized.webSearchEnabled,
@@ -194,6 +261,9 @@ export function requestProfile(config: RawProviderConfig | null | undefined, ove
     reasoningEffort: effort,
     reasoningEfforts: model.reasoningEfforts.slice(),
     supportsVision: model.supportsVision,
-    ...(imageModel ? { imageProfile: { model: imageModel.id } } : {}),
+    ...(imageModel ? { imageProfile: { model: imageModel.id, ...(image || route ? {
+      endpointUrl:image?.endpointUrl ?? normalized.endpointUrl,apiKey:image?.apiKey ?? normalized.apiKey,
+      remoteModel:image?.remote || imageModel.id,
+    }:{}) } } : {}),
   };
 }

@@ -32,6 +32,7 @@ interface SelectionInput {
 }
 type AnnotationInput = SelectionInput & { id?: unknown; comment?: unknown; commentOriginalLength?: number; commentTruncated?: boolean };
 interface SelectionActionInput {
+  templateId?: string;
   version?: number;
   action?: string;
   requestId?: string;
@@ -81,7 +82,7 @@ const ALLOWED_SELECTION_ACTIONS = new Set(['explain', 'translate', 'summarize'])
 export function normalizePageSelectionAction(value: SelectionActionInput | null | undefined) {
   if (!value || typeof value !== 'object'
     || value.version !== PAGE_SELECTION_ACTION_VERSION
-    || !ALLOWED_SELECTION_ACTIONS.has(value.action!)
+    || !(ALLOWED_SELECTION_ACTIONS.has(value.action!) || (value.action==='template' && value.documentId && /^[a-z0-9-]{1,64}$/i.test(value.templateId||'')))
     || typeof value.requestId !== 'string' || !value.requestId
     || !Number.isInteger(value.tabId)
     || !Number.isInteger(value.windowId)
@@ -95,6 +96,7 @@ export function normalizePageSelectionAction(value: SelectionActionInput | null 
   return {
     version: PAGE_SELECTION_ACTION_VERSION,
     action: value.action,
+    ...(value.action==='template'?{templateId:value.templateId}:{}),
     requestId: value.requestId.slice(0, 120),
     tabId: value.tabId,
     windowId: value.windowId,

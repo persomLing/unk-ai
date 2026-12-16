@@ -605,3 +605,150 @@
   .atlas-cover::before { display: none; }
   .atlas-cover::after { display: none; }
 }
+
+/* Shared Paper & Ink form controls */
+:where(input[type="checkbox"]:not([role="switch"]):not(.sr-only)) {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 5px;
+  background-color: var(--surface);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color var(--motion-tap) ease, border-color var(--motion-tap) ease, box-shadow var(--motion-panel) var(--ease-out);
+}
+:where(input[type="checkbox"]:not([role="switch"]):not(.sr-only)):hover:not(:disabled) {
+  border-color: var(--teal);
+}
+:where(input[type="checkbox"]:not([role="switch"]):not(.sr-only)):focus-visible {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-glow);
+}
+:where(input[type="checkbox"]:not([role="switch"]):not(.sr-only)):checked {
+  border-color: var(--teal);
+  background-color: var(--teal);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.8 8.3 6.6 11l5.6-5.8' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: center;
+  background-size: 12px 12px;
+  background-repeat: no-repeat;
+}
+:where(input[type="checkbox"]:not([role="switch"]):not(.sr-only)):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+:where(select:not(.sr-only)) {
+  appearance: none;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 32px 7px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4.5 6.2 3.5 3.6 3.5-3.6' stroke='%236b7670' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  background-repeat: no-repeat;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: border-color var(--motion-tap) ease, box-shadow var(--motion-panel) var(--ease-out), background-color var(--motion-panel) ease;
+}
+:where(select:not(.sr-only)):hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--teal) 46%, var(--line-strong));
+  background-color: var(--surface-card);
+}
+:where(select:not(.sr-only)):focus-visible {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-glow);
+}
+:where(select:not(.sr-only)):disabled {
+  color: var(--muted);
+  background-color: var(--surface-alt);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+@supports (appearance: base-select) {
+  :where(select:not(.sr-only)),
+  :where(select:not(.sr-only))::picker(select) {
+    appearance: base-select;
+  }
+  :where(select:not(.sr-only)) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 11px;
+    background-image: none;
+  }
+  :where(select:not(.sr-only))::picker-icon {
+    content: "";
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    margin-inline-start: auto;
+    background-color: var(--muted);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4.5 6.2 3.5 3.6 3.5-3.6' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4.5 6.2 3.5 3.6 3.5-3.6' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: transform var(--motion-tap) var(--ease-out), background-color var(--motion-tap) ease;
+  }
+  :where(select:not(.sr-only)):open {
+    border-color: var(--teal);
+    box-shadow: 0 0 0 3px var(--teal-glow);
+  }
+  :where(select:not(.sr-only)):open::picker-icon {
+    transform: rotate(180deg);
+    background-color: var(--teal);
+  }
+  :where(select:not(.sr-only))::picker(select) {
+    min-width: anchor-size(width);
+    max-width: min(380px, calc(100vw - 24px));
+    max-height: min(320px, 48dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-block: 5px;
+    padding: 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-lg);
+  }
+  :where(select:not(.sr-only)) option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-xs);
+    color: var(--ink);
+    font-size: 12.5px;
+    line-height: 1.45;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+  :where(select:not(.sr-only)) option:hover,
+  :where(select:not(.sr-only)) option:focus-visible {
+    background: var(--surface-alt);
+    color: var(--ink);
+    outline: none;
+  }
+  :where(select:not(.sr-only)) option:checked {
+    background: var(--teal-soft);
+    color: var(--teal);
+    font-weight: 600;
+  }
+  :where(select:not(.sr-only)) option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: var(--teal);
+    font-size: 12px;
+  }
+}

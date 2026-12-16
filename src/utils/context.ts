@@ -241,6 +241,7 @@ export function userContentForMessage(message: Pick<ConversationMessage, 'attach
       return `\n\n[用户上传了文件：${attachment.name}]`;
     }
     if (attachment.type === 'document') {
+      if ((attachment.memoryRef || attachment.templateSource) && !includeTurnScopedDocuments) return '';
       if (isTurnScopedTabReference(attachment) && !includeTurnScopedDocuments) {
         return `\n\n[较早回合曾单次引用标签页：${String(attachment.name || '标签页')}（正文已按单轮规则释放）]`;
       }

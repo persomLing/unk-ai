@@ -60,6 +60,8 @@ type ConversationSkill = NonNullable<Conversation['activeSkill']>;
 type StorageInfo = { granted?: boolean; name?: string };
 
 export interface SubmissionOptions {
+  queuedDestination?: string;
+  queuedImageId?: string;
   pageSummary?: true;
   plugin?: PluginSnapshot;
   agentTask?: boolean;
@@ -177,6 +179,7 @@ export interface ConversationDependencies {
   pageReadTools?: PageReadTools;
   autoVisualAttachments(question: string, page: PageContext, signal?: AbortSignal, modelRun?: ModelRun): Awaitable<ImageAttachment[]>;
   activeChatProfile(): { id?: string } | null | undefined;
+  validateMemory?(attachments: Attachment[], conversationId: string | undefined, signal: AbortSignal): Promise<void>;
   profileFor(modelId?: string, effort?: string, options?: { allowDefaultModel?: boolean }): RequestProfile | null | undefined;
   conversationTitle(text: string, attachments: Attachment[]): string;
   hasVision(): boolean;
@@ -200,6 +203,23 @@ const boundTurnAttachments = (items: Attachment[]): Attachment[] => {
 };
 
 export function createConversationService(deps: ConversationDependencies) {
+  // Credentials stay in the execution owner. Queue snapshots carry only an
+  // opaque identity and must be retracted when any destination changes.
+  const destinations = new Map<string, string>();
+  function destination(profile: RequestProfile | null | undefined, image: boolean) {
+    if (!profile) return '';
+    const target = image ? profile.imageProfile : undefined;
+    const signature = JSON.stringify([target?.endpointUrl ?? profile.endpointUrl,
+      target?.remoteModel || target?.model || profile.remoteModel || profile.model,
+      target?.apiKey ?? profile.apiKey, profile.providerScope,
+      ...(image ? [] : (profile.auxiliary || []).map(item => [item.id, item.remote, item.endpointUrl, item.apiKey, item.purposes]))]);
+    const existing = destinations.get(signature);
+    if (existing) return existing;
+    const identity = crypto.randomUUID();
+    destinations.set(signature, identity);
+    if (destinations.size > 128) destinations.delete(destinations.keys().next().value!);
+    return identity;
+  }
   const { state, browser, runner, repository, modelGateway, replyService,
     ensureConversation, ensureConfigured, saveCurrent, scheduleSave,
     getDirectoryInfo, promoteTemporaryConversation, readCurrentPageForRequest,
@@ -297,7 +317,8 @@ export function createConversationService(deps: ConversationDependencies) {
   };
   function modelFor(run: TurnRun): ModelRun {
     if (!connections.has(run.runId)) connections.set(run.runId, modelGateway.createRun({ runId: run.runId,
-      profile: profiles.get(run.runId)!, signal: run.signal, deadlineAt: run.deadlineAt }));
+      profile: profiles.get(run.runId)!, signal: run.signal, deadlineAt: run.deadlineAt,
+      diagnosticContext:{conversationId:run.ref?.conversationId,turnId:run.ref?.turnId} }));
     return connections.get(run.runId)!;
   }
   function disposeModel(run: TurnRun) { connections.get(run.runId)?.dispose(); connections.delete(run.runId); profiles.delete(run.runId); }
@@ -336,6 +357,14 @@ export function createConversationService(deps: ConversationDependencies) {
   });
   async function generateReply(assistant: Message, run: TurnRun, pageTools?: PageReadToolPlan | null): Promise<unknown> {
     run.assertCurrent();
+    const turn = repository.get(run.ref)!;
+    if (turn.user.attachments?.some(item => item.type === 'document' && item.memoryRef)) {
+      if (!deps.validateMemory) throw new Error('当前环境无法核对记忆，请移除引用。');
+      await waitWithTimeout(deps.validateMemory(turn.user.attachments, turn.conversation.id, run.signal), {
+        signal: run.signal, timeoutMs: 5000, message: '核对记忆超时，尚未请求模型。',
+      });
+      run.assertCurrent();
+    }
     state.controller = { signal: run.signal, abort: (reason?: unknown) => run.cancel(reason) };
     state.replyOwner = run;
     state.generatingId = run.ref!.conversationId;
@@ -422,6 +451,8 @@ export function createConversationService(deps: ConversationDependencies) {
         if (options.agentTask ?? agentSlot?.isMode()) throw new Error('请先退出页面操作，再使用聊天生图。');
         imageProfile = structuredClone(profileFor(modelId, effort, { allowDefaultModel: true }));
         assertImageCommand(imageCommand, options.fromQueue ? options.attachments || [] : state.attachments, imageProfile);
+        if(options.queuedImageId && options.queuedImageId!==imageProfile?.imageProfile?.model)
+          throw new Error('生图模型已变化，请撤回排队项并核对服务商。');
       } catch (error) {
         toast((error as Error).message, 'error');
         return;
@@ -479,6 +510,11 @@ export function createConversationService(deps: ConversationDependencies) {
       } catch (error) { toast((error as Error).message, 'error'); return; }
     }
     const pluginFields = plugin ? { pluginId: plugin.id, pluginData: { [plugin.id]: plugin } } : {};
+    const hasMemory = attachments.some(item => item.type === 'document' && item.memoryRef);
+    if (hasMemory && (command || imageCommand || agentTask || plugin)) {
+      toast('记忆仅适用于普通问答，请移除引用后再切换任务。', 'error');
+      return;
+    }
     const capturedSelection = command || independent || imageCommand ? null
       : Object.hasOwn(options, 'selection') ? options.selection : options.fromQueue ? options.selection : (state.pageSelection || state.webpageSelection || null);
     const selection = capturedSelection ? structuredClone(capturedSelection) : null;
@@ -499,7 +535,13 @@ export function createConversationService(deps: ConversationDependencies) {
 
     if (!content && !attachments.length && !selection?.text) return;
     if (!state.ready || state.preparingAttachments) return;
-    if (!command && !imageCommand && !profileFor(modelId, effort)) { requireModel(); return; }
+    const submittedProfile = imageProfile || commandProfile || profileFor(modelId, effort);
+    if (!command && !imageCommand && !submittedProfile) { requireModel(); return; }
+    const submittedDestination = destination(submittedProfile, Boolean(imageCommand));
+    if (options.queuedDestination && options.queuedDestination !== submittedDestination) {
+      toast('排队期间模型服务已变化，请撤回后重新选择。', 'error');
+      return;
+    }
     try {
       assertImageAttachmentsAvailable(attachments);
       selectedSkill(attachments, { agentTask });
@@ -564,6 +606,8 @@ export function createConversationService(deps: ConversationDependencies) {
 
     if (state.generatingId || state.isSubmitting || state.compressing) {
       const queueItem: QueueItem = {
+        queuedDestination: submittedDestination,
+        ...(imageCommand?{queuedImageId:imageProfile?.imageProfile?.model}:{}),
         id: makeId(),
         commandId: deliveryId || makeId(),
         modelId, effort,
@@ -694,6 +738,11 @@ export function createConversationService(deps: ConversationDependencies) {
     updateComposer();
 
     try {
+      if (hasMemory) {
+        if (!deps.validateMemory) throw new Error('当前环境无法核对记忆，请移除引用。');
+        await waitForPreparation(deps.validateMemory(attachments, submittedConversation?.id, submissionController.signal), '核对记忆超时，请重试。', 5000);
+        assertSubmission();
+      }
       if (fundMode && options.prepareFund) {
         assertSubmission();
         await waitForPreparation(options.prepareFund(submissionController.signal), '读取基金配置超时，请重试。', 9000);
@@ -788,6 +837,11 @@ export function createConversationService(deps: ConversationDependencies) {
           return;
         }
         const available = imageProfile || profileFor(modelId, effort);
+        if (available && !command && destination(available, Boolean(imageCommand)) !== submittedDestination) {
+          restoreDraft();
+          toast('准备期间模型服务已变更，请重新核对。', 'error');
+          return;
+        }
         if (!available || (command && !commandProfile)) {
           if (command) throw new Error('字幕已保留，请为当前对话选择模型后重试。');
           restoreDraft();
@@ -1203,8 +1257,12 @@ export function createConversationService(deps: ConversationDependencies) {
       try {
         imageProfile = structuredClone(profileFor(modelId, effort, { allowDefaultModel: true }));
         assertImageCommand(imageCommand, originalQuestion!.attachments || [], imageProfile);
+        const previous=conversation.messages[retryIndex]?.modelId;
+        if(previous && previous!==modelId && previous!==imageProfile?.imageProfile?.model)
+          throw new Error('原生图模型已变化，请确认后重新发起生图。');
       } catch (error) { toast((error as Error).message, 'error'); return; }
     } else if (!profileFor(modelId, effort)) { requireModel(); return; }
+    const retryDestination = destination(imageProfile || commandProfile || profileFor(modelId, effort), Boolean(imageCommand));
     stopActiveReply();
     conversationQueue.clear();
     const fundMode = Boolean(originalQuestion?.fundMode);
@@ -1262,6 +1320,14 @@ export function createConversationService(deps: ConversationDependencies) {
       if (signal.aborted) cancel();
     });
     try {
+      const originalAttachments = originalQuestion?.attachments || [];
+      if (originalAttachments.some(item => item.type === 'document' && item.memoryRef)) {
+        if (!deps.validateMemory) throw new Error('当前环境无法核对记忆，请回退并移除引用。');
+        await waitWithTimeout(deps.validateMemory(originalAttachments, conversation.id, submissionController.signal), {
+          signal: submissionController.signal, timeoutMs: 5000, message: '核对记忆超时，保留原回答。',
+        });
+        assertCurrent();
+      }
       if (!command) {
         if (fundMode && prepareFund) {
           await waitWithTimeout(prepareFund(submissionController.signal), {
@@ -1274,7 +1340,14 @@ export function createConversationService(deps: ConversationDependencies) {
         if (!configured) return;
         const profile = imageProfile || profileFor(modelId, effort);
         if (!profile) { requireModel(); return; }
+        if (destination(profile, Boolean(imageCommand)) !== retryDestination) throw new Error('重试期间模型服务已变化，保留原回答。');
         profiles.set(submissionOwner.runId, structuredClone(profile));
+      }
+      if (originalAttachments.some(item => item.type === 'document' && item.memoryRef)) {
+        await waitWithTimeout(deps.validateMemory!(originalAttachments, conversation.id, submissionController.signal), {
+          signal: submissionController.signal, timeoutMs: 5000, message: '核对记忆超时，保留原回答。',
+        });
+        assertCurrent();
       }
       const messages = conversation.messages;
       const assistant = find(messages, (message) => message.id === assistantId);
@@ -1422,6 +1495,6 @@ export function createConversationService(deps: ConversationDependencies) {
       disposed = true;
       if (!preserveBackground) runner.cancel();
       for (const connection of connections.values()) connection.dispose();
-      connections.clear(); profiles.clear(); listeners.clear();
+      connections.clear(); profiles.clear(); destinations.clear(); listeners.clear();
     } });
 }

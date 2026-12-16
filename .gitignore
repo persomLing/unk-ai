@@ -3,6 +3,7 @@ node_modules/
 dist/
 output/
 *.zip
+/desktop-helper/
 
 # Public repository: keep tests and internal documentation local
 /tests/
@@ -36,6 +37,8 @@ coverage/
 /conversations/
 /images/
 /diagnostics/
+/organization.json
+/user-data.json
 
 # Local environment and secrets
 .env

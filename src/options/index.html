@@ -37,6 +37,11 @@
             <a href="#storage-section" data-settings-nav="storage-section"><i data-icon="folder"></i><span>本地数据</span></a>
             <a href="#agent-section" data-settings-nav="agent-section"><i data-icon="shield"></i><span>浏览器控制</span></a>
             <a href="#plugins-section" data-settings-nav="plugins-section"><i data-icon="layers"></i><span>插件中心</span></a>
+            <a href="#memory-section" data-settings-nav="memory-section"><i data-icon="article"></i><span>我的记忆</span></a>
+            <a href="#providers-section" data-settings-nav="providers-section"><i data-icon="plug"></i><span>其他服务</span></a>
+            <a href="#backup-section" data-settings-nav="backup-section"><i data-icon="folder"></i><span>备份迁移</span></a>
+            <a href="#usage-section" data-settings-nav="usage-section"><i data-icon="history"></i><span>用量费用</span></a>
+            <a href="#diagnostics-section" data-settings-nav="diagnostics-section"><i data-icon="file"></i><span>诊断</span></a>
             <a href="#update-section" data-settings-nav="update-section"><i data-icon="history"></i><span>版本更新</span></a>
           </nav>
           <div class="sidebar-note"><i data-icon="lock"></i><p>使用你选择的模型服务。<br />配置与对话不经过我们的服务器。</p></div>
@@ -45,7 +50,7 @@
         <div class="settings-content" id="settings-content">
           <div class="intro atlas-cover">
             <h1>偏好设置</h1>
-            <p>连接常用模型，调整回答方式，管理你的本地数据。</p>
+            <p>连接模型，调整外观，管理本地资料。</p>
           </div>
           <div id="setup-banner" class="setup-banner" hidden>
             <i data-icon="info"></i>
@@ -96,20 +101,6 @@
                 </select>
               </div>
             </div>
-            <fieldset id="companion-details" class="companion-details appearance-accent">
-              <legend>小笺的陪读细节</legend>
-              <div>
-                <label><input type="checkbox" data-companion-setting="companionDoze" checked />空闲打盹</label>
-                <label><input type="checkbox" data-companion-setting="companionScroll" checked />长文随读</label>
-                <label><input type="checkbox" data-companion-setting="companionAccents" checked />基金研究与视频笔记微光</label>
-              </div>
-            </fieldset>
-            <fieldset class="companion-details appearance-accent">
-              <legend>侧边栏状态入口</legend>
-              <div>
-                <label><input id="appearance-show-context-meter" type="checkbox" />显示上下文容量入口（默认隐藏，不影响自动上下文整理）</label>
-              </div>
-            </fieldset>
             <fieldset class="appearance-accent appearance-texture-fieldset">
               <legend class="texture-legend">
                 <span>局部纹理</span>
@@ -145,11 +136,27 @@
                 <button class="accent-choice" type="button" data-appearance-accent="wine" aria-pressed="false"><i aria-hidden="true"></i><span>酒红桃杏</span></button>
               </div>
             </fieldset>
+            <div class="appearance-toggles">
+              <label class="toggle-card" for="appearance-show-context-meter">
+                <span><strong>会话整理入口</strong><small>显示上下文容量，不影响自动整理</small></span>
+                <span class="ui-switch"><input id="appearance-show-context-meter" type="checkbox" role="switch" /><i aria-hidden="true"></i></span>
+              </label>
+              <label class="toggle-card" for="next-exploration-enabled">
+                <span><strong>下一步探索</strong><small id="next-exploration-hint">回答后额外请求一次追问建议</small></span>
+                <span class="ui-switch"><input id="next-exploration-enabled" type="checkbox" role="switch" aria-describedby="next-exploration-hint" checked disabled /><i aria-hidden="true"></i></span>
+              </label>
+            </div>
+            <details class="settings-details companion-options">
+              <summary>小笺的陪读细节<i data-icon="chevron-down"></i></summary>
+              <fieldset id="companion-details" class="companion-details appearance-accent" aria-label="小笺的陪读细节">
+                <div>
+                  <label><input type="checkbox" data-companion-setting="companionDoze" checked />空闲打盹</label>
+                  <label><input type="checkbox" data-companion-setting="companionScroll" checked />长文随读</label>
+                  <label><input type="checkbox" data-companion-setting="companionAccents" checked />基金研究与视频笔记微光</label>
+                </div>
+              </fieldset>
+            </details>
             <p id="appearance-status" class="appearance-status" role="status">更改会自动保存并同步到侧栏。</p>
-            <label class="toggle-card" for="next-exploration-enabled">
-              <span><strong>下一步探索</strong><small id="next-exploration-hint">主对话回答完成后，用一次独立请求生成追问建议。此设置自动保存。</small></span>
-              <span class="ui-switch"><input id="next-exploration-enabled" type="checkbox" role="switch" aria-describedby="next-exploration-hint" checked disabled /><i aria-hidden="true"></i></span>
-            </label>
             <p id="next-exploration-status" class="topic-settings-status" role="status"></p>
           </section>
 
@@ -272,6 +279,8 @@
             <p id="account-feedback" class="inline-feedback" role="status" hidden></p>
           </section>
 
+          <section class="form-section" id="memory-section" data-settings-section aria-labelledby="memory-title"></section>
+          <section class="form-section" id="usage-section" data-settings-section aria-labelledby="usage-title"></section>
           <form id="settings-form" novalidate>
             <div id="account-managed-banner" class="account-managed-banner" hidden>
               <i data-icon="lock"></i>
@@ -283,9 +292,9 @@
                 <div><h2 id="connection-title">连接服务</h2><p>支持兼容 OpenAI Chat Completions 的模型服务。</p></div>
               </div>
               <div class="field">
-                <label for="endpoint-url">服务地址 <span>API Base URL · 必填</span></label>
-                <input id="endpoint-url" name="endpointUrl" type="url" placeholder="https://api.example.com/v1" autocomplete="url" required aria-describedby="endpoint-hint" />
-                <p id="endpoint-hint" class="hint">通常填写到 <code>/v1</code>，也支持完整的 <code>/chat/completions</code> 地址。</p>
+                <label for="endpoint-url">主服务地址 <span>API Base URL · 可选</span></label>
+                <input id="endpoint-url" name="endpointUrl" type="text" inputmode="url" placeholder="https://api.example.com/v1" autocomplete="url" spellcheck="false" aria-describedby="endpoint-hint" />
+                <p id="endpoint-hint" class="hint">通常填写到 <code>/v1</code>，也支持完整的 <code>/chat/completions</code> 地址。若模型库中每个模型都有独立服务，此处可留空。</p>
               </div>
               <div class="field">
                 <label for="api-key">API Key <span>本地服务可留空</span></label>
@@ -302,6 +311,7 @@
               <p id="load-models-feedback" class="inline-feedback" role="status" hidden></p>
             </section>
 
+            <section class="form-section" id="providers-section" data-settings-section aria-labelledby="providers-title"></section>
             <section id="models-section" class="form-section" data-settings-section aria-labelledby="models-title">
               <div class="section-heading">
                 <span class="section-symbol"><i data-icon="cpu"></i></span>
@@ -413,16 +423,39 @@
                 </div>
                 <button id="choose-directory" class="button button-secondary" type="button"><i data-icon="folder"></i>选择文件夹</button>
               </div>
-              <p class="hint storage-hint">正式对话写入所选文件夹中的 <code>conversations/</code>。浏览器保留临时对话、待同步内容和删除恢复记录；分组与自定义名称也保存在当前浏览器。</p>
+              <p class="hint storage-hint">正式对话写入所选文件夹中的 <code>conversations/</code>，分组、置顶与自定义名称同步到 <code>organization.json</code>，收藏、记忆、模板、技能、话题、外观与用量同步到 <code>user-data.json</code>。密钥与登录状态仅保存在当前浏览器。</p>
               <details class="settings-details"><summary>删除与恢复<i data-icon="chevron-down"></i></summary><p>删除历史对话也会删除原目录中的对应文件。通过撤销可从当前浏览器的恢复记录找回；文件夹不可用时，恢复后的内容会等待同步。</p></details>
               <div id="storage-feedback" class="inline-feedback" role="status" hidden></div>
-              <div class="diagnostic-settings">
-                <div><strong>诊断日志</strong><span class="section-badge">本地 · 7 天</span></div>
-                <p>记录请求阶段、耗时、错误类型和页面动作校验，用于定位问题。不记录对话正文、附件、输入值或密钥，也不会自动发送。</p>
+            </section>
+            <section class="form-section" id="backup-section" data-settings-section aria-labelledby="backup-title">
+              <div class="section-heading">
+                <span class="section-symbol"><i data-icon="folder"></i></span>
+                <div><h2 id="backup-title">备份迁移 <span class="section-badge">本地 JSON</span></h2><p>导出或恢复外观、话题、模板与历史整理；也可打包迁移选中会话和图片。</p></div>
+              </div>
+              <fieldset class="backup-panel" id="preferences-backup">
+                <div class="backup-panel-head">
+                  <div><strong>偏好备份与恢复</strong><small>包含外观、话题、提示词模板及历史分组、置顶和自定义标题。不含密钥、登录态、权限、插件、对话与图片。</small></div>
+                  <div class="backup-panel-actions">
+                    <button class="inline-action" type="button" data-export><i data-icon="download"></i>导出偏好</button>
+                    <button class="inline-action" type="button" data-import><i data-icon="folder-input"></i>选择文件并预览</button>
+                    <input type="file" accept=".json" hidden />
+                  </div>
+                </div>
+                <output role="status"></output>
+                <div data-preview></div>
+              </fieldset>
+              <div id="archive-controls"></div>
+            </section>
+            <section class="form-section" id="diagnostics-section" data-settings-section aria-labelledby="diagnostics-title">
+              <div class="section-heading">
+                <span class="section-symbol"><i data-icon="file"></i></span>
+                <div><h2 id="diagnostics-title">诊断日志 <span class="section-badge">本地 · 7 天</span></h2><p>记录请求阶段、耗时、错误类型和页面动作校验；不记录对话正文、附件、输入值或密钥。</p></div>
+              </div>
+              <div class="diagnostic-panel">
                 <p id="diagnostic-status" role="status">正在读取日志状态…</p>
                 <div class="diagnostic-actions">
                   <button id="export-diagnostics" class="inline-action" type="button"><i data-icon="download"></i>导出今天全部诊断日志</button>
-                  <button id="flush-diagnostics" class="inline-action" type="button">重试保存 / 刷新状态</button>
+                  <button id="flush-diagnostics" class="inline-action" type="button"><i data-icon="regenerate"></i>重试保存 / 刷新状态</button>
                 </div>
                 <p class="hint">按北京时间导出今天所有对话的排障记录。更换文件夹不会迁移旧日志；未选择文件夹时产生的记录仅在浏览器暂存。</p>
                 <p id="diagnostic-feedback" class="inline-feedback" role="status" hidden></p>
@@ -483,7 +516,8 @@
                 </select>
                 <p id="agent-approval-description" class="hint" role="status">常规浏览操作直接执行；提交、删除、上传等操作会先请你确认。</p>
               </div>
-              <div class="agent-budget-settings">
+              <details class="settings-details agent-budget-settings">
+                <summary>任务步数与时长<i data-icon="chevron-down"></i></summary>
                 <div class="field-row">
                   <div class="field">
                     <label for="agent-max-steps">任务总步数</label>
@@ -507,7 +541,7 @@
                   </div>
                 </div>
                 <p id="agent-budget-description" class="hint">新任务或继续任务时生效。“不限制”取消任务总预算，单次请求超时、无进展检测与停止功能仍然有效。</p>
-              </div>
+              </details>
               <div class="agent-site-heading"><strong>已授权站点</strong><span>撤销后不再允许新的页面动作</span></div>
               <div id="agent-site-list" class="agent-site-list"></div>
               <div id="agent-settings-feedback" class="inline-feedback" role="status" hidden></div>
@@ -530,17 +564,22 @@
               <span class="section-symbol"><i data-icon="history"></i></span>
               <div><h2 id="update-title">版本更新</h2><p>当前版本 <strong id="extension-installed-version"></strong></p></div>
             </div>
+            <div class="update-source-row">
+              <label for="extension-update-source">下载与更新源</label>
+              <select id="extension-update-source" aria-label="下载与更新源">
+                <option value="gitee">Gitee 国内源（默认，免代理）</option>
+                <option value="github">GitHub 官方源</option>
+              </select>
+            </div>
             <div class="update-actions">
               <button id="check-extension-update" class="button button-primary" type="button">检查更新</button>
               <button id="install-extension-update" class="button button-primary" type="button" hidden>更新并重启</button>
-              <button id="bind-extension-directory" class="button button-secondary" type="button" hidden>绑定扩展目录</button>
               <a id="download-extension-update" class="button button-secondary" target="_blank" rel="noopener noreferrer" hidden>下载 ZIP</a>
             </div>
-            <p id="extension-directory-status" class="update-directory-status" hidden></p>
             <p id="extension-update-status" class="inline-feedback" role="status" hidden></p>
             <div class="update-links">
-              <a id="extension-release-notes" href="https://github.com/persomLing/unk-ai/releases" target="_blank" rel="noopener noreferrer">发布记录</a>
-              <a href="https://github.com/persomLing/unk-ai" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+              <a id="extension-release-notes" href="https://gitee.com/xqw-code/unk-ai/releases" target="_blank" rel="noopener noreferrer">发布记录</a>
+              <a id="extension-repo-link" href="https://gitee.com/xqw-code/unk-ai" target="_blank" rel="noopener noreferrer">Gitee 仓库</a>
             </div>
           </section>
 

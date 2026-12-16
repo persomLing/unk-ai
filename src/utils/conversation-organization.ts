@@ -8,11 +8,22 @@ export interface ConversationOrganization {
   preferences: { view: 'groups' | 'all'; collapsed: string[] };
 }
 
+export interface OrganizationFileStore {
+  read(): Promise<ConversationOrganization | null>;
+  write(snapshot: ConversationOrganization): Promise<boolean>;
+}
+
+export interface OrganizationSyncResult {
+  snapshot: ConversationOrganization;
+  action: 'noop' | 'restored-from-file' | 'written-to-file';
+}
+
 type OrganizationListener = (snapshot: ConversationOrganization) => unknown;
 interface OrganizationOptions {
   storage?: Pick<chrome.storage.StorageArea, 'get' | 'set'>;
   storageChanges?: Pick<typeof chrome.storage.onChanged, 'addListener' | 'removeListener'>;
   locks?: Pick<LockManager, 'request'>;
+  fileStore?: OrganizationFileStore | null;
   now?: () => string;
   randomId?: () => string;
   timeoutMs?: number;
@@ -22,7 +33,7 @@ import { awaitWithAbort } from './abortable.ts';
 
 export const CONVERSATION_ORGANIZATION_KEY = 'conversationOrganization';
 export const CONVERSATION_ORGANIZATION_VERSION = 1;
-const ORGANIZATION_LOCK = 'unk-ai-conversation-organization';
+export const ORGANIZATION_LOCK = 'unk-ai-conversation-organization';
 const DEFAULT_TIMEOUT_MS = 5000;
 const UNSAFE_IDS = new Set(['__proto__', 'prototype', 'constructor']);
 
@@ -76,6 +87,31 @@ function emptySnapshot(): ConversationOrganization {
     titles: {},
     preferences: { view: 'groups', collapsed: [] },
   };
+}
+
+export function hasOrganizationData(snapshot: ConversationOrganization): boolean {
+  return (
+    snapshot.groups.length > 0
+    || Object.keys(snapshot.assignments).length > 0
+    || Object.keys(snapshot.titles).length > 0
+    || (snapshot.pinned?.length ?? 0) > 0
+  );
+}
+
+function sameOrganizationContent(a: ConversationOrganization, b: ConversationOrganization): boolean {
+  return JSON.stringify({
+    groups: a.groups,
+    assignments: a.assignments,
+    titles: a.titles,
+    pinned: a.pinned ?? [],
+    preferences: a.preferences,
+  }) === JSON.stringify({
+    groups: b.groups,
+    assignments: b.assignments,
+    titles: b.titles,
+    pinned: b.pinned ?? [],
+    preferences: b.preferences,
+  });
 }
 
 /** Missing pre-feature metadata is valid; damaged or newer records are not reset. */
@@ -143,6 +179,7 @@ export function createConversationOrganizationStore({
   storage = globalThis.chrome?.storage?.local,
   storageChanges = globalThis.chrome?.storage?.onChanged,
   locks = globalThis.navigator?.locks,
+  fileStore = null,
   now = () => new Date().toISOString(),
   randomId = () => globalThis.crypto.randomUUID(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -176,7 +213,7 @@ export function createConversationOrganizationStore({
     return normalizeConversationOrganization(result?.[CONVERSATION_ORGANIZATION_KEY]);
   }
 
-  function command(operation: (current: ConversationOrganization, signal: AbortSignal) => ConversationOrganization | Promise<ConversationOrganization>): Promise<ConversationOrganization> {
+  function command<T>(operation: (current: ConversationOrganization, signal: AbortSignal) => T | Promise<T>): Promise<T> {
     if (lifetime.signal.aborted) return Promise.reject(disposedError());
     const controller = new AbortController();
     const cancel = () => controller.abort(disposedError());
@@ -192,7 +229,7 @@ export function createConversationOrganizationStore({
     };
     const pending = queue.catch(() => {}).then(() => {
       guard(controller.signal);
-      return locks?.request ? locks.request(ORGANIZATION_LOCK, run) as Promise<ConversationOrganization> : run();
+      return locks?.request ? locks.request(ORGANIZATION_LOCK, run) as Promise<T> : run();
     });
     // Keep the real work in the queue and inside the lock after a waiting caller
     // times out. The next mutation must read after the earlier set has settled.
@@ -201,6 +238,57 @@ export function createConversationOrganizationStore({
       clearTimeout(timer);
       lifetime.signal.removeEventListener('abort', cancel);
     });
+  }
+
+  async function reconcileWithFile(
+    current: ConversationOrganization,
+    signal: AbortSignal,
+    { preferFile = false }: { preferFile?: boolean } = {},
+  ): Promise<OrganizationSyncResult> {
+    if (!fileStore) return { snapshot: current, action: 'noop' };
+    let fileSnapshot: ConversationOrganization | null;
+    try {
+      fileSnapshot = await fileStore.read();
+    } catch {
+      return { snapshot: current, action: 'noop' };
+    }
+    guard(signal);
+    if (fileSnapshot === null) {
+      if (hasOrganizationData(current) || current.revision > 0) {
+        const wrote = await fileStore.write(current).catch(() => false);
+        return { snapshot: current, action: wrote ? 'written-to-file' : 'noop' };
+      }
+      return { snapshot: current, action: 'noop' };
+    }
+    if (sameOrganizationContent(current, fileSnapshot)) {
+      if (fileSnapshot.revision > current.revision) {
+        guard(signal);
+        await storage!.set({ [CONVERSATION_ORGANIZATION_KEY]: fileSnapshot });
+        guard(signal);
+        publish(fileSnapshot);
+        return { snapshot: fileSnapshot, action: 'noop' };
+      }
+      return { snapshot: current, action: 'noop' };
+    }
+    const shouldRestore = preferFile
+      || (!hasOrganizationData(current) && hasOrganizationData(fileSnapshot))
+      || fileSnapshot.revision > current.revision;
+    if (shouldRestore) {
+      const nextRevision = fileSnapshot.revision > current.revision
+        ? fileSnapshot.revision
+        : Math.min(Number.MAX_SAFE_INTEGER, current.revision + 1);
+      const restored = structuredClone({ ...fileSnapshot, revision: nextRevision });
+      guard(signal);
+      await storage!.set({ [CONVERSATION_ORGANIZATION_KEY]: restored });
+      guard(signal);
+      if (nextRevision !== fileSnapshot.revision) {
+        await fileStore.write(restored).catch(() => false);
+      }
+      publish(restored);
+      return { snapshot: restored, action: 'restored-from-file' };
+    }
+    const wrote = await fileStore.write(current).catch(() => false);
+    return { snapshot: current, action: wrote ? 'written-to-file' : 'noop' };
   }
 
   function mutate(change: (snapshot: ConversationOrganization) => boolean): Promise<ConversationOrganization> {
@@ -213,6 +301,9 @@ export function createConversationOrganizationStore({
       guard(signal);
       await storage!.set({ [CONVERSATION_ORGANIZATION_KEY]: next });
       guard(signal);
+      if (fileStore) {
+        await fileStore.write(next).catch(() => false);
+      }
       publish(next);
       return structuredClone(next);
     });
@@ -239,11 +330,17 @@ export function createConversationOrganizationStore({
   storageChanges?.addListener?.(onStorageChange);
 
   return Object.freeze({
-    read: () => command(current => {
+    read: () => command(async (current, signal) => {
+      const { snapshot } = await reconcileWithFile(current, signal, { preferFile: false });
       // A delayed change event must not downgrade a snapshot already returned
       // by an explicit refresh, even before this instance has written anything.
-      publishedRevision = Math.max(publishedRevision, current.revision);
-      return current;
+      publishedRevision = Math.max(publishedRevision, snapshot.revision);
+      return snapshot;
+    }),
+    syncWithFile: ({ preferFile = false }: { preferFile?: boolean } = {}) => command(async (current, signal) => {
+      const result = await reconcileWithFile(current, signal, { preferFile });
+      publishedRevision = Math.max(publishedRevision, result.snapshot.revision);
+      return result;
     }),
     createGroup(displayName: string) {
       return mutate(snapshot => {

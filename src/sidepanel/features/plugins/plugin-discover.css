@@ -70,6 +70,17 @@
   font-size: 12.5px;
 }
 
+.plugin-discover-source {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
 .plugin-discover-search:focus-visible {
   outline: 2px solid var(--teal);
   outline-offset: 1px;

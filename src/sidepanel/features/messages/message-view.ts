@@ -277,6 +277,7 @@ function userMessageMarkup(message: RenderedMessage) {
   const quoteBundle = message.selection?.sourceVersion === 2 ? articleQuotes(message.selection) : [];
   const selection = userSelectionCardsMarkup(message, { quoteBundle });
   const actions = `<div class="user-message-actions" role="group" aria-label="提问操作">
+    <button class="user-action-btn" data-action="message-tools" type="button" title="分支、收藏与记忆" aria-label="提问更多操作">${icon('ellipsis')}</button>
     <button class="user-action-btn" data-action="rewind" data-message-id="${message.id}" type="button" aria-label="回退并重新编辑" title="回退到此提问并编辑">
       ${icon('rewind')}
     </button>
@@ -434,6 +435,7 @@ function assistantParts(message: RenderedMessage, { showSuggestions = false, fra
     actions: `<div class="message-actions"${status === 'streaming' ? ' inert' : ''}>
       <button class="icon-button" data-action="copy" type="button" aria-label="复制回答" title="选择复制格式" aria-haspopup="menu" aria-expanded="false">${icon('copy')}</button>
       ${assistantRetryActionsMarkup(message, { frameActions })}
+      <button class="icon-button" data-action="message-tools" type="button" title="分支、收藏与记忆" aria-label="回复更多操作">${icon('ellipsis')}</button>
       ${reportMenuId ? `
         <button class="fund-report-export" type="button" popovertarget="${reportMenuId}">${icon('download')}导出研报${icon('chevron-up')}</button>
         <div id="${reportMenuId}" class="fund-report-export-options ui-popover" popover="auto" role="group" aria-label="研报导出格式">

@@ -236,6 +236,7 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
     save: conversation => conversationSaver.schedule(conversation),
     onEvent: event => emit(event.type === 'settled' ? { ...event, type: 'compression-settled' } : event) });
   const chatService = createChatService({ repository, runner, modelGateway, contextAssembler, now: nowMs, recordDiagnostic,
+    validateMemory: ports.validateMemory,
     replyPolicyFor: textOnly ? () => ({ suggestions: false }) : videoNotes.replyPolicy,
     suggestionsEnabled,
     compress: textOnly ? undefined : contextService.compress,

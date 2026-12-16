@@ -64,7 +64,7 @@ async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
-function decodeImage(dataUrl: string) {
+export function decodeImage(dataUrl: string, { verifyHeader = false } = {}) {
   const matched = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([a-z0-9+/=\s]+)$/i.exec(String(dataUrl || ''));
   if (!matched) throw new Error('图片数据格式无效。');
   const encoded = matched[2]!.replace(/\s/g, '');
@@ -73,6 +73,12 @@ function decodeImage(dataUrl: string) {
   try { binary = atob(encoded); } catch { throw new Error('图片 Base64 数据已损坏。'); }
   if (!binary.length || binary.length > MAX_IMAGE_BYTES) throw new Error('本地图片为空或超过 8 MiB。');
   const mime = matched[1]!.toLowerCase().replace('image/jpg', 'image/jpeg');
+  const header = binary.slice(0, 16);
+  const valid = mime === 'image/png' ? header.startsWith('\x89PNG\r\n\x1a\n')
+    : mime === 'image/jpeg' ? header.startsWith('\xff\xd8\xff')
+      : mime === 'image/gif' ? /^GIF8[79]a/.test(header)
+        : header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP';
+  if (verifyHeader && !valid) throw new Error('图片内容与格式声明不匹配。');
   return { mime, bytes: Uint8Array.from(binary, character => character.charCodeAt(0)) };
 }
 

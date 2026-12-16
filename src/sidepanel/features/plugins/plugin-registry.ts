@@ -3,12 +3,25 @@ import type { PluginManifest, PluginPermission } from '../../../types/plugin-sdk
 import type { PluginCompatibility } from '../../../types/domain.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { MAX_MANUAL_BYTES, normalizeManualText } from '../../core/manual-preview.ts';
+import {
+  DEFAULT_MIRROR_SOURCE,
+  PLUGIN_REPOS,
+  isTrustedGiteeHost,
+  normalizeMirrorSource,
+  pluginRegistryRepoFor,
+  pluginRegistryUrlsFor,
+  readMirrorSource,
+  saveMirrorSource,
+  type MirrorSource,
+} from '../../../utils/mirror-source.ts';
 import { validPluginId } from './plugin-context.ts';
 import { resolvePluginCompatibility } from './plugin-compatibility.ts';
 import { MAX_ZIP_BYTES, compareSemver } from './plugin-package.ts';
 
-export const DEFAULT_PLUGIN_REGISTRY_REPO = 'persomLing/unk-ai-plugins';
+export const DEFAULT_PLUGIN_REGISTRY_REPO = PLUGIN_REPOS.github;
 export const DEFAULT_PLUGIN_REGISTRY_URL = `https://raw.githubusercontent.com/${DEFAULT_PLUGIN_REGISTRY_REPO}/main/registry.json`;
+export const GITEE_PLUGIN_REGISTRY_REPO = PLUGIN_REPOS.gitee;
+export const GITEE_PLUGIN_REGISTRY_URL = pluginRegistryUrlsFor('gitee')[0]!;
 export const REGISTRY_MAX_BYTES = 512 * 1024;
 
 const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
@@ -59,6 +72,9 @@ export function registryCompatibilityMatches(entry: Pick<RegistryPluginEntry, 'c
 
 export interface PluginRegistryClient {
   readonly repository: string;
+  getSource?: () => MirrorSource;
+  getRepository?: (source?: MirrorSource) => string;
+  setSource?: (source: MirrorSource) => Promise<void>;
   fetchCatalog(signal?: AbortSignal): Promise<PluginRegistryDocument>;
   downloadPackage(entry: RegistryPluginEntry, signal?: AbortSignal): Promise<{ name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }>;
   fetchManual(entry: RegistryPluginEntry, signal?: AbortSignal): Promise<string | null>;
@@ -103,7 +119,35 @@ export function isHostVersionCompatible(hostVersion: string | undefined, minHost
   return compareSemver(hostVersion, minHostVersion) >= 0;
 }
 
-export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
+function resolveGiteeDownloadUrl(rawUrl: string): string | null {
+  const giteeDownloadPrefix = `https://gitee.com/${GITEE_PLUGIN_REGISTRY_REPO}/releases/download/`;
+  const giteeAttachPrefix = `https://gitee.com/${GITEE_PLUGIN_REGISTRY_REPO}/attach_files/`;
+  if ((rawUrl.startsWith(giteeDownloadPrefix) || rawUrl.startsWith(giteeAttachPrefix)) && rawUrl.endsWith('.zip')) {
+    return rawUrl;
+  }
+  const githubDownloadPrefix = `https://github.com/${DEFAULT_PLUGIN_REGISTRY_REPO}/releases/download/`;
+  if (rawUrl.startsWith(githubDownloadPrefix) && rawUrl.endsWith('.zip')) {
+    return `${giteeDownloadPrefix}${rawUrl.slice(githubDownloadPrefix.length)}`;
+  }
+  return null;
+}
+
+function resolveGiteeManualUrl(rawUrl: string): string | null {
+  const giteeRawPrefix = `https://gitee.com/${GITEE_PLUGIN_REGISTRY_REPO}/raw/`;
+  if (rawUrl.startsWith(giteeRawPrefix)) {
+    return rawUrl;
+  }
+  const githubRawPrefix = `https://raw.githubusercontent.com/${DEFAULT_PLUGIN_REGISTRY_REPO}/`;
+  if (rawUrl.startsWith(githubRawPrefix)) {
+    return `${giteeRawPrefix}${rawUrl.slice(githubRawPrefix.length)}`;
+  }
+  return null;
+}
+
+export function parsePluginRegistry(
+  raw: unknown,
+  { source = 'github' }: { source?: MirrorSource } = {},
+): PluginRegistryDocument {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('插件仓库索引格式无效。');
   }
@@ -111,15 +155,24 @@ export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
   if (doc.schemaVersion !== 1 || typeof doc.repository !== 'string' || !REPO_PATTERN.test(doc.repository) || !Array.isArray(doc.plugins)) {
     throw new Error('插件仓库索引版本或仓库标识不受支持。');
   }
-  const repository = doc.repository;
-  const expectedDownloadPrefix = `https://github.com/${repository}/releases/download/`;
-  const expectedManualPrefix = `https://raw.githubusercontent.com/${repository}/`;
+  const declaredRepo = doc.repository;
+  if (source === 'gitee' && declaredRepo !== GITEE_PLUGIN_REGISTRY_REPO && declaredRepo !== DEFAULT_PLUGIN_REGISTRY_REPO) {
+    throw new Error('插件仓库索引版本或仓库标识不受支持。');
+  }
+  const repository = source === 'gitee' ? GITEE_PLUGIN_REGISTRY_REPO : declaredRepo;
+  const expectedDownloadPrefix = `https://github.com/${declaredRepo}/releases/download/`;
+  const expectedManualPrefix = `https://raw.githubusercontent.com/${declaredRepo}/`;
 
   const plugins: RegistryPluginEntry[] = [];
   const seenIds = new Set<string>();
   for (const item of doc.plugins) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
+    const resolvedDownloadUrl = typeof entry.downloadUrl === 'string'
+      ? (source === 'gitee'
+          ? resolveGiteeDownloadUrl(entry.downloadUrl)
+          : (entry.downloadUrl.startsWith(expectedDownloadPrefix) && entry.downloadUrl.endsWith('.zip') ? entry.downloadUrl : null))
+      : null;
     if (
       typeof entry.id !== 'string' || !validPluginId(entry.id) || seenIds.has(entry.id)
       || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 24
@@ -130,7 +183,7 @@ export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
       || typeof entry.icon !== 'string' || !/^[a-z][a-z0-9-]{0,40}$/.test(entry.icon)
       || !Array.isArray(entry.permissions)
       || entry.permissions.some(p => typeof p !== 'string' || !Object.hasOwn(PLUGIN_PERMISSIONS, p))
-      || typeof entry.downloadUrl !== 'string' || !entry.downloadUrl.startsWith(expectedDownloadPrefix) || !entry.downloadUrl.endsWith('.zip')
+      || !resolvedDownloadUrl
       || !Number.isSafeInteger(entry.size) || (entry.size as number) < 1 || (entry.size as number) > MAX_ZIP_BYTES
       || typeof entry.sha256 !== 'string' || !SHA256_PATTERN.test(entry.sha256)
     ) {
@@ -139,8 +192,18 @@ export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
     if (entry.slashCommand !== undefined && (typeof entry.slashCommand !== 'string' || !/^\/[a-z][a-z0-9-]{0,30}$/.test(entry.slashCommand))) {
       throw new Error(`插件索引条目「${entry.id}」斜杠命令无效。`);
     }
-    if (entry.manualUrl !== undefined && (typeof entry.manualUrl !== 'string' || !entry.manualUrl.startsWith(expectedManualPrefix))) {
-      throw new Error(`插件索引条目「${entry.id}」操作手册地址不受信任。`);
+    let resolvedManualUrl: string | undefined;
+    if (entry.manualUrl !== undefined) {
+      if (typeof entry.manualUrl !== 'string') {
+        throw new Error(`插件索引条目「${entry.id}」操作手册地址不受信任。`);
+      }
+      const mapped = source === 'gitee'
+        ? resolveGiteeManualUrl(entry.manualUrl)
+        : (entry.manualUrl.startsWith(expectedManualPrefix) ? entry.manualUrl : null);
+      if (!mapped) {
+        throw new Error(`插件索引条目「${entry.id}」操作手册地址不受信任。`);
+      }
+      resolvedManualUrl = mapped;
     }
     let compatibility: Required<PluginCompatibility>;
     try { compatibility = resolvePluginCompatibility(entry.compatibility); }
@@ -159,8 +222,8 @@ export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
       ...(typeof entry.slashCommand === 'string' ? { slashCommand: entry.slashCommand } : {}),
       compatibility,
       permissions: Object.freeze([...new Set(entry.permissions as PluginPermission[])]),
-      ...(typeof entry.manualUrl === 'string' ? { manualUrl: entry.manualUrl } : {}),
-      downloadUrl: entry.downloadUrl,
+      ...(resolvedManualUrl ? { manualUrl: resolvedManualUrl } : {}),
+      downloadUrl: resolvedDownloadUrl,
       size: entry.size as number,
       sha256: entry.sha256.toLowerCase(),
       publishedAt: typeof entry.publishedAt === 'string' ? entry.publishedAt : '',
@@ -188,34 +251,58 @@ export function filterRegistryPlugins(plugins: readonly RegistryPluginEntry[], q
   });
 }
 
+function detectRegistrySourceFromUrl(rawUrl: string): MirrorSource {
+  const parsedUrl = new URL(rawUrl);
+  if (parsedUrl.protocol === 'https:' && isTrustedGiteeHost(parsedUrl.hostname)) {
+    return 'gitee';
+  }
+  if (parsedUrl.origin === 'https://raw.githubusercontent.com') {
+    return 'github';
+  }
+  throw new Error('插件市场仅支持从 Gitee 或 GitHub 仓库索引读取。');
+}
+
 export async function fetchPluginRegistry({
-  url = DEFAULT_PLUGIN_REGISTRY_URL,
+  url,
+  source,
   fetchImpl = fetch,
   signal,
-}: { url?: string; fetchImpl?: typeof fetch; signal?: AbortSignal } = {}): Promise<PluginRegistryDocument> {
-  const parsedUrl = new URL(url);
-  if (parsedUrl.origin !== 'https://raw.githubusercontent.com') {
-    throw new Error('插件市场仅支持从 GitHub 仓库索引读取。');
-  }
+}: { url?: string; source?: MirrorSource; fetchImpl?: typeof fetch; signal?: AbortSignal } = {}): Promise<PluginRegistryDocument> {
+  const activeSource: MirrorSource = url ? detectRegistrySourceFromUrl(url) : (source ?? 'github');
+  const candidates = url ? [url] : pluginRegistryUrlsFor(activeSource);
   const requestSignal = AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]);
-  const response = await awaitWithAbort(fetchImpl(url, {
-    signal: requestSignal,
-    credentials: 'omit',
-    redirect: 'error',
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  }), requestSignal);
-  if (!response.ok) {
-    throw new Error(`获取插件仓库索引失败（HTTP ${response.status}）。`);
+
+  let lastStatus = 0;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidateUrl = candidates[i]!;
+    const response = await awaitWithAbort(fetchImpl(candidateUrl, {
+      signal: requestSignal,
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    }), requestSignal);
+    if (response.ok) {
+      const bytes = await readBoundedBytes(response, REGISTRY_MAX_BYTES, requestSignal, '插件仓库索引大小超出限制。');
+      let raw: unknown;
+      try {
+        raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      } catch {
+        throw new Error('插件仓库索引 JSON 解析失败。');
+      }
+      return parsePluginRegistry(raw, { source: activeSource });
+    }
+    lastStatus = response.status;
+    if (activeSource === 'gitee' && response.status === 404 && i + 1 < candidates.length) {
+      continue;
+    }
+    break;
   }
-  const bytes = await readBoundedBytes(response, REGISTRY_MAX_BYTES, requestSignal, '插件仓库索引大小超出限制。');
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    throw new Error('插件仓库索引 JSON 解析失败。');
+
+  if (activeSource === 'gitee' && (lastStatus === 403 || lastStatus === 404)) {
+    throw new Error(`Gitee 插件仓库暂不可访问（HTTP ${lastStatus}）：请确认仓库已公开且存在 registry.json，或切换为 GitHub 源。`);
   }
-  return parsePluginRegistry(raw);
+  throw new Error(`获取插件仓库索引失败（HTTP ${lastStatus}）。`);
 }
 
 export async function downloadRegistryPluginZip(
@@ -223,13 +310,17 @@ export async function downloadRegistryPluginZip(
   { fetchImpl = fetch, signal }: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<{ name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }> {
   const requestSignal = AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]);
+  const isGitee = isTrustedGiteeHost(new URL(entry.downloadUrl).hostname);
   const response = await awaitWithAbort(fetchImpl(entry.downloadUrl, {
     signal: requestSignal,
     credentials: 'omit',
     cache: 'no-store',
   }), requestSignal);
   const location = new URL(response.url || entry.downloadUrl);
-  if (!response.ok || (!DOWNLOAD_REDIRECT_ORIGINS.has(location.origin) && location.href !== entry.downloadUrl)) {
+  const trusted = isGitee
+    ? location.protocol === 'https:' && isTrustedGiteeHost(location.hostname)
+    : DOWNLOAD_REDIRECT_ORIGINS.has(location.origin) || location.href === entry.downloadUrl;
+  if (!response.ok || !trusted) {
     throw new Error(`下载插件「${entry.name}」失败（HTTP ${response.status} 或来源不受信任）。`);
   }
   const bytes = await readBoundedBytes(response, entry.size, requestSignal, `插件「${entry.name}」压缩包大小超出声明限制。`);
@@ -252,8 +343,9 @@ export async function fetchRegistryPluginManual(
 ): Promise<string | null> {
   if (!entry.manualUrl) return null;
   const parsedUrl = new URL(entry.manualUrl);
-  if (parsedUrl.origin !== 'https://raw.githubusercontent.com') {
-    throw new Error('插件操作手册仅支持从 GitHub 仓库读取。');
+  const isGitee = parsedUrl.protocol === 'https:' && isTrustedGiteeHost(parsedUrl.hostname);
+  if (!isGitee && parsedUrl.origin !== 'https://raw.githubusercontent.com') {
+    throw new Error('插件操作手册仅支持从 Gitee 或 GitHub 仓库读取。');
   }
   const requestSignal = AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]);
   const response = await awaitWithAbort(fetchImpl(entry.manualUrl, {
@@ -270,13 +362,38 @@ export async function fetchRegistryPluginManual(
 }
 
 export function createDefaultPluginRegistryClient({
-  repository = DEFAULT_PLUGIN_REGISTRY_REPO,
-  registryUrl = DEFAULT_PLUGIN_REGISTRY_URL,
+  source,
+  repository,
+  registryUrl,
   fetchImpl = fetch,
-}: { repository?: string; registryUrl?: string; fetchImpl?: typeof fetch } = {}): PluginRegistryClient {
+  storage,
+}: {
+  source?: MirrorSource;
+  repository?: string;
+  registryUrl?: string;
+  fetchImpl?: typeof fetch;
+  storage?: Pick<chrome.storage.StorageArea, 'get' | 'set'>;
+} = {}): PluginRegistryClient {
+  let activeSource: MirrorSource = source ?? DEFAULT_MIRROR_SOURCE;
+  const lockedToExplicit = source !== undefined || registryUrl !== undefined;
+
   const client: PluginRegistryClient = {
-    repository,
-    fetchCatalog: (signal?: AbortSignal) => fetchPluginRegistry({ url: registryUrl, fetchImpl, signal }),
+    get repository() {
+      return repository ?? pluginRegistryRepoFor(activeSource);
+    },
+    getSource: () => activeSource,
+    getRepository: (target = activeSource) => pluginRegistryRepoFor(target),
+    async setSource(next: MirrorSource) {
+      activeSource = normalizeMirrorSource(next);
+      await saveMirrorSource(activeSource, storage);
+    },
+    async fetchCatalog(signal?: AbortSignal) {
+      if (!lockedToExplicit) {
+        activeSource = await readMirrorSource(storage);
+      }
+      const explicitUrl = registryUrl && activeSource === source ? registryUrl : undefined;
+      return fetchPluginRegistry({ url: explicitUrl, source: activeSource, fetchImpl, signal });
+    },
     downloadPackage: (entry: RegistryPluginEntry, signal?: AbortSignal) => downloadRegistryPluginZip(entry, { fetchImpl, signal }),
     fetchManual: (entry: RegistryPluginEntry, signal?: AbortSignal) => fetchRegistryPluginManual(entry, { fetchImpl, signal }),
   };

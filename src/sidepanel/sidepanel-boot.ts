@@ -302,6 +302,7 @@ export interface SidepanelTeardown {
   accountLoginModal?: Disposable | null;
   historySidebar?: Disposable | null;
   conversationOrganization?: Disposable;
+  localUserDataSync?: Disposable;
   messageCopy?: Disposable;
   conversationExport?: Disposable;
   visualPreparation?: { cancel(): unknown };
@@ -324,7 +325,7 @@ export function disposeSidepanel({
   selectionChatSessions, imagePreview, textPreview, pastedText, sourceIcons, conversationExportMenu,
   diagnosticExporter, removeRuntimeDiagnostics, flushDiagnostics, enhancePageReading, networkReadingClient,
   historyNavigation, historyLayout, onboardingCard, accountLoginModal, historySidebar,
-  conversationOrganization, messageCopy, conversationExport, visualPreparation, cancelPendingWindowLoad,
+  conversationOrganization, localUserDataSync, messageCopy, conversationExport, visualPreparation, cancelPendingWindowLoad,
   startupController, application, composition, selectionPoll, replyClock, conversationSaver,
   turnNavigator
 }: SidepanelTeardown): void {
@@ -373,6 +374,7 @@ export function disposeSidepanel({
   if (typeof accountLoginModal !== 'undefined') accountLoginModal?.dispose();
   if (typeof historySidebar !== 'undefined') historySidebar?.dispose();
   if (typeof conversationOrganization !== 'undefined') conversationOrganization.dispose();
+  if (typeof localUserDataSync !== 'undefined') localUserDataSync.dispose();
   if (typeof messageCopy !== 'undefined') messageCopy.dispose();
   if (typeof conversationExport !== 'undefined') conversationExport.dispose();
   if (typeof visualPreparation !== 'undefined') visualPreparation.cancel();

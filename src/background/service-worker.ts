@@ -25,7 +25,8 @@ import { PAGE_VISUAL_MAX_EDGE, PAGE_VISUAL_TIMEOUT_MS } from '../utils/page-visu
 import videoFrameDecoderBundle from '../content/video-frame-decoder-entry.ts?worker&url';
 import { captureSiteResearchDiscovery } from '../utils/site-research.ts';
 import { assertPageTarget, pageTargetFields } from '../utils/page-target.ts';
-import { awaitWithAbort } from '../utils/abortable.ts';
+import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
+import { decodeTemplates, TEMPLATE_KEY } from '../utils/prompt-templates.ts';
 import { requestPublicResearchPage } from '../utils/public-research-request.ts';
 import { PAGE_SELECTION_ACTION_KEY, PAGE_SELECTION_ACTION_VERSION } from '../utils/selection.ts';
 import {
@@ -692,7 +693,8 @@ const CONTEXT_MENU_ACTIONS = Object.freeze({
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const actionKind = CONTEXT_MENU_ACTIONS[info.menuItemId as keyof typeof CONTEXT_MENU_ACTIONS];
+  const templateId = /^unk-template:([a-z0-9-]{1,64})$/i.exec(String(info.menuItemId))?.[1];
+  const actionKind = templateId ? 'template' : CONTEXT_MENU_ACTIONS[info.menuItemId as keyof typeof CONTEXT_MENU_ACTIONS];
   if (!actionKind || !tab?.id) return;
   void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
   let identity;
@@ -749,8 +751,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     selectedAt: new Date().toISOString(),
   };
   await chrome.storage.session.set({
-    pageSelection: selection,
+    ...(!templateId ? {pageSelection:selection} : {}),
     [PAGE_SELECTION_ACTION_KEY]: {
+      ...(templateId ? {templateId} : {}),
       version: PAGE_SELECTION_ACTION_VERSION,
       action: actionKind,
       requestId: crypto.randomUUID(),
@@ -772,8 +775,14 @@ chrome.runtime.onStartup.addListener(() => {
 // Installed extensions register their page observer as soon as possible. This
 // keeps the first selection working even before the side panel is opened.
 
+let menuGeneration=0;
+chrome.storage.onChanged?.addListener((changes,area)=>{
+  if(area==='local'&&changes[TEMPLATE_KEY])installSelectionMenu();
+});
 function installSelectionMenu() {
+  const generation=++menuGeneration;
   chrome.contextMenus.removeAll(() => {
+    if(generation!==menuGeneration)return;
     chrome.contextMenus.create({
       id: 'unk-ai-selection-root',
       title: 'UNK AI',
@@ -797,6 +806,13 @@ function installSelectionMenu() {
       title: '提炼核心要点',
       contexts: ['selection'],
     });
+    if (!chrome.storage.local?.get || !chrome.storage.onChanged) return;
+    void awaitWithTimeout(chrome.storage.local.get(TEMPLATE_KEY),{timeoutMs:3000}).then(data=>{
+      if(generation!==menuGeneration)return;
+      for(const item of decodeTemplates(data[TEMPLATE_KEY]))if(item.menu)chrome.contextMenus.create({
+        id:'unk-template:'+item.id,parentId:'unk-ai-selection-root',title:'模板 · '+item.title.replaceAll('%s','％s'),contexts:['selection'],
+      });
+    }).catch(()=>{ /* Built-in actions remain available. */ });
   });
 }
 

@@ -1,5 +1,6 @@
 import { verifyInstallDirectory } from '../../../options/unpacked-update.ts';
 import type { PluginManifest } from '../../../types/plugin-sdk.ts';
+import type { NativeHelperStatus } from '../../../utils/native-helper-client.ts';
 import {
   clearExtensionDirectoryHandle,
   isExtensionDirectoryPickerSupported,
@@ -8,6 +9,7 @@ import {
   readExtensionDirectoryHandle,
   writeExtensionDirectoryHandle,
 } from '../../../utils/extension-directory-store.ts';
+import { createNativeDirectoryHandle, probeNativeHelper } from '../../../utils/native-helper-client.ts';
 import { MAX_MANUAL_BYTES, isValidRelativeManualPath, normalizeManualText } from '../../core/manual-preview.ts';
 import { validPluginId } from './plugin-context.ts';
 import type { ParsedPluginPackage } from './plugin-package.ts';
@@ -58,6 +60,8 @@ interface RuntimeDirectoryOptions {
   pickDirectory?: () => Promise<FileSystemDirectoryHandle>;
   supported?: () => boolean;
   verifyDirectory?: (root: FileSystemDirectoryHandle, runtime: RuntimeApi) => Promise<void>;
+  probeHelper?: () => Promise<NativeHelperStatus | null>;
+  getHelperDirectory?: (displayName: string) => FileSystemDirectoryHandle;
   runtime?: RuntimeApi;
   now?: () => Date;
 }
@@ -156,26 +160,41 @@ async function writeInstalledIndex(
 }
 
 /** Verified read-write store for zero-build compiled plugins under `<extRoot>/plugins/`. */
-export function createPluginRuntimeDirectory({
-  readHandle = readExtensionDirectoryHandle,
-  writeHandle = writeExtensionDirectoryHandle,
-  clearHandle = clearExtensionDirectoryHandle,
-  pickDirectory = () => pickExtensionDirectory(),
-  supported = () => isExtensionDirectoryPickerSupported(),
-  verifyDirectory = verifyInstallDirectory,
-  runtime = globalThis.chrome?.runtime,
-  now = () => new Date(),
-}: RuntimeDirectoryOptions = {}) {
+export function createPluginRuntimeDirectory(options: RuntimeDirectoryOptions = {}) {
+  const {
+    readHandle = readExtensionDirectoryHandle,
+    writeHandle = writeExtensionDirectoryHandle,
+    clearHandle = clearExtensionDirectoryHandle,
+    pickDirectory = () => pickExtensionDirectory(),
+    supported = () => isExtensionDirectoryPickerSupported(),
+    verifyDirectory = verifyInstallDirectory,
+    probeHelper = options.readHandle ? async () => null : () => probeNativeHelper(),
+    getHelperDirectory = displayName => createNativeDirectoryHandle('extension', displayName),
+    runtime = globalThis.chrome?.runtime,
+    now = () => new Date(),
+  } = options;
   let cached: FileSystemDirectoryHandle | null = null;
   let verifiedHandle: FileSystemDirectoryHandle | null = null;
 
   async function currentHandle(): Promise<FileSystemDirectoryHandle | null> {
+    const helper = await probeHelper().catch(() => null);
+    if (helper) return getHelperDirectory(helper.extensionDir);
     const stored = await readHandle().catch(() => null);
     if (stored) cached = stored;
     return stored ?? cached;
   }
 
   async function info(): Promise<RuntimeDirectoryInfo> {
+    const helper = await probeHelper().catch(() => null);
+    if (helper) {
+      return {
+        supported: true,
+        configured: true,
+        granted: true,
+        permission: 'granted',
+        name: helper.extensionDir,
+      };
+    }
     if (!supported()) {
       return { supported: false, configured: false, granted: false, permission: 'unsupported', name: '' };
     }

@@ -184,6 +184,8 @@ interface SelectionImageCapture extends PageTarget {
 export interface SourceRange { version: 1; start: number; end: number; lines: number }
 
 interface DocumentAttachment extends AttachmentBase {
+  templateSource?: PageTarget;
+  memoryRef?: {version:1;id:string;group:string;source?:string;message?:string};
   type: 'document';
   sourceRange?: SourceRange;
   mime?: string;
@@ -387,7 +389,16 @@ interface ProviderEndpoints {
   webFetchEnabled: boolean;
 }
 
+export interface ModelRoute {
+  purposes?: string[];
+  version: 1;
+  id: string;
+  remote: string;
+  endpointUrl: string;
+  apiKey: string;
+}
 export interface ProviderConfig extends ProviderEndpoints {
+  routes?: ModelRoute[];
   version: 4;
   temperature?: string | number | null;
   contextLength: number | null;
@@ -401,6 +412,9 @@ export interface ProviderConfig extends ProviderEndpoints {
 
 /** A per-run profile records the effective selection, including private transport fields. */
 export interface RequestProfile extends ProviderEndpoints {
+  providerScope?: 'local' | 'account';
+  remoteModel?: string;
+  auxiliary?: ModelRoute[];
   model: string;
   temperature: number | null;
   contextLength: number;
@@ -409,7 +423,7 @@ export interface RequestProfile extends ProviderEndpoints {
   reasoningEffort: string;
   reasoningEfforts: string[];
   supportsVision: boolean | null;
-  imageProfile?: { model: string };
+  imageProfile?: { model: string; remoteModel?: string; endpointUrl?: string; apiKey?: string };
 }
 
 export type BackgroundAssistantSnapshot = Partial<AssistantSyncFields & Pick<Message, 'id' | 'role' | 'createdAt'>>;

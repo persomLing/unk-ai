@@ -3,7 +3,7 @@ import type { ConversationDirectoryHandle } from './local-directory.ts';
 import type { PendingConversationWrite, StageWriteOptions } from './conversation-outbox.ts';
 
 interface WaitOptions { timeoutMs?: number }
-interface SaveOptions extends StageWriteOptions, WaitOptions { signal?: AbortSignal }
+interface SaveOptions extends StageWriteOptions, WaitOptions { signal?: AbortSignal; directory?: ConversationDirectoryHandle }
 type DirectoryAtSubmission = ConversationDirectoryHandle | null;
 interface HistoryGuard {
   phase: 'waiting' | 'reading' | 'committing' | 'deleting' | 'syncing';
@@ -213,7 +213,7 @@ async function stageLocalConversation(conversation: Conversation, options?: Save
   const { signal } = options || {};
   signal?.throwIfAborted();
   const saved = normalize({ ...conversation, storage: 'local', syncStatus: 'synced', syncError: '' });
-  const target = await getConversationWriteTarget(saved.id) || await getConversationDirectoryHandle();
+  const target = await getConversationWriteTarget(saved.id) || options?.directory || await getConversationDirectoryHandle();
   signal?.throwIfAborted();
   // This transaction is the required save boundary. It must never wait for a
   // disk writer or the Web Lock that protects that writer.
@@ -371,7 +371,7 @@ export async function retryPendingConversationWrites(options: WaitOptions & { pr
 export const initializeConversationSync = retryPendingConversationWrites;
 export const flushConversationWrites = retryPendingConversationWrites;
 
-export async function listSavedConversations() {
+export async function listHistoryRecords() {
   const directoryHandle = await getConversationDirectoryHandle();
   const records = await readAllConversationRecords({ directoryHandle });
   const combined = new Map(records.map((record) => [record.id, { ...record, syncDirectoryName: directoryHandle?.name || '' }]));
@@ -385,7 +385,11 @@ export async function listSavedConversations() {
     });
   }
   const deleted = new Set((await listConversationDeletions()).filter(record => record.state !== 'restored').map(record => record.id));
-  return [...combined.values()].filter(record => !deleted.has(record.id)).map(entry).sort((left, right) =>
+  return [...combined.values()].filter(record => !deleted.has(record.id));
+}
+
+export async function listSavedConversations() {
+  return (await listHistoryRecords()).map(entry).sort((left, right) =>
     String(right.updatedAt).localeCompare(String(left.updatedAt)) || String(left.id).localeCompare(String(right.id)));
 }
 
