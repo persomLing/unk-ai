@@ -1,0 +1,413 @@
+name: Sync to Gitee
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '**'
+  release:
+    types:
+      - published
+      - edited
+      - released
+  workflow_dispatch:
+    inputs:
+      sync_releases:
+        description: 'Sync GitHub Releases and assets to Gitee'
+        type: boolean
+        default: true
+
+concurrency:
+  group: sync-gitee-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Mirror branches, tags, and releases to Gitee
+        shell: bash
+        env:
+          GITEE_OWNER: xqw-code
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          SYNC_RELEASES: ${{ github.event_name != 'workflow_dispatch' || inputs.sync_releases }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import shutil
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.error
+          import urllib.request
+
+
+          GITEE_OWNER = os.environ["GITEE_OWNER"].strip()
+          GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "").strip()
+          GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+          GITHUB_REPOSITORY = os.environ["GITHUB_REPOSITORY"].strip()
+          REPO_NAME = os.environ["REPO_NAME"].strip()
+          SYNC_RELEASES = os.environ.get("SYNC_RELEASES", "true").strip().lower() == "true"
+
+
+          def scrub(text):
+              result = str(text)
+              for secret in (GITEE_TOKEN, GITHUB_TOKEN):
+                  if secret:
+                      result = result.replace(secret, "***")
+              return result
+
+
+          def api_request(url, method="GET", headers=None, data=None, timeout=60):
+              req_headers = {"User-Agent": "gitee-sync"}
+              if headers:
+                  req_headers.update(headers)
+              body_bytes = None
+              if data is not None:
+                  body_bytes = json.dumps(data).encode("utf-8")
+                  req_headers.setdefault("Content-Type", "application/json; charset=utf-8")
+              req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as resp:
+                      return resp.status, resp.read().decode("utf-8", errors="replace")
+              except urllib.error.HTTPError as err:
+                  raw = err.read().decode("utf-8", errors="replace") if err.fp else str(err)
+                  return err.code, raw
+
+
+          def run_cmd(cmd, env=None, check=True):
+              proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+              if check and proc.returncode != 0:
+                  out = scrub((proc.stdout or "") + "\n" + (proc.stderr or ""))
+                  raise RuntimeError(f"Command failed ({proc.returncode}): {' '.join(cmd)}\n{out}")
+              return proc
+
+
+          def write_askpass(path, username_value, token_env_name):
+              content = (
+                  "#!/bin/sh\n"
+                  'case "$1" in\n'
+                  f"  *Username*) printf '%s\\n' \"{username_value}\" ;;\n"
+                  f'  *) printf \'%s\\n\' "${token_env_name}" ;;\n'
+                  "esac\n"
+              )
+              with open(path, "w", encoding="utf-8", newline="\n") as f:
+                  f.write(content)
+              os.chmod(path, stat.S_IRWXU)
+
+
+          def fetch_github_releases():
+              releases = []
+              page = 1
+              headers = {
+                  "Authorization": f"Bearer {GITHUB_TOKEN}",
+                  "Accept": "application/vnd.github+json",
+              }
+              while True:
+                  url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases?per_page=100&page={page}"
+                  status, raw = api_request(url, headers=headers)
+                  if status != 200:
+                      raise RuntimeError(f"Failed to list GitHub releases ({status}): {scrub(raw)}")
+                  batch = json.loads(raw)
+                  if not batch:
+                      break
+                  releases.extend(r for r in batch if not r.get("draft"))
+                  if len(batch) < 100:
+                      break
+                  page += 1
+              releases.reverse()
+              return releases
+
+
+          def fetch_gitee_releases():
+              by_tag = {}
+              page = 1
+              headers = {"Authorization": f"Bearer {GITEE_TOKEN}"}
+              while True:
+                  url = f"https://gitee.com/api/v5/repos/{GITEE_OWNER}/{REPO_NAME}/releases?per_page=100&page={page}"
+                  status, raw = api_request(url, headers=headers)
+                  if status != 200:
+                      raise RuntimeError(f"Failed to list Gitee releases ({status}): {scrub(raw)}")
+                  batch = json.loads(raw)
+                  if not batch:
+                      break
+                  for rel in batch:
+                      tag = rel.get("tag_name")
+                      if tag:
+                          by_tag[tag] = rel
+                  if len(batch) < 100:
+                      break
+                  page += 1
+              return by_tag
+
+
+          def upload_gitee_asset(release_id, asset_path):
+              upload_url = (
+                  f"https://gitee.com/api/v5/repos/{GITEE_OWNER}/{REPO_NAME}"
+                  f"/releases/{release_id}/attach_files"
+              )
+              last_err = ""
+              for attempt in range(1, 4):
+                  proc = subprocess.run(
+                      [
+                          "curl",
+                          "-sS",
+                          "--max-time",
+                          "300",
+                          "-w",
+                          "\n%{http_code}",
+                          "-F",
+                          f"access_token={GITEE_TOKEN}",
+                          "-F",
+                          f"file=@{asset_path}",
+                          upload_url,
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+                  stdout = proc.stdout or ""
+                  lines = stdout.rsplit("\n", 1)
+                  body = lines[0] if len(lines) == 2 else stdout
+                  code = lines[1].strip() if len(lines) == 2 else ""
+                  if proc.returncode == 0 and code in ("200", "201"):
+                      return
+                  last_err = scrub(f"attempt={attempt} rc={proc.returncode} http={code} body={body} err={proc.stderr}")
+                  if attempt < 3 and (proc.returncode != 0 or code.startswith("5") or code == "429" or code == ""):
+                      time.sleep(3)
+                      continue
+                  break
+              raise RuntimeError(last_err)
+
+
+          def main():
+              if not GITEE_TOKEN:
+                  print("Error: GITEE_TOKEN secret is empty or not configured.", file=sys.stderr)
+                  sys.exit(1)
+              if not GITHUB_TOKEN:
+                  print("Error: GITHUB_TOKEN is missing.", file=sys.stderr)
+                  sys.exit(1)
+
+              gh_headers = {
+                  "Authorization": f"Bearer {GITHUB_TOKEN}",
+                  "Accept": "application/vnd.github+json",
+              }
+              gh_status, gh_raw = api_request(f"https://api.github.com/repos/{GITHUB_REPOSITORY}", headers=gh_headers)
+              if gh_status != 200:
+                  raise RuntimeError(f"Failed to read GitHub repo metadata ({gh_status}): {scrub(gh_raw)}")
+              gh_repo = json.loads(gh_raw)
+              is_private = bool(gh_repo.get("private", False))
+              description = (gh_repo.get("description") or "").strip()
+              homepage = (gh_repo.get("html_url") or "").strip()
+              default_branch = gh_repo.get("default_branch") or "main"
+
+              gitee_repo_url = f"https://gitee.com/api/v5/repos/{GITEE_OWNER}/{REPO_NAME}"
+              gt_status, gt_raw = api_request(gitee_repo_url, headers={"Authorization": f"Bearer {GITEE_TOKEN}"})
+              if gt_status == 404:
+                  print(f"Creating Gitee repository {GITEE_OWNER}/{REPO_NAME} (private={is_private})...")
+                  c_status, c_raw = api_request(
+                      "https://gitee.com/api/v5/user/repos",
+                      method="POST",
+                      data={
+                          "access_token": GITEE_TOKEN,
+                          "name": REPO_NAME,
+                          "path": REPO_NAME,
+                          "private": is_private,
+                          "auto_init": False,
+                          "description": description,
+                          "homepage": homepage,
+                      },
+                  )
+                  if c_status not in (200, 201):
+                      raise RuntimeError(f"Failed to create Gitee repo ({c_status}): {scrub(c_raw)}")
+              elif gt_status != 200:
+                  raise RuntimeError(f"Failed to inspect Gitee repo ({gt_status}): {scrub(gt_raw)}")
+
+              tmpdir = tempfile.mkdtemp(prefix="gitee-sync-")
+              errors = []
+              try:
+                  gh_askpass = os.path.join(tmpdir, "gh-askpass.sh")
+                  gt_askpass = os.path.join(tmpdir, "gt-askpass.sh")
+                  write_askpass(gh_askpass, "x-access-token", "GITHUB_TOKEN")
+                  write_askpass(gt_askpass, GITEE_OWNER, "GITEE_TOKEN")
+
+                  mirror_dir = os.path.join(tmpdir, "mirror.git")
+                  gh_env = os.environ.copy()
+                  gh_env["GIT_ASKPASS"] = gh_askpass
+                  gh_env["GIT_TERMINAL_PROMPT"] = "0"
+                  print(f"Cloning bare mirror from {GITHUB_REPOSITORY}...")
+                  run_cmd(["git", "clone", "--bare", f"https://github.com/{GITHUB_REPOSITORY}.git", mirror_dir], env=gh_env)
+
+                  heads = run_cmd(["git", "--git-dir", mirror_dir, "show-ref", "--heads"], check=False).stdout.strip()
+                  tags = run_cmd(["git", "--git-dir", mirror_dir, "show-ref", "--tags"], check=False).stdout.strip()
+                  refspecs = []
+                  if heads:
+                      refspecs.append("+refs/heads/*:refs/heads/*")
+                  if tags:
+                      refspecs.append("+refs/tags/*:refs/tags/*")
+
+                  if refspecs:
+                      gt_env = os.environ.copy()
+                      gt_env["GIT_ASKPASS"] = gt_askpass
+                      gt_env["GIT_TERMINAL_PROMPT"] = "0"
+                      print(f"Pushing {refspecs} to gitee.com/{GITEE_OWNER}/{REPO_NAME}...")
+                      run_cmd(
+                          [
+                              "git",
+                              "--git-dir",
+                              mirror_dir,
+                              "push",
+                              "--prune",
+                              f"https://gitee.com/{GITEE_OWNER}/{REPO_NAME}.git",
+                              *refspecs,
+                          ],
+                          env=gt_env,
+                      )
+
+                  p_status, p_raw = api_request(
+                      gitee_repo_url,
+                      method="PATCH",
+                      data={
+                          "access_token": GITEE_TOKEN,
+                          "name": REPO_NAME,
+                          "default_branch": default_branch,
+                      },
+                  )
+                  if p_status not in (200, 201):
+                      print(f"Warning: could not set Gitee default_branch to {default_branch} ({p_status}): {scrub(p_raw)}")
+
+                  if SYNC_RELEASES:
+                      gh_releases = fetch_github_releases()
+                      gt_releases = fetch_gitee_releases()
+                      print(f"Syncing {len(gh_releases)} GitHub release(s) to Gitee...")
+                      asset_dir = os.path.join(tmpdir, "assets")
+                      os.makedirs(asset_dir, exist_ok=True)
+                      synced_releases = 0
+                      uploaded_assets = 0
+
+                      for rel in gh_releases:
+                          tag_name = rel.get("tag_name") or ""
+                          if not tag_name:
+                              continue
+                          name = (rel.get("name") or "").strip() or tag_name
+                          body = (rel.get("body") or "").strip() or tag_name
+                          prerelease = bool(rel.get("prerelease", False))
+                          target_commitish = rel.get("target_commitish") or default_branch
+                          try:
+                              existing = gt_releases.get(tag_name)
+                              if existing is None:
+                                  payload = {
+                                      "access_token": GITEE_TOKEN,
+                                      "tag_name": tag_name,
+                                      "name": name,
+                                      "body": body,
+                                      "prerelease": prerelease,
+                                      "target_commitish": target_commitish,
+                                  }
+                                  r_status, r_raw = api_request(
+                                      f"{gitee_repo_url}/releases",
+                                      method="POST",
+                                      data=payload,
+                                  )
+                                  if r_status not in (200, 201) and target_commitish != default_branch:
+                                      payload["target_commitish"] = default_branch
+                                      r_status, r_raw = api_request(
+                                          f"{gitee_repo_url}/releases",
+                                          method="POST",
+                                          data=payload,
+                                      )
+                                  if r_status not in (200, 201):
+                                      raise RuntimeError(f"Create release {tag_name} failed ({r_status}): {scrub(r_raw)}")
+                                  release_id = json.loads(r_raw)["id"]
+                                  synced_releases += 1
+                              else:
+                                  release_id = existing["id"]
+                                  if (
+                                      (existing.get("name") or "") != name
+                                      or (existing.get("body") or "") != body
+                                      or bool(existing.get("prerelease", False)) != prerelease
+                                  ):
+                                      u_status, u_raw = api_request(
+                                          f"{gitee_repo_url}/releases/{release_id}",
+                                          method="PATCH",
+                                          data={
+                                              "access_token": GITEE_TOKEN,
+                                              "tag_name": tag_name,
+                                              "name": name,
+                                              "body": body,
+                                              "prerelease": prerelease,
+                                          },
+                                      )
+                                      if u_status not in (200, 201):
+                                          raise RuntimeError(f"Update release {tag_name} failed ({u_status}): {scrub(u_raw)}")
+                                      synced_releases += 1
+
+                              assets = rel.get("assets") or []
+                              if assets:
+                                  a_status, a_raw = api_request(
+                                      f"{gitee_repo_url}/releases/{release_id}/attach_files?per_page=100",
+                                      headers={"Authorization": f"Bearer {GITEE_TOKEN}"},
+                                  )
+                                  if a_status != 200:
+                                      raise RuntimeError(f"List Gitee attach_files for {tag_name} failed ({a_status}): {scrub(a_raw)}")
+                                  existing_names = {
+                                      a.get("name")
+                                      for a in json.loads(a_raw)
+                                      if isinstance(a, dict) and a.get("name")
+                                  }
+                                  for asset in assets:
+                                      asset_name = os.path.basename(asset.get("name") or "")
+                                      asset_url = asset.get("url") or ""
+                                      if not asset_name or not asset_url or asset_name in existing_names:
+                                          continue
+                                      tmp_asset = os.path.join(asset_dir, asset_name)
+                                      try:
+                                          run_cmd(
+                                              [
+                                                  "curl",
+                                                  "-fsSL",
+                                                  "-H",
+                                                  f"Authorization: Bearer {GITHUB_TOKEN}",
+                                                  "-H",
+                                                  "Accept: application/octet-stream",
+                                                  "-o",
+                                                  tmp_asset,
+                                                  asset_url,
+                                              ]
+                                          )
+                                          upload_gitee_asset(release_id, tmp_asset)
+                                          uploaded_assets += 1
+                                      finally:
+                                          if os.path.exists(tmp_asset):
+                                              os.remove(tmp_asset)
+                          except Exception as exc:
+                              errors.append(f"{tag_name}: {scrub(exc)}")
+
+                      print(
+                          f"Release sync summary: created_or_updated={synced_releases}, "
+                          f"uploaded_assets={uploaded_assets}, errors={len(errors)}"
+                      )
+              finally:
+                  shutil.rmtree(tmpdir, ignore_errors=True)
+
+              if errors:
+                  for err in errors:
+                      print(f"ERROR: {err}", file=sys.stderr)
+                  sys.exit(1)
+
+              print("Sync to Gitee completed successfully.")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
