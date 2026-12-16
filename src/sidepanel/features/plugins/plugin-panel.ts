@@ -14,7 +14,7 @@ interface PanelOptions {
   changes: typeof chrome.storage.onChanged;
   getConversation(): Conversation | null | undefined;
   remember(conversation: Conversation): void;
-  conflict(): string;
+  conflict(manifest?: PluginEntry['manifest']): string;
   canEnter(): boolean;
   onChange(): void;
 }
@@ -79,7 +79,8 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
     if (disposed) return;
     if (runtime.current()?.id === id) { exit(); return; }
     if (!canEnter()) { ports.notify('请等待当前任务准备完成。'); return; }
-    const reason = conflict();
+    const manifest = entries.find(entry => entry.manifest.id === id)?.manifest;
+    const reason = conflict(manifest);
     if (reason) { ports.notify(reason); return; }
     const token = ++generation;
     restoring = false;
@@ -87,7 +88,7 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
     if (runtime.current()) rememberMode();
     const active = await runtime.activate(id);
     if (disposed || token !== generation || getConversation() !== owner || !active) return;
-    if (conflict()) { exit(); return; }
+    if (conflict(manifest)) { exit(); return; }
     rememberMode(id);
   }
 
@@ -166,7 +167,8 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
         ports.notify('原插件已停用或移除，当前以标准视图浏览。');
         return;
       }
-      const reason = conflict();
+      const manifest = entries.find(entry => entry.manifest.id === id)?.manifest;
+      const reason = conflict(manifest);
       if (reason) { ports.notify(reason); return; }
       await runtime.activate(id);
     } finally { if (token === generation) restoring = false; }

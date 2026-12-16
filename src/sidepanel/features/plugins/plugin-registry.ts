@@ -1,5 +1,6 @@
 import { PLUGIN_PERMISSIONS } from '../../../types/plugin-sdk.ts';
-import type { PluginCompatibility, PluginManifest, PluginPermission } from '../../../types/plugin-sdk.ts';
+import type { PluginManifest, PluginPermission } from '../../../types/plugin-sdk.ts';
+import type { PluginCompatibility } from '../../../types/domain.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { MAX_MANUAL_BYTES, normalizeManualText } from '../../core/manual-preview.ts';
 import { validPluginId } from './plugin-context.ts';
@@ -51,7 +52,8 @@ export function registryCompatibilityMatches(entry: Pick<RegistryPluginEntry, 'c
   try {
     const actual = resolvePluginCompatibility(manifest.compatibility);
     return actual.multiTabCompare === entry.compatibility.multiTabCompare
-      && actual.promptOptimize === entry.compatibility.promptOptimize;
+      && actual.promptOptimize === entry.compatibility.promptOptimize
+      && actual.skills === entry.compatibility.skills;
   } catch { return false; }
 }
 

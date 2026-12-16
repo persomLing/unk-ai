@@ -2,7 +2,7 @@ export type ComposerMode = typeof COMPOSER_MODES[number];
 
 export interface ComposerModeSnapshot {
   pluginName?: string;
-  pluginCompatibility?: { multiTabCompare?: boolean };
+  pluginCompatibility?: { multiTabCompare?: boolean; skills?: boolean };
   skillName?: string;
   skillScope?: string;
   fundMode?: boolean;
@@ -53,7 +53,8 @@ function activeSkillPrefix(skillName: string, skillScope: string): string {
  * Return a non-empty user-facing reason when entering `target` conflicts with
  * an active composer mode, or `''` when entering `target` is allowed.
  */
-export function modeConflictReason(target: string | null | undefined, snapshot: ComposerModeSnapshot | null = {}): string {
+export function modeConflictReason(target: string | null | undefined, snapshot: ComposerModeSnapshot | null = {},
+  targetPluginCompatibility?: { skills?: boolean }): string {
   if (!target) return '';
   const {
     skillName = '',
@@ -76,12 +77,14 @@ export function modeConflictReason(target: string | null | undefined, snapshot: 
 
   const targetPhrase = TARGET_PHRASES[target as keyof typeof TARGET_PHRASES];
   if (!targetPhrase) return '';
-  if (snapshot?.pluginName && target !== 'plugin' && target !== 'summary') {
+  if (snapshot?.pluginName && target !== 'plugin' && target !== 'summary'
+    && !(target === 'skill' && snapshot.pluginCompatibility?.skills === true)) {
     return `当前处于「${snapshot.pluginName}」，请先退出工作台后再${targetPhrase}。`;
   }
 
   const hasSkill = Boolean(skillScope || skillName);
-  if (target !== 'skill' && target !== 'summary' && hasSkill) {
+  if (target !== 'skill' && target !== 'summary' && hasSkill
+    && !(target === 'plugin' && targetPluginCompatibility?.skills === true)) {
     return `${activeSkillPrefix(skillName, skillScope)}${targetPhrase}。`;
   }
   if (target !== 'fund' && fundMode) {

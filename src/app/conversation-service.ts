@@ -469,10 +469,13 @@ export function createConversationService(deps: ConversationDependencies) {
     let plugin: PluginSnapshot | undefined;
     if (options.plugin !== undefined) {
       try {
-        if (agentTask || command || imageCommand || fundMode || attachments.some(item => item.type === 'skill' || item.type === 'video-transcript')) {
+        if (agentTask || command || imageCommand || fundMode || attachments.some(item => item.type === 'video-transcript')) {
           throw new Error('请先退出插件工作台，再使用其他专属模式。');
         }
         plugin = pluginSnapshot(options.plugin);
+        if (attachments.some(item => item.type === 'skill') && plugin.compatibility?.skills !== true) {
+          throw new Error('当前工作台未声明支持 Skill，请先退出工作台或移除本轮 Skill。');
+        }
       } catch (error) { toast((error as Error).message, 'error'); return; }
     }
     const pluginFields = plugin ? { pluginId: plugin.id, pluginData: { [plugin.id]: plugin } } : {};

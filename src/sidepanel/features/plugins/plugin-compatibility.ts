@@ -1,12 +1,13 @@
-import type { PluginCompatibility } from '../../../types/plugin-sdk.ts';
+import type { PluginCompatibility } from '../../../types/domain.ts';
 
 export type ResolvedPluginCompatibility = Required<PluginCompatibility>;
 
 const DEFAULT_COMPATIBILITY: ResolvedPluginCompatibility = Object.freeze({
   multiTabCompare: false,
   promptOptimize: true,
+  skills: false,
 });
-const COMPATIBILITY_KEYS = new Set(['multiTabCompare', 'promptOptimize']);
+const COMPATIBILITY_KEYS = new Set(['multiTabCompare', 'promptOptimize', 'skills']);
 
 /** Missing fields preserve the behavior of API v1 plugins installed earlier. */
 export function resolvePluginCompatibility(value: unknown): ResolvedPluginCompatibility {
@@ -23,5 +24,6 @@ export function resolvePluginCompatibility(value: unknown): ResolvedPluginCompat
   return Object.freeze({
     multiTabCompare: input.multiTabCompare === undefined ? DEFAULT_COMPATIBILITY.multiTabCompare : input.multiTabCompare as boolean,
     promptOptimize: input.promptOptimize === undefined ? DEFAULT_COMPATIBILITY.promptOptimize : input.promptOptimize as boolean,
+    skills: input.skills === undefined ? DEFAULT_COMPATIBILITY.skills : input.skills as boolean,
   });
 }

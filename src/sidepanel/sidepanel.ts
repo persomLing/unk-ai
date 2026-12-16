@@ -518,7 +518,10 @@ function renderQueueBar() {
 
 function recallQueueItem() {
   const item = state.messageQueue[0];
-  if (pluginPanel?.current() && item && (item.pageCommand || item.attachments?.some(a => a.type === 'skill')
+  const activePlugin = pluginPanel?.current();
+  const queuedSkillCompatible = Boolean(activePlugin && item?.plugin?.id === activePlugin.id
+    && activePlugin.compatibility?.skills === true && item.plugin.compatibility?.skills === true);
+  if (activePlugin && item && (item.pageCommand || (item.attachments?.some(a => a.type === 'skill') && !queuedSkillCompatible)
     || directImageForMessage(item))) { toast('请先退出工作台再撤回其他模式的提问。'); return; }
   if (!recallQueuedDraft({ state, input, pastedText, notify: toast, setPageSelection })) return;
   renderAttachments();
@@ -606,7 +609,15 @@ const messageRewind = createMessageRewind({
     if (state.generatingId || state.isSubmitting || state.compressing || agentSlot?.isBusy() || agentTaskRestart.isPending()) return '任务仍在运行，请先停止再回退。';
     if (message?.pageCommand?.kind === 'video-notes') return composerModeBlockReason('video');
     if (pluginPanel?.current() && directImageForMessage(message)) return composerModeBlockReason('image');
-    if (pluginPanel?.current() && message?.attachments?.some(a => a.type === 'skill')) return composerModeBlockReason('skill');
+    const activePlugin = pluginPanel?.current();
+    if (activePlugin && message?.attachments?.some(a => a.type === 'skill')) {
+      const frozenCompatibility = message.pluginId
+        ? (message.pluginData?.[message.pluginId] as { compatibility?: { skills?: unknown } } | undefined)?.compatibility
+        : undefined;
+      if (message.pluginId !== activePlugin.id || activePlugin.compatibility?.skills !== true || frozenCompatibility?.skills !== true) {
+        return '该回合的工作台未声明支持 Skill，请退出工作台后再编辑。';
+      }
+    }
     return '';
   },
   applyDraft: draft => {
@@ -765,8 +776,8 @@ function composerModeSnapshot() {
   };
 }
 
-function composerModeBlockReason(target: Parameters<typeof modeConflictReason>[0]) {
-  return modeConflictReason(target, composerModeSnapshot());
+function composerModeBlockReason(target: Parameters<typeof modeConflictReason>[0], targetPluginCompatibility?: { skills?: boolean }) {
+  return modeConflictReason(target, composerModeSnapshot(), targetPluginCompatibility);
 }
 
 function captureComposerAsyncScope() {
@@ -3976,7 +3987,7 @@ const startupController = new AbortController();
       pluginPreferenceSave = pending;
       void pending.then(() => { if (pluginPreferenceSave === pending) pluginPreferenceSave = null; });
     },
-    conflict: () => composerModeBlockReason('plugin'),
+    conflict: manifest => composerModeBlockReason('plugin', manifest?.compatibility),
     canEnter: () => Boolean(state.ready && !state.preparingAttachments && !historyMutationBusy && !agentTaskRestart.isPending()
       && !state.isSubmitting && !promptOptimizing),
     onChange() {

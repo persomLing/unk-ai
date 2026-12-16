@@ -179,7 +179,7 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
       if (typeof text !== 'string') throw new Error('工作台提供的资料格式错误。');
       if (text.trim()) texts.push(text);
     }
-    const result = pluginSnapshot({ version: 1, id, name, context: texts.join('\n\n') });
+    const result = pluginSnapshot({ version: 1, id, name, context: texts.join('\n\n'), compatibility: manifest.compatibility });
     if (result.truncated) throw new Error('工作台资料超出本轮预算，请精简后再发送。');
     return result;
   }

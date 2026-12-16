@@ -267,7 +267,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
             ...ref, signal: run.signal, deadlineAt: run.deadlineAt, mode: 'chat',
             model: connection!.modelInfo, target: pageSourceFor(requestPage),
             budget: { contextWindow, maxTokens: fixedProfile.maxTokens || 0 },
-          }, { required: requiredContext, ...(plugin ? { maxChars: 60000 }
+          }, { required: requiredContext, ...(plugin ? { maxChars: plugin.context && hasSelectedSkill(user.attachments) ? 100000 : 60000 }
             : policy.contextMaxChars === undefined ? {} : { maxChars: policy.contextMaxChars }) });
           assertCurrent();
           if (collected.issues.length) run.update({ contextIssues: collected.issues.map(issue => ({ providerId: issue.providerId || (issue as typeof issue & { id?: string }).id!, code: issue.code })) });

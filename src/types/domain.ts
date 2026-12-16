@@ -287,7 +287,14 @@ export interface PluginSnapshot {
   id: string;
   name: string;
   context: string;
+  compatibility?: PluginCompatibility;
   truncated?: true;
+}
+
+export interface PluginCompatibility {
+  multiTabCompare?: boolean;
+  promptOptimize?: boolean;
+  skills?: boolean;
 }
 
 export interface Message extends AssistantSyncFields {

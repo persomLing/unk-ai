@@ -1,3 +1,5 @@
+import type { PluginCompatibility } from './domain.ts';
+
 /** Trusted bundled plugins only. No access to the submission owner or provider credentials. */
 export const PLUGIN_PERMISSIONS = {
   'page-read': '读取当前网页',
@@ -12,10 +14,6 @@ export const PLUGIN_PERMISSIONS = {
 } as const;
 
 export type PluginPermission = keyof typeof PLUGIN_PERMISSIONS;
-export interface PluginCompatibility {
-  multiTabCompare?: boolean;
-  promptOptimize?: boolean;
-}
 export interface PluginManifest {
   apiVersion: 1;
   id: string;
