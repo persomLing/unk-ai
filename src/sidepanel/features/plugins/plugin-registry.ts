@@ -1,8 +1,9 @@
 import { PLUGIN_PERMISSIONS } from '../../../types/plugin-sdk.ts';
-import type { PluginPermission } from '../../../types/plugin-sdk.ts';
+import type { PluginCompatibility, PluginManifest, PluginPermission } from '../../../types/plugin-sdk.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { MAX_MANUAL_BYTES, normalizeManualText } from '../../core/manual-preview.ts';
 import { validPluginId } from './plugin-context.ts';
+import { resolvePluginCompatibility } from './plugin-compatibility.ts';
 import { MAX_ZIP_BYTES, compareSemver } from './plugin-package.ts';
 
 export const DEFAULT_PLUGIN_REGISTRY_REPO = 'persomLing/unk-ai-plugins';
@@ -29,6 +30,7 @@ export interface RegistryPluginEntry {
   minHostVersion: string;
   icon: string;
   slashCommand?: string;
+  compatibility: Required<PluginCompatibility>;
   permissions: readonly PluginPermission[];
   manualUrl?: string;
   downloadUrl: string;
@@ -43,6 +45,14 @@ export interface PluginRegistryDocument {
   repository: string;
   updatedAt: string;
   plugins: readonly RegistryPluginEntry[];
+}
+
+export function registryCompatibilityMatches(entry: Pick<RegistryPluginEntry, 'compatibility'>, manifest: PluginManifest): boolean {
+  try {
+    const actual = resolvePluginCompatibility(manifest.compatibility);
+    return actual.multiTabCompare === entry.compatibility.multiTabCompare
+      && actual.promptOptimize === entry.compatibility.promptOptimize;
+  } catch { return false; }
 }
 
 export interface PluginRegistryClient {
@@ -130,6 +140,9 @@ export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
     if (entry.manualUrl !== undefined && (typeof entry.manualUrl !== 'string' || !entry.manualUrl.startsWith(expectedManualPrefix))) {
       throw new Error(`插件索引条目「${entry.id}」操作手册地址不受信任。`);
     }
+    let compatibility: Required<PluginCompatibility>;
+    try { compatibility = resolvePluginCompatibility(entry.compatibility); }
+    catch { throw new Error(`插件索引条目「${entry.id}」兼容声明无效。`); }
     seenIds.add(entry.id);
     plugins.push(Object.freeze({
       id: entry.id,
@@ -142,6 +155,7 @@ export function parsePluginRegistry(raw: unknown): PluginRegistryDocument {
       minHostVersion: entry.minHostVersion,
       icon: entry.icon,
       ...(typeof entry.slashCommand === 'string' ? { slashCommand: entry.slashCommand } : {}),
+      compatibility,
       permissions: Object.freeze([...new Set(entry.permissions as PluginPermission[])]),
       ...(typeof entry.manualUrl === 'string' ? { manualUrl: entry.manualUrl } : {}),
       downloadUrl: entry.downloadUrl,

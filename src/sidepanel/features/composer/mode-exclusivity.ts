@@ -2,6 +2,7 @@ export type ComposerMode = typeof COMPOSER_MODES[number];
 
 export interface ComposerModeSnapshot {
   pluginName?: string;
+  pluginCompatibility?: { multiTabCompare?: boolean };
   skillName?: string;
   skillScope?: string;
   fundMode?: boolean;
@@ -64,7 +65,9 @@ export function modeConflictReason(target: string | null | undefined, snapshot: 
   } = snapshot || {};
 
   if (target === 'compare') {
-    if (snapshot?.pluginName) return `当前处于「${snapshot.pluginName}」，请先退出工作台后再引用标签页。`;
+    if (snapshot?.pluginName && snapshot.pluginCompatibility?.multiTabCompare !== true) {
+      return `当前处于「${snapshot.pluginName}」，该工作台未启用多标签引用。`;
+    }
     if (imageMode) return '当前处于生成图片模式，仅支持提示词和参考图，请先退出生图模式后再引用标签页。';
     if (agentMode) return '当前处于页面操作模式，仅作用于当前页，请先关闭页面操作后再引用标签页。';
     if (videoMode) return '当前处于视频笔记模式，请先取消视频笔记后再引用标签页。';

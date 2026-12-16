@@ -194,6 +194,7 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
     isRemoved: (id: string) => removedIds.has(id),
     notifyChatState() { if (!disposed && runtime.ready()) notifyState?.(); },
     current: runtime.current,
+    interactionToken: () => `${generation}:${runtime.current()?.id ?? ''}`,
     commands: () => runtime.list().flatMap(item => item.slashCommand ? [{
       id: `plugin:${item.id}`, command: item.slashCommand, group: '工作台', icon: item.icon,
       label: runtime.current()?.id === item.id ? `退出${item.name}` : item.name, description: item.description,

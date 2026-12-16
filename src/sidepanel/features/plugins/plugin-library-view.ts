@@ -20,6 +20,7 @@ import {
 } from './plugin-management-service.ts';
 import type { InstalledVersionSnapshot } from './plugin-discover-view.ts';
 import { createPluginDiscoverView } from './plugin-discover-view.ts';
+import { registryCompatibilityMatches } from './plugin-registry.ts';
 import type { ParsedPluginPackage } from './plugin-package.ts';
 import { parsePluginZip } from './plugin-package.ts';
 import { ensurePluginSourceWrite, installPluginZip, isAbortError } from './plugin-package-installer.ts';
@@ -261,7 +262,8 @@ export function createPluginLibraryView({
               signal: op.signal,
             });
             assertCurrent(op);
-            if (parsed.manifest.id !== entry.id || parsed.format !== 'compiled') {
+            if (parsed.manifest.id !== entry.id || parsed.format !== 'compiled'
+              || !registryCompatibilityMatches(entry, parsed.manifest)) {
               throw new Error('下载的插件包与仓库清单不匹配。');
             }
             if (!isUpdate && knownIds.has(parsed.manifest.id)) {

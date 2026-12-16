@@ -8,7 +8,7 @@ const sdkGuideFiles = import.meta.glob<string>('./docs/PLUGIN-SDK-GUIDE.md', {
 /** Lazy Vite raw loader for UNK AI's self-contained Plugin SDK technical guide. */
 export const PLUGIN_SDK_GUIDE: PluginSdkGuideSource = {
   title: '插件开发技术文档',
-  version: '1.3.0',
+  version: '1.4.0',
   sdkApiVersion: 1,
   fileName: 'UNK-AI-Plugin-SDK-Guide.md',
   localPath: 'src/sidepanel/features/plugins/docs/PLUGIN-SDK-GUIDE.md',

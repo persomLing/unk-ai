@@ -86,7 +86,7 @@ export function parseCompiledPluginManifestSource(
     }
   }
   const manifestInput: Record<string, unknown> = {};
-  for (const key of ['apiVersion', 'id', 'version', 'name', 'description', 'exclusiveMode', 'icon', 'slashCommand', 'manual', 'permissions'] as const) {
+  for (const key of ['apiVersion', 'id', 'version', 'name', 'description', 'exclusiveMode', 'icon', 'slashCommand', 'manual', 'compatibility', 'permissions'] as const) {
     if (obj[key] !== undefined) manifestInput[key] = obj[key];
   }
   return {

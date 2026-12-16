@@ -14,6 +14,7 @@ import { initializeSidepanel, disposeSidepanel } from './sidepanel-boot.ts';
 import { createReplyPaintScheduler, bindComposerReplyButtons } from './sidepanel-events.ts';
 import { createComposerSubmission } from './features/composer/composer-submission.ts';
 import { createPromptOptimizer } from './features/composer/prompt-optimizer.ts';
+import { ownsComposerAsyncScope } from './features/composer/composer-async-scope.ts';
 import { createPageControls } from './features/page-reading/page-controls.ts';
 import { createPageSelectionControls } from './features/page-reading/page-selection-controls.ts';
 import { createArticleSelectionEntry, articleQuoteMutationBlocked as quoteMutationBlocked } from './features/messages/article-selection-entry.ts';
@@ -753,6 +754,7 @@ function composerModeSnapshot() {
   const skillScope = turnSkill ? 'turn' : state.conversationSkill ? 'conversation' : '';
   return {
     pluginName: pluginPanel?.current()?.name,
+    pluginCompatibility: pluginPanel?.current()?.compatibility,
     skillName,
     skillScope,
     fundMode: Boolean(state.fundMode),
@@ -765,6 +767,14 @@ function composerModeSnapshot() {
 
 function composerModeBlockReason(target: Parameters<typeof modeConflictReason>[0]) {
   return modeConflictReason(target, composerModeSnapshot());
+}
+
+function captureComposerAsyncScope() {
+  return { conversationId: state.conversation?.id, pluginToken: pluginPanel?.interactionToken() ?? '' };
+}
+
+function ownsComposerAsyncScopeNow(owner: ReturnType<typeof captureComposerAsyncScope>) {
+  return ownsComposerAsyncScope(owner, captureComposerAsyncScope());
 }
 
 function renderComposerSkill() {
@@ -998,7 +1008,8 @@ function toggleAttachMenu(open = $('#attach-menu')!.hidden) {
   composerAddMenu?.close();
 }
 
-async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | undefined, kind?: string | null, extra: Partial<Attachment> | null = null) {
+async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | undefined, kind?: string | null, extra: Partial<Attachment> | null = null,
+  isScopeCurrent?: () => boolean) {
   const selected = Array.from(files || []);
   if (!selected.length || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return 0;
   const errorForDraft = (fileKind: string) => pastedText.enabled && fileKind !== 'image' ? '生成图片只支持添加参考图。'
@@ -1016,6 +1027,7 @@ async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | u
         const initialError = errorForDraft(fileKind);
         if (initialError) throw new Error(initialError);
         const prepared = await operation.wait(prepareAttachment(file, fileKind));
+        if (isScopeCurrent && !isScopeCurrent()) return added;
         if (extra && typeof extra === 'object') Object.assign(prepared, extra);
         const currentError = errorForDraft(fileKind);
         if (currentError) throw new Error(currentError);
@@ -2317,6 +2329,7 @@ promptOptimizer = createPromptOptimizer({
     if (state.compressing) return '正在整理会话上下文';
     if (state.preparingAttachments) return '正在准备附件';
     if (agentSlot?.isBusy() || agentTaskRestart.isPending()) return '页面操作任务正在运行';
+    if (pluginPanel?.current()?.compatibility?.promptOptimize === false) return '当前工作台未启用提示词优化';
     if (state.generatingId) return '正在生成回复';
     if (state.isSubmitting || state.sendInFlight) return '正在发送消息';
     if (historyMutationBusy) return '正在处理历史对话';
@@ -2328,7 +2341,10 @@ promptOptimizer = createPromptOptimizer({
     const includePage = !state.disablePageContext && !normalizeDraftSource(state.draftSource)
       && (!state.directModelRequest || state.directModelRequest !== state.draft) && isReadablePageUrl(page?.url);
     const selection = includePage ? activeWebSelection() : null;
+    const workbench = pluginPanel?.current();
     return { ...composerModeSnapshot(), videoDraft: state.videoDraft,
+      ...(workbench?.compatibility?.promptOptimize !== false && workbench ? { workbench: { id: workbench.id,
+        name: workbench.name, description: workbench.description } } : {}),
       fundScenario: state.fundMode ? getFundSkill(state.fundSkillId)?.name : undefined,
       page: includePage ? page : null,
       selection: selection && pageSelectionBelongsToTab(selection, page) ? selection : null,
@@ -2996,9 +3012,12 @@ const multiTabCompare = createMultiTabCompare({
   sendMessage: message => chrome.runtime.sendMessage(message),
   notify: (msg: string, kind?: string) => toast(msg, kind),
   onApply: async formatted => {
+    const ownerScope = compareOwnerScope;
+    if (!ownerScope || !ownsComposerAsyncScopeNow(ownerScope)) return;
     const owner = state.conversation;
     const file = new File([formatted.text], formatted.name, { type: 'text/markdown' });
-    const added = await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' });
+    const added = await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' },
+      () => ownsComposerAsyncScopeNow(ownerScope));
     if (!added || state.conversation !== owner) return;
     if (formatted.prompt && !pastedText.getValue().trim()) {
       pastedText.setValue(formatted.prompt);
@@ -3009,10 +3028,12 @@ const multiTabCompare = createMultiTabCompare({
     input.focus();
   },
 });
+let compareOwnerScope: ReturnType<typeof captureComposerAsyncScope> | null = null;
 function openMultiTabCompare() {
   if (state.generatingId || state.preparingAttachments || agentSlot?.isBusy()) return;
   const blocked = composerModeBlockReason('compare');
   if (blocked) { toast(blocked, 'info'); return; }
+  compareOwnerScope = captureComposerAsyncScope();
   void multiTabCompare.open();
 }
 $('#multi-tab-compare-button')?.addEventListener('click', () => {
@@ -3196,6 +3217,8 @@ const tabMention = createTabMentionPalette({
     return Array.isArray(response?.tabs) ? response.tabs : [];
   },
   onSelect: async (tab, mention) => {
+    const ownerScope = captureComposerAsyncScope();
+    const isOwnerCurrent = () => ownsComposerAsyncScopeNow(ownerScope) && !composerModeBlockReason('compare');
     const shortTitle = String(tab?.title || tab?.url || '标签页').trim().slice(0, 28) || '标签页';
     const insertion = `「${shortTitle}」 `;
     const replaced = replaceTabMentionToken(input.value, mention, insertion);
@@ -3214,7 +3237,7 @@ const tabMention = createTabMentionPalette({
         type: 'EXTRACT_MULTIPLE_TABS',
         tabs: [{ tabId: (tab as chrome.tabs.Tab).id, expectedUrl: tab.url, title: tab.title }],
       });
-      if (state.conversation?.id !== originConvId || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return;
+      if (!isOwnerCurrent() || state.conversation?.id !== originConvId || state.generatingId || state.isSubmitting || agentSlot?.isBusy()) return;
       if (response?.error) {
         toast(`未能引用「${shortTitle}」：${response.error}`, 'error');
         return;
@@ -3228,8 +3251,8 @@ const tabMention = createTabMentionPalette({
       }
       const beforeCount = state.attachments.length;
       const file = new File([formatted.text], formatted.name, { type: 'text/markdown' });
-      await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' });
-      if (state.conversation?.id !== originConvId) return;
+      await addAttachments([file], 'document', { ephemeralScope: 'turn-tab-reference' }, isOwnerCurrent);
+      if (!isOwnerCurrent() || state.conversation?.id !== originConvId) return;
       updateComposer();
       if (state.attachments.length > beforeCount) {
         toast(`已引用「${shortTitle}」，仅用于本轮提问。`);
@@ -3958,6 +3981,9 @@ const startupController = new AbortController();
       && !state.isSubmitting && !promptOptimizing),
     onChange() {
       if (!state.ready) return;
+      multiTabCompare.close();
+      tabMention.close();
+      promptOptimizer?.sync();
       welcomeView.setActive(!state.conversation?.messages.length && !state.fundMode && !pluginPanel?.current());
       if (slashCommands.isOpen()) slashCommands.sync();
       pageQuestionChoice.refresh();

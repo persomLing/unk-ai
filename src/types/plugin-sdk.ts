@@ -12,6 +12,10 @@ export const PLUGIN_PERMISSIONS = {
 } as const;
 
 export type PluginPermission = keyof typeof PLUGIN_PERMISSIONS;
+export interface PluginCompatibility {
+  multiTabCompare?: boolean;
+  promptOptimize?: boolean;
+}
 export interface PluginManifest {
   apiVersion: 1;
   id: string;
@@ -23,6 +27,8 @@ export interface PluginManifest {
   slashCommand?: string;
   /** Relative local Markdown path inside `src/plugins/<id>/`, e.g. `'MANUAL.md'` or `'docs/manual.md'`. */
   manual?: string;
+  /** Host features that are safe to combine with this workbench. */
+  compatibility?: PluginCompatibility;
   permissions: readonly PluginPermission[];
 }
 export type Dispose = () => void;

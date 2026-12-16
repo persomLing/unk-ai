@@ -25,6 +25,7 @@ import type { ParsedPluginPackage } from './plugin-package.ts';
 import { parsePluginZip } from './plugin-package.ts';
 import { ensurePluginSourceWrite, installPluginZip, isAbortError } from './plugin-package-installer.ts';
 import type { PluginRegistryClient, RegistryPluginEntry } from './plugin-registry.ts';
+import { registryCompatibilityMatches } from './plugin-registry.ts';
 import type { PluginRuntimeDirectory } from './plugin-runtime-directory.ts';
 import type { PluginSourceDirectory } from './plugin-source-directory.ts';
 import type { PluginSettings, PluginStore } from './plugin-store.ts';
@@ -507,7 +508,8 @@ export function createPluginManagerView({
         signal,
       });
       if (signal.aborted) return;
-      if (parsed.manifest.id !== entry.id || parsed.format !== 'compiled') {
+      if (parsed.manifest.id !== entry.id || parsed.format !== 'compiled'
+        || !registryCompatibilityMatches(entry, parsed.manifest)) {
         throw new Error('下载的插件包与仓库清单不匹配。');
       }
       if (!isUpdate && knownIds.has(parsed.manifest.id)) {

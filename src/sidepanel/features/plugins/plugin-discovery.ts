@@ -2,6 +2,7 @@ import { PLUGIN_PERMISSIONS } from '../../../types/plugin-sdk.ts';
 import type { PluginManifest, PluginModule } from '../../../types/plugin-sdk.ts';
 import { isValidRelativeManualPath } from '../../core/manual-preview.ts';
 import { validPluginId } from './plugin-context.ts';
+import { resolvePluginCompatibility } from './plugin-compatibility.ts';
 
 export type PluginEntryOrigin = 'bundled' | 'runtime';
 export type PluginManualEntry = { relativePath: string; load(): Promise<string> };
@@ -21,8 +22,9 @@ export function validatePluginManifest(m: PluginManifest, id: string, commands: 
       || !/^\/[a-z][a-z0-9-]{0,30}$/.test(m.slashCommand) || commands.has(m.slashCommand)))) {
     throw new Error('插件清单不兼容或命令冲突。');
   }
+  const compatibility = resolvePluginCompatibility(m.compatibility);
   if (m.slashCommand) commands.add(m.slashCommand);
-  return Object.freeze({ ...m, permissions: Object.freeze([...new Set(m.permissions)]) });
+  return Object.freeze({ ...m, compatibility, permissions: Object.freeze([...new Set(m.permissions)]) });
 }
 
 export function discoverPlugins(entries: readonly (PluginEntry & { directory: string })[],

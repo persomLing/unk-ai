@@ -124,6 +124,9 @@ my-plugin-repo/
 | `name` | 非空字符串，长度 `<= 24` | 是 | 工作台显示名称 |
 | `description` | 字符串，长度 `<= 120` | 是 | 工作台卡片简介（默认收起态显示） |
 | `exclusiveMode` | 字面量 `true` | 是 | 当前版本所有插件均以独占模式接入当前会话 |
+| `compatibility` | 可选对象，字段均为布尔值 | 否 | 声明可组合的宿主能力。旧清单默认关闭多标签比较，提示词优化保持开启 |
+| `compatibility.multiTabCompare` | 布尔值 | 否 | 设为 `true` 后，用户可在工作台中使用 `@` 标签引用与 `/compare`。资料由用户明确选择并仅加入本轮 |
+| `compatibility.promptOptimize` | 布尔值 | 否 | 设为 `false` 后，工作台期间禁用提示词优化。默认开启时，最多向辅助模型提供清单中的短简介作为不可信背景 |
 | `icon` | `/^[a-z][a-z0-9-]{0,40}$/` | 是 | 宿主内置图标名 |
 | `slashCommand` | `/^\/[a-z][a-z0-9-]{0,30}$/` | 否 | 快捷斜杠命令，不得与宿主保留命令或已装插件冲突 |
 | `manual` | 相对 `.md`/`.markdown` 路径，`<= 120` 字符 | 否 | 随包附带的本地操作手册路径（声明时 ZIP 内必须存在）；省略时自动尝试根目录 `MANUAL.md` / `README.md` |
@@ -301,6 +304,7 @@ export default {
   name: '示例工作台',
   description: '最小合规工作台模板：包含模式条、工作区面板、主题变量与本地草稿示例。',
   exclusiveMode: true,
+  compatibility: { multiTabCompare: true, promptOptimize: true },
   icon: 'sparkles',
   slashCommand: '/hello',
   manual: 'MANUAL.md',
@@ -486,6 +490,7 @@ export default defineUnkPlugin({
 
 | 文档版本 | 更新日期 | 适用 SDK | 主要变更 | 开发者与 AI 迁移建议 |
 | --- | --- | --- | --- | --- |
+| `v1.4.0` | `2026-12-16` | `apiVersion: 1` | 新增兼容声明，按清单控制 `@`/`/compare` 多标签引用及提示词优化。旧清单缺省关闭多标签比较、开启提示词优化。 | 新插件模板显式设置 `multiTabCompare` 与 `promptOptimize`。简介会作为最多 120 字的不可信背景提供给提示词优化模型。 |
 | `v1.3.0` | `2026-12-15` | `apiVersion: 1` | 新增 `packageFormat: 2` 预编译插件包（`manifest.json` + 自包含 `plugin.js` + 可选 `MANUAL.md`）、`plugins/installed.json` 免构建运行时加载器与官方插件市场（`persomLing/unk-ai-plugins`）检索/校验安装协议。 | 面向终端用户发布插件时使用 `unk-ai-plugins` 仓库的 esbuild 脚本打包为 `packageFormat: 2` ZIP 并同步 `registry.json`；本机联调可继续直接导入源码 ZIP。 |
 | `v1.2.0` | `2026-12-15` | `apiVersion: 1` | 新增独立外置插件开发与零侵入主仓库约束、三层测试流程，并在 `parsePluginZip` 与宿主边界测试中禁止插件包或 `src/plugins/<id>/` 包含 `tests/`、`__tests__/` 及 `*.test.*`/`*.spec.*`。 | 在外部独立仓库维护插件源码、测试与需求设计文档，打包 ZIP 时仅输出运行时文件与 `MANUAL.md`。 |
 | `v1.1.0` | `2026-12-15` | `apiVersion: 1` | 新增宿主 `--unk-*` 语义主题令牌与零优先级 Paper & Ink 基础样式；`PluginThemeSnapshot` 扩展 `font`、`density`、`texture`；新增清单 `manual` 相对路径与 ZIP/设置页/侧栏手动操作手册规范，补充本机版构建步骤。 | 迁移现有插件或生成新插件时，移除硬编码色值，按钮/输入框与主题高亮统一接入 `--unk-*` 变量，并为工作台随包补充 `MANUAL.md`。 |
