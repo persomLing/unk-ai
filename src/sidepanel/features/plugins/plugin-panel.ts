@@ -28,6 +28,7 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
   const removedIds = new Set<string>();
   let generation = 0, disposed = false, restoring = false;
   let capture: (() => PluginSnapshot) | undefined;
+  let adoptNewDraft: ReturnType<typeof createPluginHostContext>['adoptDraft'] | undefined;
   let syncBlocks: ReturnType<typeof createPluginHostContext>['syncBlocks'] | undefined;
   let notifyState: (() => void) | undefined;
   function syncMessages() {
@@ -38,11 +39,13 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
     createContext(manifest, scope, settings) {
       const host = createPluginHostContext(manifest, scope, settings, ports, exit, getConversation);
       capture = host.snapshot;
+      adoptNewDraft = host.adoptDraft;
       syncBlocks = host.syncBlocks;
       notifyState = host.notifyChatState;
       scope.onDispose(() => {
         if (capture === host.snapshot) {
           capture = undefined;
+          adoptNewDraft = undefined;
           syncBlocks = undefined;
           notifyState = undefined;
         }
@@ -152,8 +155,15 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
   async function showConversation(conversation: Conversation | null | undefined, adoptDraft = false) {
     const token = ++generation;
     restoring = false;
-    if (adoptDraft && conversation && runtime.ready()) {
+    if (adoptDraft && conversation && conversation === getConversation() && runtime.ready()) {
+      const migration = adoptNewDraft?.(conversation);
       rememberMode(runtime.current()?.id);
+      try { await migration; }
+      catch (error) {
+        if (disposed || token !== generation || conversation !== getConversation()) return;
+        const detail = error instanceof Error ? error.message : '请重新核对本机存储。';
+        ports.notify('工作台草稿转存失败，暂保留在当前工作台。' + detail);
+      }
       return;
     }
     void runtime.deactivate();

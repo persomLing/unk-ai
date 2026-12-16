@@ -4,6 +4,7 @@ import type { ModelGateway } from '../../../app/model-gateway.ts';
 import type { Conversation, PageContext, PageTarget, PluginSnapshot, RequestProfile } from '../../../types/domain.ts';
 import type { PluginActiveContext, PluginChatState, PluginEffectScope, PluginManifest, PluginPermission, PluginTextInput, PluginThemeSnapshot } from '../../../types/plugin-sdk.ts';
 import type { PluginSettings, PluginStore } from './plugin-store.ts';
+import { PLUGIN_DATA_LIMIT_BYTES } from './plugin-store.ts';
 import type { createPluginImageSaver } from './plugin-image-save.ts';
 import { canPluginAttachToReply } from './plugin-image-save.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
@@ -45,6 +46,7 @@ type ImageRequest = Parameters<PluginActiveContext['image']['generate']>[0];
 type PluginHost = {
   context: PluginActiveContext;
   snapshot(): PluginSnapshot;
+  adoptDraft(conversation: Conversation): Promise<void>;
   syncBlocks: ReturnType<typeof createMessageBlocks>['sync'];
   notifyChatState(): void;
 };
@@ -69,19 +71,67 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
   const blocks = createMessageBlocks(id, scope);
   const placeholder = scopedAttribute(scope, ports.input, 'placeholder');
   const storage = ports.store.scoped(id, scope.signal);
-  function draftKey() {
-    const owner = getOwner();
+  let stagedDraft: string | undefined;
+  let adoptedKey: string | undefined;
+  let adoption: Promise<void> | undefined;
+  scope.onDispose(() => { stagedDraft = undefined; });
+  function draftKey(owner = getOwner()) {
     return owner?.id ? JSON.stringify([owner.id, owner.createdAt, owner.storageGeneration]) : undefined;
+  }
+  function verifyDraft(key: string | undefined) {
+    check('storage');
+    if (draftKey() !== key) throw new Error('会话已变化，请回到原会话核对草稿。');
+  }
+  function prepareStagedDraft(value: unknown): string | undefined {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) return;
+    const envelope = '{"version":1,"values":{"draft:":' + serialized + '}}';
+    if (new TextEncoder().encode(envelope).length > PLUGIN_DATA_LIMIT_BYTES) {
+      throw new Error('工作台临时草稿上限为 64 KiB，请精简后重试。');
+    }
+    return serialized;
+  }
+  async function persistStagedDraft(key: string, value: unknown) {
+    const pending = storage.draft(key, () => verifyDraft(key), 'set', value, { expected: undefined })
+      .then(() => { stagedDraft = undefined; });
+    adoption = pending;
+    try { await pending; }
+    finally { if (adoption === pending) adoption = undefined; }
+  }
+  async function adoptDraft(conversation: Conversation): Promise<void> {
+    if (stagedDraft === undefined) return;
+    const key = draftKey(conversation);
+    verifyDraft(key);
+    if (!key || (adoptedKey && adoptedKey !== key)) throw new Error('会话已变化，请回到原会话核对草稿。');
+    if (adoption) return adoption;
+    adoptedKey = key;
+    await persistStagedDraft(key, JSON.parse(stagedDraft));
   }
   async function draft(action: 'read' | 'set' | 'remove', value?: unknown, condition?: { expected: unknown }) {
     check('storage');
     const key = draftKey();
-    if (!key) throw new Error('请先在本对话发送一条提问，建立会话后即可使用本机草稿。');
-    const verify = () => {
-      check('storage');
-      if (draftKey() !== key) throw new Error('会话已变化，请回到原会话核对草稿。');
-    };
-    const result = await storage.draft(key, verify, action, value, condition);
+    const verify = () => verifyDraft(key);
+    const capturedValue = structuredClone(value);
+    const capturedCondition = structuredClone(condition);
+    while (adoption && key === adoptedKey) {
+      const pending = adoption;
+      try { await pending; } catch { /* The staged draft is still available. */ }
+      verify();
+    }
+    if (!key || (key === adoptedKey && stagedDraft !== undefined)) {
+      const current = stagedDraft === undefined ? undefined : JSON.parse(stagedDraft);
+      if (action === 'read') return current;
+      if (capturedCondition && stagedDraft !== JSON.stringify(capturedCondition.expected)) {
+        throw new Error('本机草稿已变化，请重新查看。');
+      }
+      if (action === 'remove') { stagedDraft = undefined; return; }
+      if (!key) { stagedDraft = prepareStagedDraft(capturedValue); return; }
+      // A failed migration never replaces a draft already written by another window.
+      await persistStagedDraft(key, capturedValue);
+      verify();
+      return;
+    }
+    const result = await storage.draft(key, verify, action, capturedValue, capturedCondition);
     verify();
     return result;
   }
@@ -386,7 +436,7 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
       async get(key) { check('storage'); return storage.get(key); },
       async set(key, value) { check('storage'); await storage.set(key, value); },
       async remove(key) { check('storage'); await storage.remove(key); },
-      async clear() { check('storage'); await storage.clear(); },
+      async clear() { check('storage'); stagedDraft = undefined; await storage.clear(); },
       usage: () => { check('storage'); return storage.usage(); },
       listKeys: () => { check('storage'); return storage.listKeys(); },
     },
@@ -486,5 +536,5 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
       },
     },
   };
-  return { context: Object.freeze(context), snapshot, syncBlocks: blocks.sync, notifyChatState };
+  return { context: Object.freeze(context), snapshot, adoptDraft, syncBlocks: blocks.sync, notifyChatState };
 }

@@ -3,6 +3,7 @@ import { presentVideoNotesMessage, videoAttachmentName } from '../video-notes/vi
 import { copyIllustrationPlacement } from '../illustration/illustration-placement.ts';
 import { copyIllustrationLayout, illustrationDimensions, isAnswerIllustration } from '../illustration/illustration-layout.ts';
 import { visibleUserAttachments } from '../messages/message-decorations.ts';
+import { pluginReplyId } from '../plugins/plugin-message-blocks.ts';
 
 
 import type { Attachment, Conversation, IllustrationLayout, IllustrationPlacement, ImageAttachment, Message, MessageStatus } from '../../../types/domain.ts';
@@ -29,6 +30,7 @@ export type ExportAnswer = {
   content: string;
   status: MessageStatus;
   errorMessage: string;
+  pluginReplyId?: string;
   fundMode?: boolean;
   fundSkillId?: string;
   sources: Source[];
@@ -96,7 +98,7 @@ export function createExportSnapshot(conversation: Conversation | null | undefin
   const turns: ExportTurn[] = [];
   let turn: ExportTurn | undefined;
   const messages = Array.isArray(conversation.messages) ? conversation.messages : [];
-  for (const storedMessage of messages) {
+  for (const [messageIndex, storedMessage] of messages.entries()) {
     const message = (presentVideoNotesMessage as unknown as (value: Message, messages: Message[], options: { includeScope: boolean }) => Message)(storedMessage, messages, { includeScope: true });
     if (message?.role === 'user') {
       const index = turns.length + 1;
@@ -106,9 +108,11 @@ export function createExportSnapshot(conversation: Conversation | null | undefin
         assistant: null };
       turns.push(turn);
     } else if (message?.role === 'assistant' && turn && !turn.assistant) {
+      const owner = pluginReplyId(conversation, messageIndex);
       turn.assistant = { id: text(message.id), content: text(message.content),
         status: ['complete', 'streaming', 'stopped', 'error'].includes(message.status!) ? message.status! : 'complete',
         errorMessage: text(message.errorMessage),
+        ...(owner ? { pluginReplyId: owner } : {}),
         ...(message.fundMode ? { fundMode: true, ...(message.fundSkillId ? { fundSkillId: text(message.fundSkillId) } : {}) } : {}),
         sources: (Array.isArray(message.sources) ? message.sources : []).map(sourceFor).filter(Boolean) as Source[],
         illustrations: (Array.isArray(message.attachments) ? message.attachments : [])

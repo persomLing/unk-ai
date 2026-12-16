@@ -1,0 +1,14 @@
+.message-content .plugin-block-fallback > .plugin-block-label {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 14px;
+  color: var(--code-ink);
+  font-size: 0.78em;
+  font-weight: 600;
+}
+
+.message-content .plugin-block-fallback > pre,
+.message-content .plugin-block-fallback > pre > code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

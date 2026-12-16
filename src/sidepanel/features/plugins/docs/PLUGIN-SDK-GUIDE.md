@@ -252,7 +252,7 @@ export default defineUnkPlugin({
 
 - 底层通过插件专属键 `unkPluginData:<id>` 按键串行与 Web Lock 写入，`5s` 超时，**偏好与所有会话草稿合计上限 `64 KiB`（`65,536` 字节）**。
 - 偏好接口：`get(key)`、`set(key, value)`、`remove(key)`、`clear()`、`usage()`、`listKeys()`；合法键名匹配 `/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/`。
-- 草稿接口：`getDraft()`、`saveDraft(value, { expected }?)`、`removeDraft({ expected }?)`。草稿按会话隔离，**仅在用户至少发送过一条消息建立正式会话后（`chat.getState().hasConversation === true`）才可用**，支持乐观锁 `{ expected }` 避免并发预览覆盖。不要在草稿中保存图片 Base64 数据以免迅速触发 64 KiB 爆仓。
+- 草稿使用 `getDraft()`、`saveDraft(value, { expected }?)` 和 `removeDraft({ expected }?)`，支持用 `{ expected }` 避免覆盖预览后已变化的草稿。新对话建会话前在当前工作台内存中暂存，单份上限为 64 KiB。首轮建会话时，宿主在原有插件存储配额内将草稿转存到对应会话。已有目标草稿或超出配额时，暂存草稿留在当前工作台。退出工作台、切换会话或关闭侧栏会清除未转存的草稿。
 
 ### 5.8 `ctx.archive` 与 `ctx.export`（打包与下载，需 `download`）
 

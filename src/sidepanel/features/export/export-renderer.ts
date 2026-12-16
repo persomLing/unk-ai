@@ -156,6 +156,7 @@ export async function buildExportDocument(snapshot: ExportSnapshot, { document: 
         fundMode: isFund,
         exportMode: format === 'html' ? 'html' : true,
         renderStaticChartSvg: renderEChartSvgString,
+        pluginReplyId: turn.assistant.pluginReplyId,
       });
       for (const img of content.querySelectorAll('img')) {
         // Even data images in Markdown remain text: only explicit local attachments are embedded.

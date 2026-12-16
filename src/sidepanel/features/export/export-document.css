@@ -66,6 +66,9 @@
 /* html2canvas paints a full bounding-box background over wrapped inline code, obscuring adjacent text */
 .export-paper .export-markdown :not(pre) > code.export-multiline-code { background: transparent; padding: 0; border-radius: 0; }
 .export-paper .export-markdown pre code { display: block; padding: 0; white-space: pre-wrap; line-height: 1.65; background: transparent; color: #25372b; }
+.export-paper .export-markdown .plugin-block-fallback { margin: 14px 0; }
+.export-paper .export-markdown .plugin-block-label { margin-bottom: 5px; font-size: 0.84em; font-weight: 600; }
+.export-paper .export-markdown .plugin-block-fallback > pre { margin-top: 0; }
 .export-paper .hljs-keyword, .export-paper .hljs-selector-tag, .export-paper .hljs-literal { color: #8450a2; }
 .export-paper .hljs-string, .export-paper .hljs-regexp, .export-paper .hljs-attr { color: #227748; }
 .export-paper .hljs-title, .export-paper .hljs-function, .export-paper .hljs-built_in { color: #225da5; }

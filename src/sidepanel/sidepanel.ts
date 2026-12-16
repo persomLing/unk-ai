@@ -209,6 +209,7 @@ import {
   updateStreamingMessage as updateMessageView,
 } from './features/messages/message-view.ts';
 import { showCopied } from './features/messages/copy-feedback.ts';
+import { pluginReplyId } from './features/plugins/plugin-message-blocks.ts';
 import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.ts';
 import { createTurnNavigator } from './features/messages/turn-navigator.ts';
 import { createImagePreview } from './features/messages/image-preview.ts';
@@ -1590,6 +1591,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
       imageLayout: imageLayoutForReply(message, conversation!.messages[index - 1]),
       hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
       citationContext: citationContextForReply(message, conversation!.messages[index - 1], conversation),
+      pluginReplyId: pluginReplyId(conversation, index),
     });
   }
   while (cursor) {
@@ -2806,6 +2808,7 @@ function updateStreamingMessage(id: string) {
     imageLayout: imageLayoutForReply(message, messages[index - 1]),
     hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
     citationContext: citationContextForReply(message, messages[index - 1], state.conversation),
+    pluginReplyId: pluginReplyId(state.conversation, index),
   });
   if (message?.status !== 'streaming') pluginPanel?.syncMessages();
   updateLatestVisibility();

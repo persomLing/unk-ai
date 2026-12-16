@@ -2,7 +2,7 @@ import type { Conversation, IllustrationLayout, ImageAttachment, Message, PageSo
 import type { VideoNotesScope } from '../video-notes/transcript-context.ts';
 import type { MessageFrameActions } from './message-decorations.ts';
 
-interface MathExpression { token: string; source: string; display: boolean }
+interface MathExpression { token: string; raw: string; source: string; display: boolean }
 interface FundChart { url?: string; label?: string }
 interface FundSource { ok?: boolean; cached?: boolean; durationMs?: number; label?: string; tool?: string }
 type RenderedSource = PageSource & { readError?: string; readStatus?: string; favicon?: string; truncated?: boolean };
@@ -22,9 +22,10 @@ interface MessageContentOptions {
   hasImageModel?: boolean;
   renderStaticChartSvg?: NonNullable<Parameters<typeof enhanceFundMarkdown>[1]>['renderStaticChartSvg'];
   citationContext?: Parameters<typeof decoratePageCitations>[1] | null;
+  pluginReplyId?: string;
 }
 
-interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'citationContext' | 'hasImageModel'> {
+interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'citationContext' | 'hasImageModel' | 'pluginReplyId'> {
   showSuggestions?: boolean;
   frameActions?: (MessageFrameActions & { buttons?: readonly { action: string; label: string }[] }) | null;
   allowImageReference?: boolean;
@@ -56,6 +57,7 @@ interface ArticlePaint {
   content?: string;
   citationKey?: string;
   hasImageModel?: boolean;
+  pluginReplyId?: string;
 }
 
 import { compact, escape, filter, map } from 'lodash-es';
@@ -102,6 +104,8 @@ import { detachMessageIllustrations, generatedImagesMarkup, illustrationNote, im
 import { decorateImageHandoffBlocks } from '../illustration/image-handoff.ts';
 import '../illustration/illustration-inline.css';
 import { decoratePageCitations } from '../page-reading/page-citation-locate.ts';
+import { decoratePluginBlockFallbacks, disposeRenderedPluginBlocks } from '../plugins/plugin-message-blocks.ts';
+import '../plugins/plugin-message-blocks.css';
 
 export { normalizeMessageError, syncMessageErrorToggle } from './message-decorations.ts';
 export { setThinkingExpanded } from './reply-activity-view.ts';
@@ -125,7 +129,7 @@ function protectMath(content: unknown) {
       // hand genuine math to KaTeX so CJK text cannot produce console warnings.
       if (/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(source)) return match;
       const token = `UNKAIGUARDEDMATH${expressions.length}TOKEN`;
-      expressions.push({ token, source, display });
+      expressions.push({ token, raw: match, source, display });
       return token;
     },
   );
@@ -133,23 +137,25 @@ function protectMath(content: unknown) {
 }
 
 function replaceToken(container: DocumentFragment, item: MathExpression) {
-  const formula = container.ownerDocument.createElement(item.display ? 'div' : 'span');
-  if (item.display) formula.className = 'math-block';
-  try {
-    katex.render(item.source, formula, {
-      displayMode: item.display,
-      throwOnError: true,
-      strict: 'ignore',
-    });
-  } catch {
-    formula.textContent = item.source;
-  }
   const NodeFilterApi = container.ownerDocument.defaultView?.NodeFilter || globalThis.NodeFilter;
   const walker = container.ownerDocument.createTreeWalker(container, NodeFilterApi.SHOW_TEXT);
   let textNode;
   while ((textNode = walker.nextNode())) {
     const index = textNode.nodeValue!.indexOf(item.token);
     if (index === -1) continue;
+    // Tildes and longer fences can pass the text preprocessor. The Markdown
+    // parser still knows these are literal code and must retain the delimiters.
+    if (textNode.parentElement?.closest('code, pre')) {
+      textNode.nodeValue = textNode.nodeValue!.replace(item.token, () => item.raw);
+      break;
+    }
+    const formula = container.ownerDocument.createElement(item.display ? 'div' : 'span');
+    if (item.display) formula.className = 'math-block';
+    try {
+      katex.render(item.source, formula, { displayMode: item.display, throwOnError: true, strict: 'ignore' });
+    } catch {
+      formula.textContent = item.source;
+    }
     (textNode as Text).splitText(index + item.token.length);
     (textNode as Text).splitText(index).replaceWith(formula);
     break;
@@ -168,7 +174,7 @@ function renderedContent(content: unknown, streaming: boolean, ownerDocument: Do
   return fragment;
 }
 
-export function renderMessageContent(container: HTMLElement | null | undefined, content: unknown, streaming = false, { textOnly = false, fundMode = false, exportMode = false, hasImageModel = false, renderStaticChartSvg = null, citationContext = null }: MessageContentOptions = {}) {
+export function renderMessageContent(container: HTMLElement | null | undefined, content: unknown, streaming = false, { textOnly = false, fundMode = false, exportMode = false, hasImageModel = false, renderStaticChartSvg = null, citationContext = null, pluginReplyId }: MessageContentOptions = {}) {
   if (!container) return;
   const fragment = renderedContent(content, streaming, container.ownerDocument);
   if (textOnly) fragment.querySelectorAll('picture, img, audio, video').forEach(node => node.remove());
@@ -182,10 +188,15 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
   if (citationContext || exportMode || String(content || '').includes('[[')) {
     decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
   }
-  if (!exportMode && container.hasAttribute('data-message-content')) {
+  const hasCodeWrapper = !exportMode && container.hasAttribute('data-message-content');
+  if (hasCodeWrapper) {
     decorateTableBlocks(fragment, { streaming });
     if (!streaming) decorateCodeBlocks(fragment);
   }
+  if (!streaming && pluginReplyId && typeof content === 'string') {
+    decoratePluginBlockFallbacks(fragment, content, pluginReplyId, { hasCodeWrapper });
+  }
+  if (!exportMode) disposeRenderedPluginBlocks(container);
   detachMessageIllustrations(container);
   const previousStages = exportMode ? [] : preserveMountedCharts(container, fragment);
   syncChildren(container, fragment);
@@ -215,7 +226,7 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
   });
   if (!streaming) {
     container.querySelectorAll<HTMLElement>('pre code').forEach((block) => {
-      if (!block.closest?.('.unk-chart-source, .mermaid-vis-source, .svg-vis-source')) {
+      if (!block.closest?.('.unk-chart-source, .mermaid-vis-source, .svg-vis-source, .plugin-block-fallback')) {
         hljs.highlightElement(block);
       }
     });
@@ -542,16 +553,19 @@ export function paintConversationMessage(article: HTMLElement, message: Rendered
   const citationContext = options.citationContext || null;
   const citationKey = JSON.stringify(citationContext);
   const hasImageModel = Boolean(options.hasImageModel);
+  const { pluginReplyId } = options;
   if (galleryChanged) replaceMessageIllustrations(content, gallery ? nodeFromMarkup(article.ownerDocument, gallery) : null);
-  if (galleryChanged || previous?.content !== message.content || previous?.status !== status || previous?.citationKey !== citationKey || previous?.hasImageModel !== hasImageModel) {
+  if (galleryChanged || previous?.content !== message.content || previous?.status !== status || previous?.citationKey !== citationKey
+    || previous?.hasImageModel !== hasImageModel || previous?.pluginReplyId !== pluginReplyId) {
     renderMessageContent(content, message.content, status === 'streaming', {
       textOnly: Boolean(options.textOnly),
       fundMode: Boolean(message.fundMode),
       hasImageModel,
       citationContext,
+      pluginReplyId,
     });
   } else syncMessageDecorations(article);
-  articlePaints.set(article, { parts: cache, gallery, status, content: message.content, citationKey, hasImageModel });
+  articlePaints.set(article, { parts: cache, gallery, status, content: message.content, citationKey, hasImageModel, pluginReplyId });
   if (finished) finishReplyMotion(article, hadCursor);
   if (!previous || status !== 'complete') return;
 
@@ -586,12 +600,13 @@ export function updateStreamingMessage({
   imageLayout,
   hasImageModel = false,
   citationContext = null,
+  pluginReplyId,
 }: StreamingMessageOptions) {
   if (!message || !article) return false;
   if ((message.status || 'complete') !== 'streaming') {
     const position = captureViewPosition(conversationView, messagesElement);
     if (articlePaints.has(article)) {
-      paintConversationMessage(article, message, { showSuggestions, frameActions, allowImageReference, imageLayout, hasImageModel, citationContext });
+      paintConversationMessage(article, message, { showSuggestions, frameActions, allowImageReference, imageLayout, hasImageModel, citationContext, pluginReplyId });
       restoreViewPosition(conversationView, messagesElement, position, followToPage);
       return true;
     }
@@ -603,6 +618,7 @@ export function updateStreamingMessage({
       fundMode: Boolean(message.fundMode),
       hasImageModel,
       citationContext,
+      pluginReplyId,
     });
     (hydrateIcons as (root: ParentNode) => void)(rendered);
     restoreViewPosition(conversationView, messagesElement, position, followToPage);
