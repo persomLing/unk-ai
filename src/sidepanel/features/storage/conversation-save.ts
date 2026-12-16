@@ -1,5 +1,6 @@
 import type { Conversation, Message } from '../../../types/domain.ts';
 import { copyPreferences, retainReplyImages } from '../../../utils/conversation-merge.ts';
+import { reconcileSummary } from '../../../utils/summary-anchor.ts';
 
 type StoredConversation = Conversation | null | undefined;
 type PreferenceKey = 'modelSelection' | 'activeSkill' | 'fundMode' | 'activePluginId';
@@ -134,6 +135,7 @@ export function createConversationSaver({
       }
       target.messages = turn.messageIds.map(id => structuredClone(id === turn.userId
         ? submittedMessages.get(id)! : storedMessages.get(id) || submittedMessages.get(id)!));
+      reconcileSummary(target, turn.userId);
     }
     const ownedIndex = target.messages.findIndex(item => item.id === message.id && item.role === 'assistant');
     const owned = target.messages[ownedIndex];

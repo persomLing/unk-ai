@@ -3,6 +3,8 @@ import type { Conversation, PageContext } from '../../../types/domain.ts';
 import { normalizePageContext, pageContextStats } from '../../../utils/reading-context.ts';
 import { formatTokenCount } from '../../../utils/context.ts';
 import { renderContextUsageView } from './context-usage-view.ts';
+import { manualCompressionPlan } from './context-slot.ts';
+import { anchoredSummary } from '../../../utils/summary-anchor.ts';
 
 type MeterUsage = Parameters<typeof renderContextUsageView>[0]['usage'];
 type ExtendedPageStats = { pdfPages?: number; pdfPagesRead?: number; deepReading?: boolean; axNodes?: number; domNodes?: number };
@@ -10,7 +12,8 @@ type ContextUsageOptions = { beforeAssistantId?: string };
 type ContextPanelState = {
   contextClosed: boolean;
   contextUsage?: MeterUsage | null;
-  conversation?: Pick<Conversation, 'contextSummary' | 'pageContext'> | null;
+  conversation?: Conversation | null;
+  compressing?: boolean;
   pendingPage?: PageContext | null;
 };
 type ContextPanelPorts = {
@@ -20,10 +23,31 @@ type ContextPanelPorts = {
   recentContextUsage(): Partial<Pick<MeterUsage, 'source' | 'scope'>> | null | undefined;
   activeChatProfile(): unknown;
   formatDate(value: string): string;
+  manual?: { blockReason(): string; contextWindow(): number; run(conversation: Conversation): void };
 };
 
 export function createContextPanel({ state, find: $, currentContextUsage, recentContextUsage, activeChatProfile,
-  formatDate }: ContextPanelPorts) {
+  formatDate, manual }: ContextPanelPorts) {
+  const action = $('#context-compress') as HTMLButtonElement | null;
+  const description = $('#context-compress-plan');
+  function refreshPlan() {
+    if (!manual || !action || !description || state.contextClosed) return;
+    const conversation = state.conversation;
+    const blocked = manual.blockReason();
+    const plan = conversation && !blocked ? manualCompressionPlan(conversation, manual.contextWindow()) : null;
+    action.disabled = !plan;
+    action.textContent = state.compressing ? '正在整理…' : '整理较早记录';
+    description.textContent = blocked || (plan
+      ? `整理至第 ${plan.throughTurn} 轮，保留最近两轮原文。较早内容约 ${formatTokenCount(plan.before)} Token，摘要上限约 ${formatTokenCount(plan.budget)} Token。${plan.before <= plan.budget ? '短对话可能不会节省容量。' : ''}将把旧摘要和新增历史（含文档文字）发给当前模型，可能产生费用。原消息保留。`
+      : '保留最近两轮，暂无可整理的较早记录。');
+    return plan;
+  }
+  action?.addEventListener('click', () => {
+    if (refreshPlan() && state.conversation) {
+      manual!.run(state.conversation);
+      refreshPlan();
+    }
+  });
   function setContextPanel(open: boolean) {
     state.contextClosed = !open;
     const popover = $('#context-popover');
@@ -38,15 +62,16 @@ export function createContextPanel({ state, find: $, currentContextUsage, recent
     const recent = recentContextUsage();
     renderContextUsageView({ find: $, usage, hasModel: Boolean(activeChatProfile()),
       hasRequest: Boolean(recent), hasRealRequest: recent?.source === 'provider' });
-    const summary = state.conversation?.contextSummary;
+    const anchor = anchoredSummary(state.conversation);
+    const summary = anchor?.summary;
+    refreshPlan();
     const summaryRow = $('#context-summary-row');
     if (summaryRow) {
       summaryRow.hidden = !summary?.text;
       if (summary?.text) {
         $('#context-summary-time')!.textContent = summary.compressedAt ? formatDate(summary.compressedAt) : '';
-        $('#context-summary-count')!.textContent = summary.originalMessageCount
-          ? ` · ${summary.originalMessageCount} 条较早消息`
-          : '';
+        const turns = state.conversation!.messages.slice(0, anchor!.index + 1).filter(item => item.role === 'user').length;
+        $('#context-summary-count')!.textContent = ` · 至第 ${turns} 轮（${summary.originalMessageCount || anchor!.index + 1} 条消息）`;
         $('#context-summary-preview')!.textContent = summary.text;
       }
     }

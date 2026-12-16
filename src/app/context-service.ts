@@ -12,6 +12,7 @@ type CompressionState = {
 };
 type CompressionOptions = {
   manual?: boolean;
+  isCurrent?: () => boolean;
   signal?: AbortSignal;
   profile?: RequestProfile | null;
   modelRun?: ModelRun;
@@ -39,8 +40,9 @@ type CompressionDependencies = {
 import { contextUsageFor, contextWindowFor, trimTextToTokenBudget } from '../utils/context.ts';
 import { applyTokenCalibration, calibrationFromMessage } from '../utils/token-usage.ts';
 import { awaitWithAbort } from '../utils/abortable.ts';
+import { anchoredSummary } from '../utils/summary-anchor.ts';
 import { compressionSource, compressionChunks, compressionTranscript, compressionRequestBody,
-  fallbackCompression, mergeContextSummary } from '../sidepanel/features/context/context-slot.ts';
+  fallbackCompression, mergeContextSummary, manualCompressionPlan, summaryTokenBudget } from '../sidepanel/features/context/context-slot.ts';
 
 /** History compression is an optional model purpose, never a reply writer.
  * A true result means the summary was applied in memory; save is a scheduling
@@ -53,7 +55,7 @@ export function createContextService({ state, modelGateway, profileFor, save,
   let disposed = false, activeController: AbortController | null = null;
   const emit = (event: CompressionEvent) => { if (!disposed) { try { onEvent(event); } catch {} } };
   async function compress(conversation: CompressionConversation | null | undefined, beforeAssistantId: string | null | undefined, { manual = false, signal, profile: suppliedProfile, modelRun,
-    reserveTokens, page: requestedPage, contextWindow: suppliedWindow }: CompressionOptions = {}): Promise<boolean> {
+    reserveTokens, page: requestedPage, contextWindow: suppliedWindow, isCurrent }: CompressionOptions = {}): Promise<boolean> {
     if (disposed) return false;
     signal?.throwIfAborted();
     if (state.compressing || !conversation) return false;
@@ -73,7 +75,8 @@ export function createContextService({ state, modelGateway, profileFor, save,
       const usage = applyTokenCalibration(rawUsage, calibration);
       const lastRealOverThreshold = Boolean(calibration && calibration.actualInputTokens! >= usage.threshold);
       if (!manual && !usage.shouldCompress && !lastRealOverThreshold) return false;
-      const source = compressionSource(conversation, beforeAssistantId, contextWindow, profile.maxTokens);
+      const source = manual && !beforeAssistantId ? manualCompressionPlan(conversation, contextWindow)?.source || []
+        : compressionSource(conversation, beforeAssistantId, contextWindow, profile.maxTokens);
       if (!source.length) {
         if (manual) emit({ type: 'notice', message: '没有可整理的较早记录；当前单条内容过长时请减少输入。' });
         return false;
@@ -86,18 +89,24 @@ export function createContextService({ state, modelGateway, profileFor, save,
       activeController = controller;
       timeout = setTimer(() => controller!.abort(new DOMException('历史整理超时。', 'TimeoutError')), timeoutMs);
       emit({ type: 'composer' });
+      const timeline = conversation.messages.map(item => item.id);
+      const previous = anchoredSummary(conversation, beforeAssistantId)?.summary;
       const assertOwner = () => {
         signal?.throwIfAborted();
         controller!.signal.throwIfAborted();
         if (state.compressionController !== controller) throw new DOMException('本次整理已被替换。', 'AbortError');
+        if ((isCurrent && !isCurrent()) || timeline.length !== conversation.messages.length || timeline.some((id, i) => conversation.messages[i]?.id !== id)
+          || previous !== anchoredSummary(conversation, beforeAssistantId)?.summary) {
+          throw new DOMException('会话记录已变化，未应用摘要。', 'AbortError');
+        }
       };
       assertOwner();
       connection = modelRun || modelGateway.createRun({ runId: `compression-${createId()}`, profile, signal: controller.signal,
         diagnosticContext: { conversationId: conversation.id } });
-      const summaryBudget = Math.min(2000, Math.max(300, Math.floor(contextWindow * 0.12)));
+      const summaryBudget = summaryTokenBudget(contextWindow);
       const chunkBudget = Math.min(24000, Math.max(1000, Math.floor(contextWindow * 0.5)));
       const summaryProfile = { ...profile, maxTokens: Math.min(profile.maxTokens || summaryBudget, summaryBudget) };
-      let text = trimTextToTokenBudget(conversation.contextSummary?.text || '', summaryBudget);
+      let text = trimTextToTokenBudget(previous?.text || '', summaryBudget);
       for (const chunk of compressionChunks(source, chunkBudget)) {
         assertOwner();
         const transcript = trimTextToTokenBudget(compressionTranscript(chunk), chunkBudget);
@@ -106,10 +115,11 @@ export function createContextService({ state, modelGateway, profileFor, save,
         text = await awaitWithAbort(connection.request({ requestId: `compression-${++requestSequence}`, purpose: 'compression',
           messages: body.messages, maxTokens: body.max_tokens, signal: controller.signal, timeoutMs: 30000 }), controller.signal);
         assertOwner();
+        if (manual && !text?.trim()) throw new Error('模型没有返回可用的摘要，已保留原记录。');
         text = trimTextToTokenBudget(text, summaryBudget);
       }
       assertOwner();
-      conversation.contextSummary = { ...mergeContextSummary(conversation.contextSummary, source, usage, now()),
+      conversation.contextSummary = { ...mergeContextSummary(previous, source, usage, now()),
         text: trimTextToTokenBudget(text || fallbackCompression(source), summaryBudget) };
       const saveFailed = (error: { message?: string } | null | undefined) => emit({ type: 'notice', kind: 'error', conversationId: conversation.id,
         message: `摘要已用于本次对话，但保存未完成：${error?.message || '保存调度失败。'}` });
@@ -124,7 +134,8 @@ export function createContextService({ state, modelGateway, profileFor, save,
       return true;
     } catch (error) {
       signal?.throwIfAborted();
-      if ((error as Error | null | undefined)?.name !== 'AbortError') emit({ type: 'notice', kind: 'error', message: `整理失败，将按容量限制保留近期消息：${(error as Error | null | undefined)?.message || error}` });
+      if ((error as Error | null | undefined)?.name !== 'AbortError') emit({ type: 'notice', kind: 'error',
+        message: `${manual ? '整理失败，原记录未变' : '整理失败，将按容量限制保留近期消息'}：${(error as Error | null | undefined)?.message || error}` });
       return false;
     } finally {
       if (timeout !== null) clearTimer(timeout);

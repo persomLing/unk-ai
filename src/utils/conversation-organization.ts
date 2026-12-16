@@ -4,6 +4,7 @@ export interface ConversationOrganization {
   groups: { id: string; name: string; createdAt: string }[];
   assignments: Record<string, string>;
   titles: Record<string, string>;
+  pinned?: string[];
   preferences: { view: 'groups' | 'all'; collapsed: string[] };
 }
 
@@ -107,6 +108,10 @@ export function normalizeConversationOrganization(value: unknown): ConversationO
   }
   for (const [id, title] of Object.entries(titles)) {
     identifier(id); name(title, 120, '对话名称');
+  }
+  if (value.pinned !== undefined && (!Array.isArray(value.pinned)
+    || conversationIds(value.pinned).length !== value.pinned.length)) {
+    throw new Error('置顶对话列表损坏，未修改原记录。');
   }
   const preferences = value.preferences === undefined ? {} : value.preferences;
   if (!object(preferences) || (preferences.view !== undefined && !['groups', 'all'].includes(preferences.view as string))) {
@@ -312,6 +317,15 @@ export function createConversationOrganizationStore({
           changed = true;
         }
         return changed;
+      });
+    },
+    setPinned(id: string, pinned: boolean) {
+      return mutate(snapshot => {
+        identifier(id);
+        const ids = snapshot.pinned || [];
+        if (ids.includes(id) === pinned) return false;
+        snapshot.pinned = pinned ? [id, ...ids] : ids.filter(item => item !== id);
+        return true;
       });
     },
     renameConversation(id: string, displayName: string) {

@@ -123,6 +123,8 @@ import {
   safeAttachmentDataUrl,
 } from '../utils/attachments.ts';
 import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
+import { isSourceDocument, readSourceDocument } from '../utils/source-document.ts';
+import { previewSource } from './features/attachments/source-preview.ts';
 import { findOpenTabForSource, pageTargetFields } from '../utils/page-target.ts';
 import { normalizePageUrl, resolvePageSource } from './features/page-reading/page-source.ts';
 import { createPageCitationNavigator } from './features/page-reading/page-citation-locate.ts';
@@ -215,6 +217,7 @@ import { createTurnNavigator } from './features/messages/turn-navigator.ts';
 import { createImagePreview } from './features/messages/image-preview.ts';
 import { collectImagePreviewGallery } from './features/messages/image-preview-gallery.ts';
 import { visualEvidencePreview } from './features/messages/visual-evidence-view.ts';
+import { createConversationFind } from './features/messages/conversation-find.ts';
 import { createTextPreview } from './features/messages/text-preview.ts';
 import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts';
 import { createSourceIconFallback } from './features/messages/source-icons.ts';
@@ -651,6 +654,11 @@ const imagePreview = createImagePreview({ document, onError: toast, fallbackFocu
     getVisualContextSummary: id => state.conversation?.messages.find(message => message.id === id)?.visualContextSummary,
   }),
 });
+const conversationFind = createConversationFind({
+  view: conversationView, messages: messagesElement, getConversation: () => state.conversation,
+  getFollow: () => state.followToPage, setFollow: value => { state.followToPage = value; },
+  reveal: id => { cancelPendingWindowLoad(); ensureMessageVisible(id); },
+});
 const textPreview = createTextPreview({ document, onError: toast, fallbackFocus: () => input });
 // Like the existing textarea, this is the current sidebar draft until explicitly
 // submitted or replaced. Its hidden spans are always included in state.draft.
@@ -1038,7 +1046,15 @@ async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | u
         const fileKind = kind || (file.type.startsWith('image/') ? 'image' : 'document');
         const initialError = errorForDraft(fileKind);
         if (initialError) throw new Error(initialError);
-        const prepared = await operation.wait(prepareAttachment(file, fileKind));
+        const source = fileKind === 'document' && isSourceDocument(file.name)
+          ? await readSourceDocument(file, operation.signal) : null;
+        operation.check();
+        if (isScopeCurrent && !isScopeCurrent()) return added;
+        const prepared = source
+          ? await previewSource(source, AbortSignal.any([operation.signal, AbortSignal.timeout(300_000)]))
+          : await operation.wait(prepareAttachment(file, fileKind));
+        operation.check();
+        if (!prepared) continue;
         if (isScopeCurrent && !isScopeCurrent()) return added;
         if (extra && typeof extra === 'object') Object.assign(prepared, extra);
         const currentError = errorForDraft(fileKind);
@@ -1613,6 +1629,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   if (hasMessages && !skipRestore) restoreViewPosition(conversationView, messagesElement, viewPosition, state.followToPage);
   else if (scroll || enteringWelcome) conversationView.scrollTop = 0;
   turnNavigator.sync(conversation);
+  conversationFind.sync();
   getDirectoryInfo().then((info) => {
     state.storageInfo = info;
     renderStorageBadge();
@@ -2313,6 +2330,24 @@ let nextExplorationEnabled = false;
 const resolveAutoVisualAttachments = createAutoVisualAttachments(state, autoVisualSlot);
 const contextPanel = createContextPanel({
   state, find: $, currentContextUsage, recentContextUsage, activeChatProfile, formatDate,
+  manual: {
+    contextWindow: activeContextWindow,
+    blockReason: () => {
+      if (!state.ready || state.isSubmitting || state.generatingId || state.compressing || state.preparingAttachments
+        || state.sendInFlight || historyMutationBusy || agentSlot?.isBusy() || agentTaskRestart.isPending()) return '请等待当前任务结束。';
+      if (state.accountSession?.mode === 'account' && state.accountSession.status !== 'active') return '请先恢复账号登录。';
+      if (!chatRequestProfile()?.endpointUrl) return '请先选择可用的对话模型。';
+      return '';
+    },
+    run: conversation => {
+      const profile = chatRequestProfile();
+      if (!profile) return;
+      void application.contextService.compress(conversation, null, {
+        manual: true, profile, contextWindow: activeContextWindow(), page: null,
+        isCurrent: () => state.conversation === conversation && !startupController.signal.aborted,
+      });
+    },
+  },
 });
 const pageControls = createPageControls({
   state, input, document, find: $, pastedText, getAgentSlot: () => agentSlot,
@@ -2812,10 +2847,6 @@ function updateStreamingMessage(id: string) {
   });
   if (message?.status !== 'streaming') pluginPanel?.syncMessages();
   updateLatestVisibility();
-}
-
-async function compressContext(...[conversation, beforeAssistantId, options]: Parameters<typeof application.contextService.compress>) {
-  return application.contextService.compress(conversation, beforeAssistantId, options);
 }
 
 function submitConversationMessage(text: string, options: SubmissionOptions) {

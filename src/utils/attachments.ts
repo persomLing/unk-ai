@@ -1,4 +1,5 @@
-import type { ImageAttachment } from '../types/domain.ts';
+import type { ImageAttachment, SourceRange } from '../types/domain.ts';
+import { isSourceDocument, readSourceDocument, sourceRangeLabel, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_CHARS } from './source-document.ts';
 import type { CanvasDocument, DecodedImage } from './canvas-surface.ts';
 
 declare const document: CanvasDocument;
@@ -20,6 +21,7 @@ interface ParsedDocument extends ParsedNode {
 }
 
 interface PreparedDocument {
+  sourceRange?: SourceRange;
   id: string;
   type: 'document';
   name: string;
@@ -33,6 +35,7 @@ interface PreparedDocument {
 }
 
 interface AttachmentInfo {
+  sourceRange?: SourceRange;
   id?: string;
   type?: string;
   source?: string;
@@ -52,13 +55,11 @@ import { readPdfFromFile } from './pdf-reader.ts';
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const TEXT_EXTENSIONS = new Set([
-  'txt', 'md', 'markdown', 'csv', 'json', 'html', 'htm', 'xml', 'yaml', 'yml', 'log',
+  'txt', 'md', 'markdown', 'csv', 'html', 'htm', 'log',
 ]);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_EDGE = 1600;
-const MAX_DOCUMENT_CHARS = 50_000;
 
 function makeId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -211,6 +212,10 @@ function cleanText(text: unknown): string {
 }
 
 async function prepareDocument(file: File): Promise<PreparedDocument> {
+  if (isSourceDocument(file.name)) {
+    const source = await readSourceDocument(file);
+    return source.select(1, source.lines);
+  }
   const extension = extensionOf(file.name);
   if (extension === 'pdf' || file.type === 'application/pdf') {
     const pdfError = tooLarge(file.size, MAX_PDF_BYTES, 'PDF');
@@ -236,9 +241,9 @@ async function prepareDocument(file: File): Promise<PreparedDocument> {
     text = await readDocx(file);
   } else if (TEXT_EXTENSIONS.has(extension)) {
     const raw = await file.text();
-    text = ['html', 'htm', 'xml'].includes(extension) ? stripHtml(raw) : raw;
+    text = ['html', 'htm'].includes(extension) ? stripHtml(raw) : raw;
   } else {
-    throw new Error('暂不支持这个文档格式，请选择 TXT、Markdown、CSV、JSON、DOCX 或 PDF。');
+    throw new Error('暂不支持这个文档格式，请选择源码、配置、TXT、Markdown、CSV、DOCX 或 PDF。');
   }
   text = cleanText(text);
   if (!text) throw new Error('这个文档没有可读取的文字。');
@@ -342,15 +347,20 @@ export function stripAutoVisualFromConversation<T extends { messages?: Attachmen
   return copy;
 }
 
+export function documentContext(attachment: AttachmentInfo): string {
+  const name = String(attachment.name).replace(/[<>&"]/g, (character) => ({
+    '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;',
+  })[character as '<' | '>' | '&' | '"']);
+  const range = sourceRangeLabel(attachment.sourceRange);
+  return `\n\n<attachment name="${name}"${range ? ` lines="${range}"` : ''}>\n${attachment.text || ''}\n</attachment>`;
+}
+
 export function attachmentContext(message: Required<Pick<AttachmentMessage, "content">> & AttachmentMessage): string {
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
   if (!attachments.length) return message.content;
   const references = attachments.map((attachment) => {
     if (attachment.type === 'document') {
-      const name = String(attachment.name).replace(/[<>&"]/g, (character) => ({
-        '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;',
-      })[character as '<' | '>' | '&' | '"']);
-      return `\n\n<attachment name="${name}">\n${attachment.text || ''}\n</attachment>`;
+      return documentContext(attachment);
     }
     return `\n\n[用户附带了图片：${attachment.name}]`;
   }).join('');

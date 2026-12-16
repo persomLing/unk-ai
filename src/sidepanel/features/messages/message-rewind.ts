@@ -1,4 +1,5 @@
 import type { Attachment, Conversation, Message, SelectionSource } from '../../../types/domain.ts';
+import { reconcileSummary } from '../../../utils/summary-anchor.ts';
 import type { VideoDraft } from '../composer/composer-submission.ts';
 import type { RewoundCommand } from './rewound-command.ts';
 
@@ -68,6 +69,7 @@ export function createMessageRewind({ getConversation, getConversationSkillId, g
       && conversation.messages === retained && retained.map(message => message.id).join('\u0000') === ids;
     try {
       conversation.messages = retained;
+      reconcileSummary(conversation);
       applyDraft(draft);
       onChanged(conversation);
       await awaitWithTimeout(Promise.resolve().then(() => saveConversation(conversation)), {

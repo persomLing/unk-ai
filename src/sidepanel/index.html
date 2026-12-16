@@ -12,7 +12,17 @@
   <body>
     <div id="app" class="app-shell">
       <header class="app-header">
-        <h1 id="conversation-title" class="header-conversation-title" hidden></h1>
+        <div class="conversation-heading">
+          <h1 id="conversation-title" class="header-conversation-title" hidden></h1>
+          <button id="find-in-chat" class="icon-button" type="button" aria-label="查找对话正文" title="查找对话正文 (Ctrl+F)" aria-expanded="false" aria-controls="chat-find" hidden><i data-icon="search"></i></button>
+        </div>
+        <div id="chat-find" role="search" hidden>
+          <input type="search" maxlength="200" placeholder="查找对话正文" aria-label="查找对话正文" autocomplete="off" />
+          <output aria-live="polite"></output>
+          <button class="icon-button" type="button" data-find="previous" aria-label="上一条" title="上一条 (Shift+Enter)"><i data-icon="chevron-up"></i></button>
+          <button class="icon-button" type="button" data-find="next" aria-label="下一条" title="下一条 (Enter)"><i data-icon="chevron-down"></i></button>
+          <button class="icon-button" type="button" data-find="close" aria-label="关闭查找并返回原位" title="返回原位 (Esc)"><i data-icon="close"></i></button>
+        </div>
         <div class="header-toolbar">
         <div class="header-leading">
           <button id="open-history" class="icon-button" type="button" aria-label="打开历史侧边栏" title="历史对话" aria-haspopup="dialog" aria-controls="history-drawer" aria-expanded="false"><i data-icon="sidebar"></i></button>
@@ -232,7 +242,7 @@
                 <div id="attach-menu" class="composer-add-menu ui-popover" role="menu" aria-label="添加到本次提问" hidden>
                   <div class="add-menu-heading" role="presentation">添加</div>
                   <button type="button" role="menuitem" data-attach-kind="image"><i data-icon="image"></i><span class="add-menu-name">上传图片</span><span class="add-menu-description">也可直接粘贴</span></button>
-                  <button type="button" role="menuitem" data-attach-kind="document"><i data-icon="file"></i><span class="add-menu-name">上传文档</span><span class="add-menu-description">PDF、Word、文本等</span></button>
+                  <button type="button" role="menuitem" data-attach-kind="document"><i data-icon="file"></i><span class="add-menu-name">上传文档</span><span class="add-menu-description">PDF、Word、文本、源码与配置</span></button>
                   <button id="generate-image-button" type="button" role="menuitem"><i data-icon="sparkles"></i><span class="add-menu-name">生成图片</span><span class="add-menu-description">添加生图指令</span></button>
                   <button id="multi-tab-compare-button" type="button" role="menuitem"><i data-icon="layers"></i><span class="add-menu-name">引用 / 对比标签页</span><span class="add-menu-description">按次勾选 1–4 个标签，或输入 @ 快速引用</span></button>
                   <button id="fund-mode-toggle" type="button" role="menuitem" aria-pressed="false"><i data-icon="trending-up"></i><span class="add-menu-name">基金研究模式</span><span class="add-menu-description">盈米 MCP 专业基金数据</span><i class="add-menu-check" data-icon="check"></i></button>
@@ -261,7 +271,8 @@
                   <div data-menu-skills role="group" aria-label="已导入技能"></div>
                 </div>
                 <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
-                <input id="document-input" type="file" accept=".txt,.md,.markdown,.csv,.json,.html,.htm,.xml,.yaml,.yml,.log,.docx,.pdf" multiple hidden />
+                <!-- Keep extensionless Dockerfile and Makefile selectable. Validate locally before reading. -->
+                <input id="document-input" type="file" multiple hidden />
               </div>
               <div id="composer-page-control" class="composer-page-control" hidden>
                 <label id="composer-page-pill" class="composer-page-pill">
@@ -315,14 +326,16 @@
               <div id="context-token-count" class="context-token-count"></div>
               <div class="context-progress" aria-hidden="true"><i id="context-progress-bar"></i></div>
               <dl class="context-token-breakdown" aria-label="输入 Token 估算组成">
-                <div><dt title="系统消息与以系统消息携带的历史摘要">系统提示</dt><dd id="context-tokens-system"></dd></div>
+                <div><dt title="系统消息">系统提示</dt><dd id="context-tokens-system"></dd></div>
                 <div><dt title="工具定义、工具调用与工具返回内容">工具</dt><dd id="context-tokens-tools"></dd></div>
-                <div><dt title="提问、历史回答、页面正文、文档、Skill 和视频字幕等消息内容">消息与资料</dt><dd id="context-tokens-messages"></dd></div>
+                <div><dt title="提问、历史回答与摘要、页面正文、文档、Skill 和视频字幕等消息内容">消息与资料</dt><dd id="context-tokens-messages"></dd></div>
                 <div><dt title="消息格式开销、图片估算与其他已知元数据；未知的文件内容会另行说明">其他</dt><dd id="context-tokens-other"></dd></div>
               </dl>
               <div id="context-reserve-label" class="context-reserve-label"></div>
               <small id="context-threshold-label"></small>
               <p id="context-estimate-note" class="context-estimate-note"></p>
+              <p id="context-compress-plan"></p>
+              <button id="context-compress" type="button" aria-describedby="context-compress-plan" disabled>整理较早记录</button>
               <div id="context-summary-row" class="context-summary-row" hidden>
                 <span>已整理较早记录 <time id="context-summary-time"></time></span>
                 <span id="context-summary-count" class="context-summary-count"></span>
@@ -376,6 +389,23 @@
       </aside>
     </div>
 
+    <dialog id="source-preview" class="app-dialog" aria-labelledby="source-preview-title">
+      <form method="dialog">
+        <h2 id="source-preview-title">选择源码行范围</h2>
+        <strong></strong>
+        <div class="source-lines">
+          <label>起始行<input name="start" type="number" min="1" required /></label>
+          <label>结束行<input name="end" type="number" min="1" required /></label>
+        </div>
+        <output aria-live="polite"></output>
+        <pre tabindex="0" aria-label="所选内容预览"></pre>
+        <p>行号仅供预览。发送时，所选内容会交给模型，请先排除密钥和其他敏感信息。</p>
+        <div class="dialog-actions">
+          <button type="submit" class="action-text" value="cancel" formnovalidate>取消</button>
+          <button type="submit" class="action-text" value="add">添加所选行</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="skills-dialog" aria-label="Skill 技能库"></dialog>
     <dialog id="plugins-dialog" aria-label="工作台插件管理"></dialog>
     <dialog id="video-frame-dialog" class="app-dialog" aria-labelledby="video-frame-dialog-title">

@@ -87,6 +87,7 @@ import { parseSuggestionResponse, suggestedReadingQuestions, suggestedVideoQuest
 import { articleQuotes } from './article-quote-draft.ts';
 import { shouldCollapseMessageText } from './text-preview.ts';
 import { videoAttachmentName } from '../video-notes/video-notes-presentation.ts';
+import { sourceRangeLabel } from '../../../utils/source-document.ts';
 import { videoNotesDetailsMarkup } from '../video-notes/video-notes-details.ts';
 import { directImageForMessage } from '../../../utils/image-generation-command.ts';
 import { visualEvidenceView } from './visual-evidence-view.ts';
@@ -254,8 +255,11 @@ function userMessageMarkup(message: RenderedMessage) {
     item.type === 'image' && safeAttachmentDataUrl(item.dataUrl)) as ImageAttachment[], (item) =>
     `<img class="message-image" data-image-preview tabindex="0" role="button" aria-haspopup="dialog" aria-label="查看图片 ${escapeHtml(item.name)}" title="点击放大" src="${safeAttachmentDataUrl(item.dataUrl)}" alt="${escapeHtml(item.name)}" />`)
     .join('');
-  const names = map(visibleFiles.filter(item => item.type !== 'skill'), (item) =>
-    `<span class="message-file">${icon(item.type === 'image' ? 'image' : 'file')}<span>${escapeHtml(videoAttachmentName(item))}</span></span>`)
+  const names = map(visibleFiles.filter(item => item.type !== 'skill'), (item) => {
+    const range = item.type === 'document' ? sourceRangeLabel(item.sourceRange) : '';
+    const label = [videoAttachmentName(item), range].filter(Boolean).join(' · ');
+    return `<span class="message-file">${icon(item.type === 'image' ? 'image' : 'file')}<span>${escapeHtml(label)}</span></span>`;
+  })
     .join('');
   const skills = visibleFiles.filter(item => item.type === 'skill').map(item =>
     `<details class="message-skill"><summary>Skill · ${escapeHtml(item.name || '本轮指南')}</summary><pre>${escapeHtml(item.skill?.raw || '本轮 Skill 记录不可用，请回退重新选择。')}</pre></details>`).join('');

@@ -16,6 +16,7 @@ interface AttachmentSlotOptions {
 import { compact, uniqBy } from 'lodash-es';
 import { imageAttachmentLoadError, prepareAttachment, safeAttachmentDataUrl } from '../../../utils/attachments.ts';
 import { attachmentOriginLabel } from '../../../utils/reading-context.ts';
+import { sourceRangeLabel } from '../../../utils/source-document.ts';
 import { $, escapeHtml, text, toast } from '../../core/dom.ts';
 import { formatBytes } from '../../core/format.ts';
 import { icon } from '../../icons.ts';
@@ -43,6 +44,7 @@ export function attachmentDetail(attachment: AttachmentView | null | undefined):
     ].filter(Boolean).join(' · ');
   }
   return [
+    attachment?.type === 'document' ? sourceRangeLabel(attachment.sourceRange) : '',
     formatBytes(attachment?.size),
     attachment?.pages ? `${attachment.pages} 页` : '',
     attachment?.truncated ? '内容已截断' : '',
@@ -76,7 +78,7 @@ export function renderAttachmentList(attachments: AttachmentView[]): void {
 
 export function mergeAttachments<T extends AttachmentView>(current: readonly T[], incoming: readonly T[]): T[] {
   return uniqBy([...current, ...incoming], (item) =>
-    `${item.type}\u0000${item.name}\u0000${item.size}`).slice(0, ATTACHMENT_LIMIT);
+    `${item.type}\u0000${item.name}\u0000${item.size}\u0000${item.type === 'document' ? sourceRangeLabel(item.sourceRange) : ''}`).slice(0, ATTACHMENT_LIMIT);
 }
 
 export function removeAttachment<T extends AttachmentView>(attachments: readonly T[], id: string): T[] {

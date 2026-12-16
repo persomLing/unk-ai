@@ -58,6 +58,7 @@ interface RepositoryDependencies {
 }
 
 import { messagesForRetry } from './turn-input.ts';
+import { reconcileSummary } from '../utils/summary-anchor.ts';
 import { normalizeVisualContextSummary } from '../utils/page-visual-context.ts';
 
 const TERMINAL_STATUSES = new Set(['complete', 'error', 'stopped']);
@@ -372,6 +373,7 @@ export function createConversationRepository({
     const messages = messagesForRetry(target.messages, assistantId, replacement);
     if (!messages) throw new Error('这条回答不支持普通对话重试。');
     target.messages = messages as Message[];
+    reconcileSummary(target, messages.at(-2)?.id);
     for (const [key, owner] of owners) {
       if (owner.ref.conversationId === target.id && !(messages as Message[]).some(item => item.id === owner.ref.assistantId)) owners.delete(key);
     }

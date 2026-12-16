@@ -114,7 +114,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   function applyOrganization(snapshot: ConversationOrganization, forceRender = false) {
     if (disposed) return;
     if (state.organization && snapshot.revision < state.organization.revision) { if (forceRender) render(); return; }
-    const content = (value: ConversationOrganization | null) => value && JSON.stringify([value.groups, value.assignments, value.titles]);
+    const content = (value: ConversationOrganization | null) => value && JSON.stringify([value.groups, value.assignments, value.titles, value.pinned]);
     const changed = content(snapshot) !== content(state.organization);
     state.organization = snapshot;
     if (!state.initialized) {
@@ -147,11 +147,12 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   }
   function row(entry: ProjectedHistoryEntry): string {
     const editing = state.form?.kind === 'chat' && state.form.id === entry.id;
+    const pinned = state.organization?.pinned?.includes(entry.id);
     const sync = entry.syncStatus === 'pending' ? ' · 待同步' : '';
     const details = `${entry.title} · ${groupName(entry.group)} · ${formatDate(entry.updatedAt)} · ${entry.messageCount || 0} 条消息${sync}`;
     return `<article class="ho-row ${state.activeId === entry.id ? 'is-active' : ''} ${state.selected.has(entry.id) ? 'is-selected' : ''} ${state.drag?.ids?.includes(entry.id) ? 'is-drag-source' : ''}" data-chat-id="${escape(entry.id)}" data-context-kind="chat" data-context-id="${escape(entry.id)}">
       ${state.multi ? `<input type="checkbox" data-select-chat="${escape(entry.id)}" aria-label="选择：${escape(entry.title)}" ${state.selected.has(entry.id) ? 'checked' : ''} ${state.working ? 'disabled' : ''}>` : ''}
-      ${editing ? editMarkup() : `${btn(`data-open-chat="${escape(entry.id)}" title="${escape(details)}"${state.activeId === entry.id ? ' aria-current="true"' : ''}`, `<span class="ho-chat-copy"><span class="ho-chat-title">${escape(entry.title)}</span><span class="ho-date">${escape(formatDate(entry.updatedAt))}${sync}</span></span>`, 'message', 'ho-open')}${!state.multi ? btn(`data-menu-kind="chat" data-menu-id="${escape(entry.id)}" aria-label="对话操作：${escape(entry.title)}" aria-haspopup="menu"`, '', 'ellipsis', 'ho-icon') : ''}`}
+      ${editing ? editMarkup() : `${btn(`data-open-chat="${escape(entry.id)}" title="${escape(details)}"${state.activeId === entry.id ? ' aria-current="true"' : ''}`, `<span class="ho-chat-copy"><span class="ho-chat-title">${pinned ? '<span class="ho-pin">置顶</span>' : ''}${escape(entry.title)}</span><span class="ho-date">${escape(formatDate(entry.updatedAt))}${sync}</span></span>`, 'message', 'ho-open')}${!state.multi ? btn(`data-menu-kind="chat" data-menu-id="${escape(entry.id)}" aria-label="对话操作：${escape(entry.title)}" aria-haspopup="menu"`, '', 'ellipsis', 'ho-icon') : ''}`}
     </article>`;
   }
   function groupSection(group: Group, projected: ReturnType<typeof projection>): string {
@@ -252,7 +253,8 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       } else if (menu.kind === 'global') items = menuItem('new-group', '新建分组', 'folder-plus') + menuItem('select-many', '选择多个', 'list-checks') + (feedbackState.snapshot().undoToken ? '<hr>' + menuItem('undo-last-delete', '撤销上次删除', 'rewind') : '');
       else if (menu.kind === 'group') items = groupMenu(menu.id!);
       else if (menu.kind === 'selection') items = `<div class="ho-menu-heading">已选 ${state.selected.size} 条对话</div>` + menuItem('move-menu', '移动所选对话', 'folder-input') + menuItem('delete-chats', '删除所选对话…', 'trash', { extra: 'ho-danger' });
-      else items = menuItem('rename', '重命名', 'pencil') + menuItem('move-menu', '移至分组', 'folder-input') + menuItem('select-many', '选择多个', 'list-checks') + '<hr>' + menuItem('delete-chats', '删除对话…', 'trash', { extra: 'ho-danger' });
+      else items = menuItem('pin', state.organization?.pinned?.includes(menu.id!) ? '取消置顶' : '置顶对话', 'arrow-up')
+        + menuItem('rename', '重命名', 'pencil') + menuItem('move-menu', '移至分组', 'folder-input') + menuItem('select-many', '选择多个', 'list-checks') + '<hr>' + menuItem('delete-chats', '删除对话…', 'trash', { extra: 'ho-danger' });
       overlay.innerHTML = `<div ${menu.kind === 'view' ? 'id="history-view-menu"' : ''} class="ho-menu ui-popover ${menu.kind === 'view' ? 'ho-view-menu' : ''}" role="menu" aria-label="${menu.kind === 'view' ? '对话视图' : menu.kind === 'group' ? '分组操作' : '对话操作'}">${items}</div>`;
       drawer.append(overlay);
       const node = overlay.firstElementChild as HTMLElement;
@@ -395,6 +397,13 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       const menu = state.menu; if (!menu) return;
       const action = button.dataset.action;
       if (action === 'back-menu' || action === 'move-menu') { menu.page = action === 'move-menu' ? 'move' : 'main'; renderOverlay(); overlay!.querySelector('button')?.focus(); }
+      if (action === 'pin' && menu.kind === 'chat' && menu.id) {
+        const id = menu.id, pinned = !state.organization?.pinned?.includes(id);
+        void run(async () => {
+          applyOrganization(await organization.setPinned(id, pinned));
+          announce(pinned ? '对话已置顶' : '已取消置顶');
+        });
+      }
       if (action === 'rename') beginName(menu.kind as HistoryDragKind, menu.id);
       if (action === 'new-group') beginName('group');
       if (action === 'new-in-group') void run(() => onNew(menu.id === 'none' ? null : menu.id));

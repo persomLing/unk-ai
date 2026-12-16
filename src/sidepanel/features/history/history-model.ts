@@ -8,7 +8,7 @@ export interface HistoryEntry extends Pick<Conversation, 'id' | 'title' | 'updat
   messageCount?: number;
 }
 export type ProjectedHistoryEntry<T extends HistoryEntry = HistoryEntry> = T & { title: string; group: string };
-type OrganizationProjection = Pick<ConversationOrganization, 'groups' | 'assignments' | 'titles'>;
+type OrganizationProjection = Pick<ConversationOrganization, 'groups' | 'assignments' | 'titles' | 'pinned'>;
 interface ProjectionOptions { query?: string; view?: HistoryView; collapsed?: Iterable<string> }
 
 /** Organizing history changes its navigation only, never the message snapshots. */
@@ -17,11 +17,13 @@ export function projectHistory<T extends HistoryEntry>(entries: readonly T[], or
   const known = new Set(groups.map(group => group.id));
   const folded = new Set(collapsed);
   const needle = query.trim().toLocaleLowerCase();
+  const ranks = new Map(organization?.pinned?.map((id, index) => [id, index]));
   const all = entries.map(entry => {
     const assigned = organization?.assignments?.[entry.id];
     return { ...entry, title: organization?.titles?.[entry.id] || entry.title || '未命名会话',
       group: known.has(assigned!) ? assigned! : 'none' };
   });
+  if (ranks.size) all.sort((a, b) => (ranks.get(a.id) ?? ranks.size) - (ranks.get(b.id) ?? ranks.size));
   const filtered = all.filter(entry => !needle || [entry.title, entry.pageTitle, entry.pageUrl]
     .some(value => String(value || '').toLocaleLowerCase().includes(needle)));
   const visible = filtered.filter(entry => view === 'all' || needle || !folded.has(entry.group));

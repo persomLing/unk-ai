@@ -181,8 +181,11 @@ interface SelectionImageCapture extends PageTarget {
   visual: { id: string; type: string; src: string };
 }
 
+export interface SourceRange { version: 1; start: number; end: number; lines: number }
+
 interface DocumentAttachment extends AttachmentBase {
   type: 'document';
+  sourceRange?: SourceRange;
   mime?: string;
   text: string;
   truncated?: boolean;

@@ -302,6 +302,13 @@
   font-weight: 650;
 }
 
+#history-drawer .ho-pin {
+  color: var(--teal);
+  font-size: 10.5px;
+  font-weight: 650;
+  margin-inline-end: 6px;
+}
+
 #history-drawer .ho-date {
   flex: 0 0 auto;
   color: var(--muted);

@@ -378,7 +378,10 @@ figcaption { padding: 6px 2px 0; font-size: 12px; line-height: 1.5; color: var(-
 <button type="button" class="hotspot" data-hotspot="hotspot-13-4" aria-label="4 打开设置" aria-expanded="false" aria-controls="guide-note" style="--x:24%;--y:91.5%"><span>4</span></button>
 <template id="hotspot-13-4"><strong class="note-title">打开设置</strong><p>点历史侧栏左下角的设置按钮。</p><p class="note-result">账号、模型、保存目录和界面外观都在这里调整。</p></template></div></div>
 <figcaption>图 13 · 在历史里查找并分组对话</figcaption></figure>
-<p>点左上角的历史图标，用关键字找对话，也可以把相关对话放进同一个分组。生成中可点停止。想改题时，悬停自己的消息，点回退把原问题带回输入框。</p>
+<p>点左上角的历史图标，用关键字找对话，也可以把相关对话放进同一个分组。在对话的「…」菜单点「置顶对话」，它会排到所在分组和「全部对话」顶部。再次打开菜单可取消置顶。</p>
+<p><strong>查找当前对话</strong>。点标题旁的放大镜，或在侧栏按 <code>Ctrl+F</code>（Mac 用 <code>⌘+F</code>），输入关键词。查找范围包括还没滚动加载的提问和回复正文，按消息计数，跳过思考、附件正文和工作台卡片数据。用 Enter 和 Shift+Enter 前后切换，在查找栏按 Esc 或点关闭回到原阅读位置。</p>
+<p><strong>整理较早记录</strong>。在「设置 → 界面外观」开启容量入口，打开侧栏底部的「会话整理」。至少三轮对话后，可先查看整理到第几轮、预计文字用量与摘要上限，再点「整理较早记录」。旧摘要和新增历史文字（可能包含文档内容）会交给当前模型，可能产生费用。短对话不一定节省容量。可中途停止。手动整理保留最近两轮，所有原消息仍可查找。自动整理仍按输入预算触发。</p>
+<p>生成中可点停止。想改题时，悬停自己的消息，点回退把原问题带回输入框。回退或重试涉及摘要覆盖的记录时，旧摘要会失效，仍保留的原消息会重新参与容量估算。</p>
 <p>停止或失败后，如果问题和所用资料都没变，重新发送会替换原回合的回答。基金研究重发前要检查配置，若检查失败或在检查时停止，输入框与任务选择会保留。</p>
 <p>在多个窗口打开同一条对话时，继续提问会保留其他窗口已保存的回答图片和会话偏好。如果两边同时改动了消息顺序，保存可能提示版本变化。请先复制尚未保存的内容，再重新打开对话核对。</p>
 </section>
@@ -409,6 +412,7 @@ figcaption { padding: 6px 2px 0; font-size: 12px; line-height: 1.5; color: var(-
 <button type="button" class="hotspot" data-hotspot="hotspot-15-2" aria-label="2 写明要从附件提取什么" aria-expanded="false" aria-controls="guide-note" style="--x:56%;--y:52%"><span>2</span></button>
 <template id="hotspot-15-2"><strong class="note-title">写明要从附件提取什么</strong><p>输入「从附件提取三季度数字，按季度排成一张表」这类要求。</p><p class="note-result">把分散的内容转成可以直接复查或继续整理的结果。</p></template></div></div>
 <figcaption>图 15 · 文档已加入，可指定要提取什么</figcaption></figure>
+<p><strong>按行添加源码与配置</strong>。上传 UTF-8 编码的 Python、TypeScript、Java、SQL、JSON、YAML、XML、TOML、Dockerfile 或 Makefile 等文件时，先在本地预览，按原文件填写起止行。单个文件最大 5 MB，每次最多选 5 万字符。较长文件可以改选靠后的行。检查并排除密钥后点「添加所选行」。只有选中内容及文件名、行范围等信息会随问题提交。预览行号不会写入代码，缩进和空行保留。取消可放弃添加。</p>
 <p>确认文件卡出现后，写明要从附件找什么。例如「提取三季度收入，按季度排成表」。</p>
 <h3>放大图，核对读到的细节</h3>
 <figure id="figure-16" class="guide-figure">

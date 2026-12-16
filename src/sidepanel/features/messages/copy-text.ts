@@ -198,6 +198,19 @@ export function markdownToPlainText(value: unknown) {
   return stripPageCitationTokens(renderBlocks(blockTree(markdown.parse(String(value ?? ''), {}))), { keepPdfLabel: true });
 }
 
+/** Search visible labels only, never link targets or plugin card payloads. */
+export function searchableMarkdown(value: string) {
+  const tokens = markdown.parse(value, {});
+  for (const token of tokens) {
+    if (token.type === 'fence' && /^unk-plugin:/i.test(token.info.trim())) token.content = '';
+    for (const part of token.children || []) {
+      if (part.type === 'link_open') part.attrSet('href', '');
+      if (part.type === 'image') part.attrSet('src', '');
+    }
+  }
+  return stripPageCitationTokens(renderBlocks(blockTree(tokens)), { keepPdfLabel: true });
+}
+
 /** Capture strings once so later streaming updates cannot change a copy choice. */
 export function messageCopyContent(message?: CopyTextMessage | null) {
   const body = String(message?.content ?? '');
