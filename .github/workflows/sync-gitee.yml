@@ -28,7 +28,7 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Mirror branches, tags, and releases to Gitee
         shell: bash
@@ -163,6 +163,8 @@ jobs:
                       [
                           "curl",
                           "-sS",
+                          "--connect-timeout",
+                          "30",
                           "--max-time",
                           "300",
                           "-w",
@@ -214,7 +216,7 @@ jobs:
               gitee_repo_url = f"https://gitee.com/api/v5/repos/{GITEE_OWNER}/{REPO_NAME}"
               gt_status, gt_raw = api_request(gitee_repo_url, headers={"Authorization": f"Bearer {GITEE_TOKEN}"})
               if gt_status == 404:
-                  print(f"Creating Gitee repository {GITEE_OWNER}/{REPO_NAME} (private={is_private})...")
+                  print(f"Creating Gitee repository {GITEE_OWNER}/{REPO_NAME} (private={is_private})...", flush=True)
                   c_status, c_raw = api_request(
                       "https://gitee.com/api/v5/user/repos",
                       method="POST",
@@ -245,7 +247,7 @@ jobs:
                   gh_env = os.environ.copy()
                   gh_env["GIT_ASKPASS"] = gh_askpass
                   gh_env["GIT_TERMINAL_PROMPT"] = "0"
-                  print(f"Cloning bare mirror from {GITHUB_REPOSITORY}...")
+                  print(f"Cloning bare mirror from {GITHUB_REPOSITORY}...", flush=True)
                   run_cmd(["git", "clone", "--bare", f"https://github.com/{GITHUB_REPOSITORY}.git", mirror_dir], env=gh_env)
 
                   heads = run_cmd(["git", "--git-dir", mirror_dir, "show-ref", "--heads"], check=False).stdout.strip()
@@ -260,7 +262,7 @@ jobs:
                       gt_env = os.environ.copy()
                       gt_env["GIT_ASKPASS"] = gt_askpass
                       gt_env["GIT_TERMINAL_PROMPT"] = "0"
-                      print(f"Pushing {refspecs} to gitee.com/{GITEE_OWNER}/{REPO_NAME}...")
+                      print(f"Pushing {refspecs} to gitee.com/{GITEE_OWNER}/{REPO_NAME}...", flush=True)
                       run_cmd(
                           [
                               "git",
@@ -284,12 +286,12 @@ jobs:
                       },
                   )
                   if p_status not in (200, 201):
-                      print(f"Warning: could not set Gitee default_branch to {default_branch} ({p_status}): {scrub(p_raw)}")
+                      print(f"Warning: could not set Gitee default_branch to {default_branch} ({p_status}): {scrub(p_raw)}", flush=True)
 
                   if SYNC_RELEASES:
                       gh_releases = fetch_github_releases()
                       gt_releases = fetch_gitee_releases()
-                      print(f"Syncing {len(gh_releases)} GitHub release(s) to Gitee...")
+                      print(f"Syncing {len(gh_releases)} GitHub release(s) to Gitee...", flush=True)
                       asset_dir = os.path.join(tmpdir, "assets")
                       os.makedirs(asset_dir, exist_ok=True)
                       synced_releases = 0
@@ -372,10 +374,15 @@ jobs:
                                           continue
                                       tmp_asset = os.path.join(asset_dir, asset_name)
                                       try:
+                                          print(f"[{tag_name}] uploading {asset_name}...", flush=True)
                                           run_cmd(
                                               [
                                                   "curl",
                                                   "-fsSL",
+                                                  "--connect-timeout",
+                                                  "30",
+                                                  "--max-time",
+                                                  "180",
                                                   "-H",
                                                   f"Authorization: Bearer {GITHUB_TOKEN}",
                                                   "-H",
@@ -395,7 +402,8 @@ jobs:
 
                       print(
                           f"Release sync summary: created_or_updated={synced_releases}, "
-                          f"uploaded_assets={uploaded_assets}, errors={len(errors)}"
+                          f"uploaded_assets={uploaded_assets}, errors={len(errors)}",
+                          flush=True,
                       )
               finally:
                   shutil.rmtree(tmpdir, ignore_errors=True)
@@ -405,7 +413,7 @@ jobs:
                       print(f"ERROR: {err}", file=sys.stderr)
                   sys.exit(1)
 
-              print("Sync to Gitee completed successfully.")
+              print("Sync to Gitee completed successfully.", flush=True)
 
 
           if __name__ == "__main__":
