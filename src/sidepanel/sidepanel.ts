@@ -94,12 +94,10 @@ import {
 } from '../utils/conversation-store.ts';
 import {
   getDirectoryInfo,
-  readConversationOrganizationRecord,
-  readLocalUserDataRecord,
+  withOrganizationDirectory,
+  withUserDataDirectory,
   requestDirectoryPermission,
   restoreConversationDirectory,
-  writeConversationOrganizationRecord,
-  writeLocalUserDataRecord,
 } from '../utils/local-directory.ts';
 import { installLocalUserDataWatcher } from '../utils/local-user-data-sync.ts';
 import {
@@ -130,6 +128,7 @@ import {
   safeAttachmentDataUrl,
 } from '../utils/attachments.ts';
 import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
+import { isTurnScopedTabReference } from '../utils/tab-reference.ts';
 import { isSourceDocument, readSourceDocument } from '../utils/source-document.ts';
 import { previewSource } from './features/attachments/source-preview.ts';
 import { previewBook } from './features/attachments/book-preview.ts';
@@ -181,7 +180,7 @@ import { createOnboardingCard, shouldShowOnboarding } from './features/onboardin
 import './features/onboarding/onboarding.css';
 import { createAccountLoginModal } from '../ui/account-login-modal.ts';
 import '../ui/account-login-modal.css';
-import { normalizeDraftSource } from './features/welcome/draft-source.ts';
+import { normalizeDraftSource, requireIndependentDraftSource } from './features/welcome/draft-source.ts';
 import { decodeWelcomeTopics, DEFAULT_WELCOME_TOPICS, WELCOME_TOPICS_KEY } from './features/welcome/topic-preferences.ts';
 import { createAgentTurnCallbacks } from './features/agent/agent-turn-callbacks.ts';
 import { createConversationSaver } from './features/storage/conversation-save.ts';
@@ -229,6 +228,7 @@ import { createConversationFind } from './features/messages/conversation-find.ts
 import {
   BOOKMARKS_STORAGE_KEY,
   forkConversation,
+  searchHistoryMessages,
   loadBookmarkedMessages,
   openBookmarkPreview,
   removeBookmark,
@@ -238,7 +238,11 @@ import { createMessageTools } from './features/history/message-tools.ts';
 import { validateMemory } from '../utils/user-memory.ts';
 import { decodeTemplates, TEMPLATE_KEY } from '../utils/prompt-templates.ts';
 import { saveLocalConversation } from '../utils/conversation-store.ts';
-import { createTemplateLibrary } from './features/composer/template-library.ts';
+import { promptEntries, homeTopics, joinPrompts } from '../utils/prompt-library.ts';
+import { extractSource, reuseHint, suggestionKey } from './features/composer/prompt-author.ts';
+import type { createTemplateLibrary } from './features/composer/template-library.ts';
+import { expandPrompt } from './features/composer/expand-prompt.ts';
+import { createDeferredView } from './core/deferred-view.ts';
 import { insertPrompt } from './features/composer/insert-prompt.ts';
 import { createTextPreview } from './features/messages/text-preview.ts';
 import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts';
@@ -271,13 +275,13 @@ import {
   showPageReadFailure,
   showPageReading,
   showPdfReading,
-} from './features/page-reading/page-reader-slot.ts';
+} from './features/page-reading/page-reading-feedback.ts';
 import { createSidepanelComposition } from './composition/composition-root.ts';
 import { createSidepanelApplication } from './composition/application-root.ts';
 import { createBackgroundReplyClient } from './features/background-reply/background-reply-client.ts';
 import { createSkillLibrary } from './features/skills/skill-library.ts';
 import { BUILTIN_SKILLS, isBuiltinSkillId } from './features/skills/builtin-skills.ts';
-import { createSkillLibraryView } from './features/skills/skill-library-view.ts';
+import type { createSkillLibraryView } from './features/skills/skill-library-view.ts';
 import { resolveBundledSkillManual } from './features/skills/skill-vite-manuals.ts';
 import { createLocalManualStore } from './core/local-manual-store.ts';
 import './core/manual-preview.css';
@@ -298,10 +302,10 @@ import {
   mergePluginEntries,
   createDefaultPluginRegistryClient,
   createPluginPanel,
-  createPluginLibraryView,
   createPluginImageSaver,
   pluginEntries,
 } from './features/plugins/plugin-workbench.ts';
+import type { createPluginLibraryView } from './features/plugins/plugin-library-view.ts';
 import { withPluginSnapshot } from './features/plugins/plugin-submission.ts';
 import { getFundSkill } from './features/fund-mode/fund-skills.ts';
 import { recallQueuedDraft } from './features/composer/queue-recall.ts';
@@ -397,18 +401,12 @@ let conversationSkillSave: ConversationSave | null = null;
 let conversationFundModeSave: ConversationSave | null = null;
 let pluginPreferenceSave: ConversationSave | null = null;
 let pluginPanel: ReturnType<typeof createPluginPanel> | undefined;
-let pluginLibraryView: ReturnType<typeof createPluginLibraryView> | undefined;
+let pluginLibraryView: ReturnType<typeof createDeferredView<Parameters<ReturnType<typeof createPluginLibraryView>['open']>>> | undefined;
 const conversationOrganization = createConversationOrganizationStore({
-  fileStore: {
-    read: () => readConversationOrganizationRecord(),
-    write: snapshot => writeConversationOrganizationRecord(snapshot),
-  },
+  withFileStore: withOrganizationDirectory,
 });
 const localUserDataSync = installLocalUserDataWatcher({
-  fileStore: {
-    read: () => readLocalUserDataRecord(),
-    write: snapshot => writeLocalUserDataRecord(snapshot),
-  },
+  fileStore: withUserDataDirectory,
 });
 let selectionExplainActionReady = false;
 
@@ -516,14 +514,14 @@ const selectionExplainAction = typeof createSelectionExplainAction === 'function
   send: async ({ action, selection, target }) => {
     if(action.action==='template'){
       const owner=state.conversation;
-      const library=await awaitWithTimeout(chrome.storage.local.get(TEMPLATE_KEY),{timeoutMs:3000});
-      const item=decodeTemplates(library[TEMPLATE_KEY]).find(t=>t.menu&&t.id===action.templateId);
+      const library=await awaitWithTimeout(chrome.storage.local.get([TEMPLATE_KEY,WELCOME_TOPICS_KEY]),{timeoutMs:3000});
+      const item=promptEntries(library).find(t=>t.menu&&t.id===action.templateId);
       if(!item || owner!==state.conversation || historyToolsBusy() || pastedText.getValue() || state.attachments.length
         || agentSlot?.isMode() || pluginPanel?.current() || state.videoDraft || pastedText.enabled)
         throw new Error('模板不可用或有未处理草稿，请回到空白输入框重试。');
       const text='网页选区（仅供参考） '+target.url+'\n'+selection.text;
       state.attachments.push({type:'document',id:makeId(),templateSource:target,name:'原网页选区 · '+selection.text.slice(0,20),text,size:new Blob([text]).size});
-      pastedText.setValue(item.text,{detectImageMode:false});
+      pastedText.setValue(expandPrompt(item.text),{detectImageMode:false});
       pastedText.handleInput();renderAttachments();input.focus();
       toast('已插入模板和原选区，本轮不会自动读取其他页面。');
       return;
@@ -822,6 +820,7 @@ function composerModeSnapshot() {
   const skillName = turnSkill?.skill?.name || state.conversationSkill?.name || '';
   const skillScope = turnSkill ? 'turn' : state.conversationSkill ? 'conversation' : '';
   return {
+    hasTabReferences: state.attachments.some(isTurnScopedTabReference),
     pluginName: pluginPanel?.current()?.name,
     pluginCompatibility: pluginPanel?.current()?.compatibility,
     skillName,
@@ -834,7 +833,7 @@ function composerModeSnapshot() {
   };
 }
 
-function composerModeBlockReason(target: Parameters<typeof modeConflictReason>[0], targetPluginCompatibility?: { skills?: boolean }) {
+function composerModeBlockReason(target: Parameters<typeof modeConflictReason>[0], targetPluginCompatibility?: Parameters<typeof modeConflictReason>[2]) {
   return modeConflictReason(target, composerModeSnapshot(), targetPluginCompatibility);
 }
 
@@ -1039,8 +1038,10 @@ function syncOnboardingCard() {
     hasConversation: Boolean(state.conversation?.messages?.length),
   });
 }
+let cachedTemplates = decodeTemplates(undefined);
+function libraryTopics(){return homeTopics(joinPrompts(cachedTemplates,state.welcomeTopics))}
 function renderWelcomePrompts() {
-  welcomeView.render(welcomePromptsFor(state.activePageSignal || {}, { topics: state.welcomeTopics }));
+  welcomeView.render(welcomePromptsFor(state.activePageSignal || {}, { topics: libraryTopics() }));
 }
 
 function setPageSelection(
@@ -1586,6 +1587,27 @@ function ensureMessageVisible(messageId: string | null | undefined) {
   return { found: true, jumped: true };
 }
 
+let reuseCandidate:PanelMessage|undefined;
+let suggestReuse=false;
+function paintReuseHint(article:HTMLElement,c:Conversation,m:PanelMessage){
+  const old=article.querySelector('.pl-suggestion');
+  if(!suggestReuse||m!==reuseCandidate||m!==c.messages.at(-1)){old?.remove();return}
+  if(old){
+    if(article.lastElementChild!==old)article.append(old);
+    return;
+  }
+  const question=c.messages.at(-2);
+  if(!question||question.role!=='user'||question.pluginId||question.agentTask||question.pageCommand||m.agent||m.pluginId||m.status!=='complete')return;
+  const hint=reuseHint(question.displayContent??question.content);
+  if(!hint)return;
+  const row=document.createElement('div');row.className='pl-suggestion';
+  row.textContent='下次也这样做？';
+  const open=document.createElement('button'),skip=document.createElement('button');
+  open.type=skip.type='button';open.textContent='提炼为'+hint;skip.textContent='不用了';
+  skip.onclick=()=>{reuseCandidate=undefined;row.remove()};
+  open.onclick=()=>{extractPrompt(c,m,hint==='技能'?'skill':'prompt');skip.click()};
+  row.append(open,skip);article.append(row);
+}
 function renderConversation({ scroll = false, skipRestore = false } = {}) {
   if (state.rewoundCommand?.conversationId !== state.conversation?.id) state.rewoundCommand = null;
   videoTimestampNavigation?.sync();
@@ -1648,6 +1670,7 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
       citationContext: citationContextForReply(message, conversation!.messages[index - 1], conversation),
       pluginReplyId: pluginReplyId(conversation, index),
     });
+    if(message.role==='assistant')paintReuseHint(article,conversation!,message);
   }
   while (cursor) {
     const discarded = cursor;
@@ -2179,6 +2202,8 @@ async function renderBookmarkedMessage(container: HTMLElement, item: BookmarkedM
 historySidebar = createHistorySidebar({
   drawer: historyDrawer!, organization: conversationOrganization, formatDate: formatDate as (value?: string) => string,
   onOpen: selectConversation,
+  searchMessages: (query, signal) => searchHistoryMessages(query, { current: () => state.conversation, signal }),
+  onLocateMessage: locateConversationMessage,
   onNew: newConversation,
   onOpenBookmark(item: BookmarkedMessage) {
     openBookmarkPreview(item, {
@@ -2260,7 +2285,15 @@ function historyToolsBusy() {
     || state.preparingAttachments || agentSlot?.isBusy() || state.messageQueue.length);
 }
 const currentGroup = () => historyOrganization?.assignments[state.conversation?.id || ''];
+function extractPrompt(c:Conversation,m:PanelMessage,target:'prompt'|'skill'='prompt'){
+  if(c!==state.conversation)return;
+  const source=extractSource(c,m);
+  if(!source){toast('没有可提炼的正文。','info');return}
+  if(target==='skill')void skillLibraryView.open({aiSource:source});
+  else templates.open(false,source);
+}
 const messageTools = createMessageTools({
+  onExtract:extractPrompt,
   current: () => state.conversation, group: currentGroup, blocked: historyToolsBusy, notify: toast,
   onBookmarkChanged: () => { void refreshBookmarks(); },
   save: async conversation => {
@@ -2820,13 +2853,32 @@ $('#composer-skill-bar')?.addEventListener('click', (event) => {
   }
 });
 const localManualStore = createLocalManualStore();
-const skillLibraryView = createSkillLibraryView({
-  root: $<HTMLDialogElement>('#skills-dialog')!, store: skillLibrary,
-  getContextKey: () => state.conversation?.id || '',
-  getApplyBlockReason: skillApplyBlockReason, onApply: applySkill,
-  resolveBundledManual: resolveBundledSkillManual,
-  manualStore: localManualStore,
-  onNotice: (message, kind) => toast(message, kind),
+// Only the latest pending dialog open may claim the side panel.
+let dialogOpenRevision = 0;
+function claimDialogOpen() {
+  const revision = ++dialogOpenRevision;
+  return () => revision === dialogOpenRevision;
+}
+const skillLibraryView = createDeferredView<Parameters<ReturnType<typeof createSkillLibraryView>['open']>>({
+  claim: claimDialogOpen,
+  scope: () => state.conversation?.id || '',
+  onError: error => toast((error as Error)?.message || '功能加载失败，请重试。', 'error'),
+  async load() {
+    const { createSkillLibraryView } = await import('./features/skills/skill-library-view.ts');
+    return () => createSkillLibraryView({
+      root: $<HTMLDialogElement>('#skills-dialog')!, store: skillLibrary,
+      getContextKey: () => state.conversation?.id || '',
+      getApplyBlockReason: skillApplyBlockReason, onApply: applySkill,
+      resolveBundledManual: resolveBundledSkillManual,
+      manualStore: localManualStore,
+      gateway: modelGateway,
+      profile: () => state.accountSession?.mode === 'account' && state.accountSession.status !== 'active' ? null : chatRequestProfile(),
+      getOwner: () => state.accountSession?.mode === 'account'
+        ? (state.accountSession.status === 'active' ? state.accountSession.user?.username || 'account' : '')
+        : 'local',
+      onNotice: (message, kind) => toast(message, kind),
+    });
+  },
 });
 composerAddMenu = createComposerAddMenu({
   root: $('#attach-menu')!, trigger: $<HTMLButtonElement>('#attach-button')!, store: skillLibrary,
@@ -3020,6 +3072,8 @@ application.subscribe((event: SidepanelApplicationEvent) => {
   } else if (event.type === 'run:terminal') {
     videoFrameActions.onTerminal(event);
     if (state.conversation?.id === event.conversationId) {
+      const last=state.conversation?.messages.at(-1);
+      if(last?.role==='assistant' && last.status==='complete' && last.runId===event.runId && event.status==='completed')reuseCandidate=last;
       syncReadingCompanion(undefined, event as SidepanelApplicationEvent & { status: string });
       renderConversation(); refreshContextUsage();
     }
@@ -3409,25 +3463,51 @@ $('#fund-menu-section')?.addEventListener('click', (event) => {
     : FUND_WORKFLOW_ITEMS.find(item => item.id === id);
   if (scenario) fundModeUi.fillQuickDraft(scenario);
 });
-let cachedTemplates = decodeTemplates(undefined);
-void chrome.storage?.local?.get(TEMPLATE_KEY).then(data => {
-  cachedTemplates = decodeTemplates(data[TEMPLATE_KEY]);
-}).catch(() => {});
-chrome.storage?.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && changes[TEMPLATE_KEY]) {
-    try { cachedTemplates = decodeTemplates(changes[TEMPLATE_KEY].newValue); } catch {}
+let templatesChanged=false, suggestionChanged=false;
+void chrome.storage.local.get([TEMPLATE_KEY,suggestionKey]).then(data=>{
+  if(!suggestionChanged)suggestReuse=data[suggestionKey]!==false;
+  if(!templatesChanged){cachedTemplates=decodeTemplates(data[TEMPLATE_KEY]);renderWelcomePrompts()}
+}).catch(()=>{});
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area!=='local')return;
+  if(changes[suggestionKey]){
+    suggestionChanged=true;suggestReuse=changes[suggestionKey].newValue!==false;
+    if(!suggestReuse){reuseCandidate=undefined;messagesElement.querySelector('.pl-suggestion')?.remove()}
+  }
+  if(changes[TEMPLATE_KEY]){
+    templatesChanged=true;
+    try{cachedTemplates=decodeTemplates(changes[TEMPLATE_KEY].newValue);renderWelcomePrompts()}catch{}
   }
 });
 
-const templates = createTemplateLibrary({
-  input, owner: () => state.conversation, draft: pastedText.getEditableDraft, total: () => pastedText.getPrompt().length,
-  apply: ({ text, anchors, cursor }) => {
-    pastedText.setValue(text, { detectImageMode: false, anchors });
-    input.setSelectionRange(cursor, cursor);
-    pastedText.handleInput();
-    slashCommands.close();
+function setIndependentPrompt(source?:{topicId:string; label:string}){
+  if(!source)return;
+  state.draftSource=requireIndependentDraftSource(source);
+  state.rewoundCommand=null;
+  agentSlot?.setMode(false);
+  clearPageSelection();
+}
+const templates = createDeferredView<Parameters<ReturnType<typeof createTemplateLibrary>['open']>>({
+  claim: claimDialogOpen,
+  scope: () => JSON.stringify([state.conversation?.id, state.draftRevision, input.value, input.selectionEnd]),
+  onError: error => toast((error as Error)?.message || '功能加载失败，请重试。', 'error'),
+  async load() {
+    const { createTemplateLibrary } = await import('./features/composer/template-library.ts');
+    return () => createTemplateLibrary({
+      gateway:modelGateway,
+      profile:()=>state.accountSession?.mode==='account'&&state.accountSession.status!=='active'?null:chatRequestProfile(),
+      input, owner: () => state.conversation, draft: pastedText.getEditableDraft, total: () => pastedText.getPrompt().length,
+      apply: ({ text, anchors, cursor },source) => {
+        setIndependentPrompt(source);
+        pastedText.setValue(text, { detectImageMode: false, anchors });
+        input.setSelectionRange(cursor, cursor);
+        pastedText.handleInput();
+        slashCommands.close();
+      },
+    });
   },
 });
+window.addEventListener('pagehide', templates.dispose, { once: true });
 $('#open-templates')!.addEventListener('click', () => templates.open());
 const slashCommands = createSlashCommandPalette({
   input,
@@ -3447,35 +3527,53 @@ const slashCommands = createSlashCommandPalette({
         fundScenario: scenario,
       }))
       : [];
-    const templateQuickCommands = cachedTemplates.map(item => ({
-      id: `tpl:${item.id}`,
-      group: '提示词模板',
-      command: `/${item.title}`,
-      label: item.title,
-      description: item.text.replace(/\s+/g, ' ').slice(0, 48),
-      icon: 'pencil',
-      keywords: ['tpl', 'muban', '模板', item.title],
-      templateText: item.text,
-    }));
     return [
       { id: 'fund', group: state.fundMode ? '基金研究 · 盈米 MCP' : '通用指令', command: '/fund', label: state.fundMode ? '退出基金模式' : '基金研究模式', description: state.fundMode ? '返回普通阅读与对话模式' : '开启盈米 MCP 金融基金研究工作台', icon: 'trending-up', keywords: ['jijin', 'fund', '基金', '理财', '盈米', 'mcp'] },
       ...fundOnlyCommands,
-      { id: 'template', group: '通用指令', command: '/template', label: '提示词模板', description: '选择、新建或管理模板', icon: 'pencil' },
+      {
+        id: 'prompt-menu',
+        group: '通用指令',
+        command: '/提示词',
+        label: '提示词',
+        description: '展开选择具体提示词',
+        icon: 'pencil',
+        keywords: ['prompt', 'template', 'tpl', 'muban', 'tishici', '提示词', '模板'],
+        getChildren: () => [
+          ...joinPrompts(cachedTemplates, state.welcomeTopics).map(item => ({
+            id: `tpl:${item.id}`,
+            command: item.title,
+            label: item.title,
+            description: item.subtitle || item.text.replace(/\s+/g, ' ').slice(0, 48),
+            icon: 'message',
+            templateText: item.text,
+            independentSource: item.independent
+              ? { topicId: item.topic?.id || 'tpl-' + item.id, label: item.title }
+              : undefined,
+          })),
+          {
+            id: 'template',
+            command: '管理提示词',
+            label: '管理提示词',
+            description: '打开提示词库，新建、编辑或 AI 创建',
+            icon: 'pencil',
+          },
+        ],
+      },
       ...(pluginPanel?.commands() ?? []),
       { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
       { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
       { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '合并≤5集、依次排队≤10集，支持贴链接', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
       { id: 'img', group: '通用指令', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
       { id: 'new', group: '通用指令', command: '/new', label: '新建对话', description: '开启一段新的空白对话', icon: 'edit', keywords: ['chat', 'xin', '新对话'] },
-      ...templateQuickCommands,
     ];
   },
   onExecute: item => {
     if (item.id === 'template') { templates.open(true); return; }
-    const templateText = (item as { templateText?: string }).templateText;
+    const { templateText, independentSource } = item as { templateText?: string; independentSource?: Parameters<typeof setIndependentPrompt>[0] };
     if (templateText !== undefined) {
       try {
-        const applied = insertPrompt(pastedText.getEditableDraft(), input.selectionEnd, templateText, true, pastedText.getPrompt().length);
+        const applied = insertPrompt(pastedText.getEditableDraft(), input.selectionEnd, expandPrompt(templateText), true, pastedText.getPrompt().length);
+        setIndependentPrompt(independentSource);
         pastedText.setValue(applied.text, { detectImageMode: false, anchors: applied.anchors });
         input.setSelectionRange(applied.cursor, applied.cursor);
         pastedText.handleInput();
@@ -3792,15 +3890,11 @@ document.addEventListener('click', (event) => {
 
 $('#welcome')?.addEventListener('click', createWelcomeAction({
   state, input, pastedText, summarizePage, getComposer: () => $('#composer'),
-  getWelcomeTopics: () => state.welcomeTopics, getAgentSlot: () => agentSlot,
+  getWelcomeTopics: libraryTopics, getAgentSlot: () => agentSlot,
   clearPageSelection, resizeInput, updateComposer,
 }));
 
-$('#welcome-topics-settings')?.addEventListener('click', () => {
-  if (!chrome.runtime?.getURL || !chrome.tabs?.create) return;
-  void awaitWithTimeout(chrome.tabs.create({ url: `${chrome.runtime.getURL('src/options/index.html')}#topics-section` }),
-    { timeoutMs: 3000, message: '打开话题设置超时。' }).catch(() => toast('无法打开话题设置，可从历史侧栏进入设置。', 'error'));
-});
+$('#welcome-topics-settings')?.addEventListener('click',()=>templates.open());
 
 $('#queue-recall')?.addEventListener('click', recallQueueItem);
 
@@ -4347,19 +4441,27 @@ const startupController = new AbortController();
         || state.compressing || agentSlot?.isBusy() || agentTaskRestart.isPending() || application.runner.active()),
     },
   });
-  pluginLibraryView = createPluginLibraryView({
-    root: $<HTMLDialogElement>('#plugins-dialog')!,
-    entries: allPluginEntries,
-    store: pluginStore,
-    sourceDir: pluginSourceDirectory,
-    runtimeDir: pluginRuntimeDirectory,
-    registry: pluginRegistry,
-    hostVersion,
-    manualStore: localManualStore,
-    panel: pluginPanel,
-    onTogglePlugin: id => { void pluginPanel?.toggle(id); },
-    onReloadExtension: () => { chrome.runtime?.reload?.(); },
-    onNotice: (message, kind) => toast(message, kind),
+  pluginLibraryView = createDeferredView<Parameters<ReturnType<typeof createPluginLibraryView>['open']>>({
+    claim: claimDialogOpen,
+    scope: () => state.conversation?.id || '',
+    onError: error => toast((error as Error)?.message || '功能加载失败，请重试。', 'error'),
+    async load() {
+      const { createPluginLibraryView } = await import('./features/plugins/plugin-library-view.ts');
+      return () => createPluginLibraryView({
+        root: $<HTMLDialogElement>('#plugins-dialog')!,
+        entries: allPluginEntries,
+        store: pluginStore,
+        sourceDir: pluginSourceDirectory,
+        runtimeDir: pluginRuntimeDirectory,
+        registry: pluginRegistry,
+        hostVersion,
+        manualStore: localManualStore,
+        panel: pluginPanel,
+        onTogglePlugin: id => { void pluginPanel?.toggle(id); },
+        onReloadExtension: () => { chrome.runtime?.reload?.(); },
+        onNotice: (message, kind) => toast(message, kind),
+      });
+    },
   });
   window.addEventListener('pagehide', () => { pluginLibraryView?.dispose(); void pluginPanel?.dispose(); }, { once: true });
 }

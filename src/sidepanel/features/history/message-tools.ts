@@ -13,6 +13,7 @@ interface Ports {
   save(c: Conversation): Promise<unknown>;
   attach(item: Attachment): void;
   notify(message: string, kind?: string): void;
+  onExtract?: (c: Conversation, m: Message, target: 'prompt' | 'skill') => void;
   onBookmarkChanged?: () => void;
 }
 
@@ -34,6 +35,23 @@ export function createMessageTools(ports: Ports) {
       + `<button type="button" role="menuitem" data-star>${icon('sparkles')}<span>收藏消息</span></button>`
       + `<button type="button" role="menuitem" data-memory>${icon('article')}<span>记住这条</span></button>`;
 
+    if (ports.onExtract && m.role === 'assistant' && m.status === 'complete' && !m.pluginId && !m.agent) {
+      const extractPromptItem = document.createElement('button');
+      extractPromptItem.type = 'button';
+      extractPromptItem.dataset.extract = 'prompt';
+      extractPromptItem.setAttribute('role', 'menuitem');
+      extractPromptItem.innerHTML = icon('pencil') + '<span>提炼为提示词</span>';
+      extractPromptItem.onclick = () => { close(); if (c === ports.current()) ports.onExtract?.(c, m, 'prompt'); };
+
+      const extractSkillItem = document.createElement('button');
+      extractSkillItem.type = 'button';
+      extractSkillItem.dataset.extract = 'skill';
+      extractSkillItem.setAttribute('role', 'menuitem');
+      extractSkillItem.innerHTML = icon('layers') + '<span>提炼为技能</span>';
+      extractSkillItem.onclick = () => { close(); if (c === ports.current()) ports.onExtract?.(c, m, 'skill'); };
+
+      menu.append(extractPromptItem, extractSkillItem);
+    }
     document.body.append(menu);
     const rect = anchor?.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();

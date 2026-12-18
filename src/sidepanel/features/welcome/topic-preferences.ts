@@ -1,4 +1,4 @@
-export interface WelcomeTopic { id: string; title: string; subtitle: string; prompt: string }
+export interface WelcomeTopic { id: string; title: string; subtitle: string; prompt: string; hidden?: true; contextual?: true; menu?: true }
 type TopicInput = Partial<Record<keyof WelcomeTopic, unknown>>;
 export interface TopicStorage {
   get(key: string): PromiseLike<Record<string, unknown>> | Record<string, unknown>;
@@ -39,11 +39,13 @@ export function normalizeWelcomeTopic(value: TopicInput | null | undefined): Wel
     }
     return result;
   }
+  if ([value?.hidden, value?.menu, value?.contextual].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new Error('话题显示设置无效。');
   return {
     id,
     title: field(title, 'title', '标题').replace(/\s+/g, ' '),
     subtitle: field(subtitle, 'subtitle', '副标题', true).replace(/\s+/g, ' '),
     prompt: field(prompt, 'prompt', '提示内容'),
+    ...(value?.hidden ? {hidden:true} : {}), ...(value?.menu ? {menu:true} : {}), ...(value?.contextual ? {contextual:true} : {}),
   };
 }
 

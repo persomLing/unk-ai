@@ -58,6 +58,58 @@ export function localDialog(title: string, markup: string, { footer = true }: { 
   return dialog;
 }
 
+export interface HistoryMessageHit {
+  conversationId: string;
+  conversationTitle: string;
+  messageId: string;
+  preview: string;
+}
+
+interface HistorySearchOptions {
+  current: () => Conversation | null | undefined;
+  list?: () => Promise<Conversation[]>;
+  signal?: AbortSignal;
+}
+
+export async function searchHistoryMessages(query: string, {
+  current, list = listHistoryRecords, signal,
+}: HistorySearchOptions): Promise<HistoryMessageHit[]> {
+  signal?.throwIfAborted();
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  const entries = await awaitWithTimeout(list(), { ...(signal ? { signal } : {}), timeoutMs: 10000 });
+  signal?.throwIfAborted();
+  const records = new Map(entries.map(item => [item.id, item]));
+  const active = current();
+  if (active?.id && active.storage !== 'temporary') records.set(active.id, active);
+  const hits: HistoryMessageHit[] = [];
+  let slice = performance.now();
+  for (const conversation of [...records.values()].sort((a, b) =>
+    String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))) {
+    if (conversation.storage === 'temporary') continue;
+    for (const message of [...conversation.messages].reverse()) {
+      if (performance.now() - slice > 10) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        signal?.throwIfAborted();
+        slice = performance.now();
+      }
+      if (!message.id || message.optimistic) continue;
+      const text = messageSearchText(message, conversation.messages);
+      const index = text.toLowerCase().indexOf(needle);
+      if (index < 0) continue;
+      const start = Math.max(0, index - 40);
+      hits.push({
+        conversationId: conversation.id, messageId: message.id,
+        conversationTitle: conversation.title || '未命名会话',
+        preview: (start ? '…' : '') + text.slice(start, start + 120).replace(/\s+/g, ' ').trim()
+          + (text.length > start + 120 ? '…' : ''),
+      });
+      if (hits.length === 150) return hits;
+    }
+  }
+  return hits;
+}
+
 export const BOOKMARKS_STORAGE_KEY = 'messageBookmarks';
 
 export interface BookmarkedMessage {

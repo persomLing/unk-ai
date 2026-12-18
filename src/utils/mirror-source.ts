@@ -47,7 +47,7 @@ export function pluginRegistryUrlsFor(source: MirrorSource): readonly string[] {
 
 export function isTrustedGiteeHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
-  return lower === 'gitee.com' || lower.endsWith('.gitee.com');
+  return lower === 'gitee.com' || lower.endsWith('.gitee.com') || lower === 'raw.giteeusercontent.com';
 }
 
 type StorageLike = Pick<chrome.storage.StorageArea, 'get' | 'set'>;

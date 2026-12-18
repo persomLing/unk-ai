@@ -6812,16 +6812,7 @@ dialog.unk-modal:not([open]) { display: none; }
 .message-tools-menu button:hover .icon, .message-tools-menu button.is-starred .icon { color: var(--teal); }
 .message-tools-menu button.is-starred { color: var(--teal); font-weight: 600; }
 
-/* Template library & Book preview */
-#template-library { max-width: 470px; }
-.template-fields { border: 0; margin: 0; min-width: 0; }
-.template-field { display: grid; gap: 5px; }
-.template-menu-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-card); cursor: pointer; }
-.template-menu-toggle strong { display: block; font-size: 12px; font-weight: 600; color: var(--ink); }
-.template-menu-toggle small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
-.template-status { padding: 0 18px 8px; }
-.template-status:empty { display: none; }
-
+/* Book preview */
 .book-preview-dialog { max-width: 580px; }
 .book-controls-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .book-control-field { display: grid; gap: 5px; min-width: 0; }

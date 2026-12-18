@@ -1,5 +1,5 @@
 const groups = [
-  ['外观与偏好','appearance','topics','memory'],
+  ['外观与偏好','appearance','topics','skills','memory'],
   ['账号与模型','account','connection','models','parameters','providers'],
   ['工具与权限','research','fund','agent'],
   ['数据与用量','storage','backup','usage','diagnostics'],

@@ -20,7 +20,8 @@ function researchPayload(result: ResearchToolResult): ToolJsonObject {
   const common = { kind: result.kind, untrusted: result.untrusted, notice: result.notice };
   if (result.kind === 'search') {
     return { ...common, query: result.query, capturedAt: result.capturedAt, sources: result.sources, truncated: result.truncated,
-      ...(result.empty ? { empty: true } : {}) };
+      ...(result.empty ? { empty: true } : {}), ...(result.ok === false ? { ok: false, code: result.code } : {}),
+      ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}) };
   }
   return { ...common, source: result.source, reused: result.reused, ...(result.ok === false ? { ok: false } : {}),
     ...(result.code ? { code: result.code } : {}), ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}) };

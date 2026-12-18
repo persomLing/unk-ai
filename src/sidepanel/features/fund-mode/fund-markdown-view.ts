@@ -102,7 +102,7 @@ const MAX_KPI_ITEMS = 8;
 const MAX_STEPS = 5;
 
 const SKIP_TEXT_TAGS = new Set(['CODE', 'PRE', 'A', 'SVG', 'SCRIPT', 'STYLE', 'BUTTON', 'KBD']);
-const SKIP_TEXT_ANCESTOR_SELECTOR = 'code, pre, a, svg, script, style, button, kbd, .katex, .unk-chart-card, .fund-vis-card, .fund-kpi-card, .fund-steps-card, .fund-metric, .fund-badge, .fund-risk-badge, .fund-code-pill';
+const SKIP_TEXT_ANCESTOR_SELECTOR = 'code, pre, a, svg, script, style, button, kbd, .katex, .math-pending, .unk-chart-card, .fund-vis-card, .fund-kpi-card, .fund-steps-card, .fund-metric, .fund-badge, .fund-risk-badge, .fund-code-pill';
 
 // Signed percentage or basis-point token:
 // Must NOT be preceded by a digit, decimal point, or `%` so ranges like `10%-20%`

@@ -46,7 +46,7 @@ function normalizeAddedAt(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-function readEntries(value: unknown): FundCompareBasketItem[] {
+export function readEntries(value: unknown): FundCompareBasketItem[] {
   if (value === undefined) return [];
   if (!object(value) || value.version !== BASKET_VERSION || !Array.isArray(value.items)) {
     throw new Error('无法读取此版本的本机对比篮子。');

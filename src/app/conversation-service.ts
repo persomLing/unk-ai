@@ -17,7 +17,8 @@ import { assertPageTarget, requireBoundPageTarget } from '../utils/page-target.t
 import { captureReadingHistory, normalizeReadingOptions, readingOptionsAtSubmission } from '../utils/reading-options.ts';
 import { assertImageAttachmentsAvailable, isAutoVisualAttachment, stripAutoVisualFromMessage } from '../utils/attachments.ts';
 import { selectedSkill } from '../sidepanel/features/skills/skill-context.ts';
-import { pluginSnapshot } from '../sidepanel/features/plugins/plugin-context.ts';
+import { isTurnScopedTabReference } from '../utils/tab-reference.ts';
+import { pluginForMessage, pluginSnapshot } from '../sidepanel/features/plugins/plugin-context.ts';
 import type { PluginSnapshot } from '../types/domain.ts';
 import { effectiveTurnAttachments } from '../sidepanel/features/skills/conversation-skill.ts';
 import { selectedVideoTranscript } from '../sidepanel/features/video-notes/video-request.ts';
@@ -504,6 +505,9 @@ export function createConversationService(deps: ConversationDependencies) {
           throw new Error('请先退出插件工作台，再使用其他专属模式。');
         }
         plugin = pluginSnapshot(options.plugin);
+        if (plugin.compatibility?.multiTabCompare !== true && attachments.some(isTurnScopedTabReference)) {
+          throw new Error('该工作台未启用多标签引用，请退出工作台或移除标签页资料。');
+        }
         if (attachments.some(item => item.type === 'skill') && plugin.compatibility?.skills !== true) {
           throw new Error('当前工作台未声明支持 Skill，请先退出工作台或移除本轮 Skill。');
         }
@@ -1235,6 +1239,12 @@ export function createConversationService(deps: ConversationDependencies) {
     if (conversation.messages.find(message => message.id === assistantId)?.agent) return;
     const retryIndex = conversation.messages.findIndex(message => message.id === assistantId);
     const originalQuestion = conversation.messages.slice(0, retryIndex).findLast(message => message.role === 'user');
+    // A branch retains the historical card owner but omits private workbench data.
+    // Validate before cancelling a live run, clearing the queue or truncating history.
+    if (originalQuestion?.pluginId) {
+      try { pluginForMessage(originalQuestion); }
+      catch { toast('这条回答缺少有效的工作台快照，已保留原记录。请重新选择工作台并提问。', 'error'); return; }
+    }
     const modelId = state.selectedModelId, effort = state.selectedEffort;
     const imageCommand = directImageForMessage(originalQuestion);
     let imageProfile: RequestProfile | null | undefined;

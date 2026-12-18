@@ -1,6 +1,5 @@
 // Entry for plugin discovery, lifecycle and styles.
 export { createPluginPanel } from './plugin-panel.ts';
-export { createPluginLibraryView } from './plugin-library-view.ts';
 export { createPluginSourceDirectory } from './plugin-source-directory.ts';
 export { createPluginRuntimeDirectory } from './plugin-runtime-directory.ts';
 export { loadRuntimePluginEntries, mergePluginEntries } from './plugin-runtime-discovery.ts';

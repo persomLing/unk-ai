@@ -262,7 +262,7 @@ export function bindUsage() {
   clear.onclick = () => {
     if (!rows.length) return;
     if (!clearConfirming) { setClearConfirm(true); return; }
-    void withPreferenceLock(LEDGER, () => chrome.storage.local.remove(LEDGER))
+    void withPreferenceLock(LEDGER, () => chrome.storage.local.set({ [LEDGER]: [] }))
       .then(() => { setClearConfirm(false); return load(); })
       .catch(report);
   };

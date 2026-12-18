@@ -372,6 +372,8 @@ export function createChatService({ repository, runner, modelGateway, contextAss
             profile: fixedProfile, modelRun: connection, reserveTokens: baseReserve, contextWindow, page: requestPage });
           assertCurrent();
           if (!compacted) throw error;
+          await validateSelectedMemory();
+          assertCurrent();
           messages = buildRequestMessages();
           run.phase('waiting-model');
           result = await runAnswerAttempt(messages, 'compact-');

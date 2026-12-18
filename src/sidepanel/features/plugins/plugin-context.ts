@@ -1,5 +1,6 @@
 import type { Message, PluginSnapshot } from '../../../types/domain.ts';
 import type { ContextProviderDescriptor } from '../../../types/slots.ts';
+import { isTurnScopedTabReference } from '../../../utils/tab-reference.ts';
 import { resolvePluginCompatibility } from './plugin-compatibility.ts';
 
 export const PLUGIN_PROVIDER_ID = 'plugins';
@@ -21,8 +22,9 @@ export function pluginSnapshot(value: unknown): PluginSnapshot {
 export function pluginForMessage(message: Message): PluginSnapshot | undefined {
   if (!message.pluginId) return;
   const value = pluginSnapshot(message.pluginData?.[message.pluginId]);
-  const allowsSkills = resolvePluginCompatibility(value.compatibility).skills;
+  const { skills: allowsSkills, multiTabCompare } = resolvePluginCompatibility(value.compatibility);
   if (value.id !== message.pluginId || message.fundMode || message.pageCommand || message.agentTask
+    || (!multiTabCompare && message.attachments?.some(isTurnScopedTabReference))
     || (message.attachments?.some(item => item.type === 'skill') && !allowsSkills)
     || message.attachments?.some(item => item.type === 'video-transcript')) {
     throw new Error('本轮工作台与提问不匹配。');

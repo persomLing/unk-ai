@@ -37,15 +37,23 @@ type AgentMethod<Method extends keyof AgentSlot> = (...args: Parameters<AgentSlo
  * Attachments and context currently remain helper modules outside the registry.
  */
 import { createAgentSlot } from '../features/agent/agent-slot.ts';
-import { createAutoVisualSlot } from '../features/visual-context/auto-visual-slot.ts';
-import { createPageReaderSlot } from '../features/page-reading/page-reader-slot.ts';
+import type { createAutoVisualSlot } from '../features/visual-context/auto-visual-slot.ts';
+import type { createPageReaderSlot } from '../features/page-reading/page-reader-slot.ts';
 import { createSlotRegistry, SLOT_NAMES, SLOT_CONTRACTS } from './slots.ts';
 import { createCapabilityHost } from '../../app/capability-host.ts';
 import { awaitWithAbort } from '../../utils/abortable.ts';
 
 const DEFAULT_FACTORIES = Object.freeze({
-  reading: createPageReaderSlot,
-  visual: createAutoVisualSlot,
+  reading: async (dependencies: SlotDependencies['reading'] & CapabilityLifetime) => {
+    const { createPageReaderSlot } = await import('../features/page-reading/page-reader-slot.ts');
+    dependencies.signal.throwIfAborted();
+    return createPageReaderSlot(dependencies);
+  },
+  visual: async (dependencies: SlotDependencies['visual'] & CapabilityLifetime) => {
+    const { createAutoVisualSlot } = await import('../features/visual-context/auto-visual-slot.ts');
+    dependencies.signal.throwIfAborted();
+    return createAutoVisualSlot(dependencies);
+  },
   agent: createAgentSlot,
 });
 const LABELS = Object.freeze({ reading: '网页读取', visual: '自动视觉', agent: '页面操作' });
@@ -59,6 +67,8 @@ export function createSidepanelComposition(deps: Partial<SlotDependencies>, {
       id: name,
       label: LABELS[name],
       enabled: enabled[name] !== false,
+      // Agent owns synchronous mode controls and startup restore; only async slots defer.
+      lazy: name !== 'agent' && !factories[name],
       create: lifetime => ((factories[name] || DEFAULT_FACTORIES[name]) as SlotFactory<SlotImplementations, Partial<SlotDependencies[SlotName]>>)({ ...deps[name], ...lifetime }),
       validate: implementation => {
         const missing = SLOT_CONTRACTS[name].filter(method => typeof (implementation as unknown as Record<string, unknown>)[method] !== 'function');
@@ -67,7 +77,7 @@ export function createSidepanelComposition(deps: Partial<SlotDependencies>, {
     });
   }
   async function invoke<Name extends SlotName, Method extends keyof SidepanelSlots[Name]>(name: Name, method: Method, args: Parameters<SlotMethod<Name, Method>>, options: DispatchOptions | undefined): Promise<Awaited<ReturnType<SlotMethod<Name, Method>>>> {
-    if (!['initializing', 'ready'].includes(host.status(name).status)) host.get(name);
+    if (!['idle', 'initializing', 'ready'].includes(host.status(name).status)) host.get(name);
     const controller = new AbortController();
     const callerSignal = options?.signal;
     const lifetimeSignal = host.signal(name);

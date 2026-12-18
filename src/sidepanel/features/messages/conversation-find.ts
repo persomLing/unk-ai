@@ -137,6 +137,7 @@ export function createConversationFind({ view, messages, getConversation, reveal
     hits = [];
     bar.hidden = true;
     input.value = '';
+    counter.value = '';
     button.setAttribute('aria-expanded', 'false');
     if (restore && saved.id === getConversation()?.id) {
       if (saved.position.anchorId) reveal(saved.position.anchorId);
@@ -169,6 +170,12 @@ export function createConversationFind({ view, messages, getConversation, reveal
   previous.addEventListener('click', () => step(-1));
   next.addEventListener('click', () => step(1));
   bar.querySelector('[data-find="close"]')!.addEventListener('click', () => close(true));
+  document.addEventListener('pointerdown', event => {
+    if (!origin) return;
+    const target = event.target as Node | null;
+    if (target && (bar.contains(target) || button.contains(target))) return;
+    close(false);
+  });
   document.addEventListener('keydown', event => {
     if (event.isComposing || event.defaultPrevented || document.querySelector('dialog[open]')) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f'

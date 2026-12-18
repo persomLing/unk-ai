@@ -244,7 +244,7 @@
                   <button type="button" role="menuitem" data-attach-kind="image"><i data-icon="image"></i><span class="add-menu-name">上传图片</span><span class="add-menu-description">也可直接粘贴</span></button>
                   <button type="button" role="menuitem" data-attach-kind="document"><i data-icon="file"></i><span class="add-menu-name">上传文档</span><span class="add-menu-description">PDF、Word、表格、演示、电子书与源码</span></button>
                   <button type="button" role="menuitem" id="open-memories"><i data-icon="article"></i><span class="add-menu-name">引用记忆</span><span class="add-menu-description">仅本轮</span></button>
-                  <button type="button" role="menuitem" id="open-templates" aria-haspopup="dialog"><i data-icon="pencil"></i><span class="add-menu-name">提示词模板</span><span class="add-menu-description">保存草稿、在光标处插入</span></button>
+                  <button type="button" role="menuitem" id="open-templates" aria-haspopup="dialog"><i data-icon="pencil"></i><span class="add-menu-name">提示词库</span><span class="add-menu-description">搜索、插入或 AI 创建提示词</span></button>
                   <button id="generate-image-button" type="button" role="menuitem"><i data-icon="sparkles"></i><span class="add-menu-name">生成图片</span><span class="add-menu-description">添加生图指令</span></button>
                   <button id="multi-tab-compare-button" type="button" role="menuitem"><i data-icon="layers"></i><span class="add-menu-name">引用 / 对比标签页</span><span class="add-menu-description">按次勾选 1–4 个标签，或输入 @ 快速引用</span></button>
                   <button id="fund-mode-toggle" type="button" role="menuitem" aria-pressed="false"><i data-icon="trending-up"></i><span class="add-menu-name">基金研究模式</span><span class="add-menu-description">盈米 MCP 专业基金数据</span><i class="add-menu-check" data-icon="check"></i></button>
@@ -371,7 +371,7 @@
         </header>
         <div class="history-search-bar">
           <i data-icon="search" class="history-search-icon"></i>
-          <input type="search" id="history-search-input" class="history-search-input" placeholder="搜索历史会话" aria-label="搜索历史会话" autocomplete="off" />
+          <input type="search" id="history-search-input" class="history-search-input" placeholder="搜索标题或消息正文" aria-label="搜索历史会话标题或正文" autocomplete="off" />
           <button type="button" id="history-search-clear" class="history-search-clear" aria-label="清空搜索" hidden><i data-icon="close"></i></button>
         </div>
         <div class="ho-toolbar">
@@ -393,17 +393,6 @@
       </aside>
     </div>
 
-    <dialog id="template-library" class="app-dialog unk-modal" aria-labelledby="template-title">
-      <header class="unk-modal-header"><div><h2 id="template-title">提示词模板</h2><p class="unk-modal-subtitle">仅保存下方文字，不含附件与长粘贴卡片。插入后可继续编辑占位符。</p></div><button class="icon-button unk-modal-close" type="button" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
-      <fieldset class="unk-modal-body template-fields" disabled>
-        <div class="template-field"><label for="template-select">选择模板</label><select id="template-select" aria-label="选择模板"></select></div>
-        <div class="template-field"><label for="template-name">模板名称</label><input id="template-name" aria-label="模板名称" placeholder="例如：三句话总结" maxlength="40" /></div>
-        <label class="template-menu-toggle" for="template-menu-pin"><span><strong>网页划词右键菜单</strong><small>选中网页文字时可右键直接套用此模板</small></span><span class="ui-switch"><input id="template-menu-pin" type="checkbox" role="switch" data-menu /><i aria-hidden="true"></i></span></label>
-        <div class="template-field"><label for="template-body">模板正文</label><textarea id="template-body" aria-label="模板正文" rows="6" placeholder="例如：用三句话说明 {{主题}}，再给一个例子。" maxlength="12000"></textarea></div>
-      </fieldset>
-      <output class="template-status" aria-live="polite"></output>
-      <footer class="unk-modal-footer unk-modal-footer-split template-footer"><div class="unk-modal-footer-group"><button class="unk-btn-danger" type="button" data-delete>删除</button><button class="unk-btn-secondary" type="button" data-delete-cancel hidden>取消</button></div><div class="unk-modal-footer-group"><button class="unk-btn-secondary" type="button" data-save>保存模板</button><button class="unk-btn-primary" type="button" data-insert>插入草稿</button></div></footer>
-    </dialog>
     <dialog id="source-preview" class="app-dialog" aria-labelledby="source-preview-title">
       <form method="dialog">
         <h2 id="source-preview-title">选择源码行范围</h2>

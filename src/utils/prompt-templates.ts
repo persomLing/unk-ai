@@ -2,15 +2,16 @@ import { withPreferenceLock } from './preference-lock.ts';
 
 
 export const TEMPLATE_KEY = 'promptTemplates';
-export interface PromptTemplate { id: string; title: string; text: string; menu?: true }
+export interface PromptTemplate { id: string; title: string; text: string; menu?: true; home?: true; independent?: true; subtitle?: string }
 
 export function decodeTemplates(value: unknown): PromptTemplate[] {
   if (value === undefined) return [];
   const data = value as {version?: unknown; items?: unknown} | null;
-  if (data?.version !== 1 || !Array.isArray(data.items) || data.items.length > 50) throw new Error('模板库无效或超过 50 条。');
+  if (data?.version !== 1 || !Array.isArray(data.items) || data.items.length > 100) throw new Error('模板库无效或超过 100 条。');
   const ids = new Set<string>(), titles = new Set<string>();
   return data.items.map((row: Partial<PromptTemplate>) => {
-    const {id, title, text} = row || {};
+    const {id, title, text, subtitle, home} = row || {};
+    if ((row?.independent !== undefined && typeof row.independent !== 'boolean') || (home !== undefined && typeof home !== 'boolean') || (subtitle !== undefined && (typeof subtitle !== 'string' || subtitle.length > 72))) throw new Error('首页展示设置无效。');
     if (typeof id !== 'string' || !/^[a-z0-9-]{1,64}$/i.test(id) || ids.has(id)
       || typeof title !== 'string' || !title.trim() || title.length > 40 || titles.has(title.trim())
       || typeof text !== 'string' || !text.trim() || text.length > 12000) {
@@ -18,7 +19,7 @@ export function decodeTemplates(value: unknown): PromptTemplate[] {
     }
     ids.add(id);
     titles.add(title.trim());
-    return { id, title: title.trim(), text: text.replace(/\r\n?/g, '\n'), ...(row.menu===true?{menu:true as const}:{}) };
+    return { id, title: title.trim(), text: text.replace(/\r\n?/g, '\n'), ...(row.menu===true?{menu:true as const}:{}), ...(home ? {home:true as const}:{}), ...(row.independent ? {independent:true as const}:{}), ...(subtitle ? {subtitle}: {}) };
   });
 }
 

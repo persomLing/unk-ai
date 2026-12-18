@@ -3,6 +3,7 @@ import { awaitWithTimeout } from '../utils/abortable.ts';
 import { getConversationDirectoryHandle } from '../utils/local-directory.ts';
 import { listSavedConversations, loadConversation, saveLocalConversation } from '../utils/conversation-store.ts';
 import { decodeImage } from '../utils/conversation-images.ts';
+import { isTurnScopedTabReference } from '../utils/tab-reference.ts';
 import { sourceRangeLabel } from '../utils/source-document.ts';
 import { copyIllustrationPlacement } from '../sidepanel/features/illustration/illustration-placement.ts';
 import { copyIllustrationLayout } from '../sidepanel/features/illustration/illustration-layout.ts';
@@ -14,7 +15,9 @@ function plain(value: unknown, limit = 500000) {
   return value;
 }
 function portableAttachment(item: Attachment): Attachment | null {
-  if ('ephemeralScope' in item || (item.type === 'image' && item.source === 'auto-visual-context')) return null;
+  if ('ephemeralScope' in item || isTurnScopedTabReference(item)) return null;
+  if (item.type === 'image' && (item.source === 'auto-visual-context' || item.source === 'page-selection'
+    || item.scope === 'selection' || (item.capture && 'visual' in item.capture))) return null;
   const id = plain(item.id, 160), name = plain(item.name, 1024);
   if (!/^[\w:.-]+$/.test(id)) throw new Error('附件标识无效。');
   if (item.type === 'image') {
@@ -99,8 +102,21 @@ export async function unpackArchive(text: string) {
   if (file?.format !== 'unk-history' || file.version !== 1 || !Array.isArray(file.records) || !file.records.length || file.records.length > 100) {
     throw new Error('请选择 UNK AI 会话备份 v1。');
   }
+  if (await digest(JSON.stringify(file.records)) !== file.sha256) throw new Error('文件不完整或校验失败。');
+  // Early v1 exports could include a legacy tab document. Verify the original
+  // bytes first, then omit only those documents before canonical validation.
+  for (const record of file.records) {
+    if (!Array.isArray(record?.messages)) throw new Error('会话记录异常。');
+    for (const message of record.messages) {
+      if (!Array.isArray(message?.attachments)) continue;
+      const kept = message.attachments.filter(item => !isTurnScopedTabReference(item));
+      if (kept.length === message.attachments.length) continue;
+      if (kept.length) message.attachments = kept;
+      else delete message.attachments;
+    }
+  }
   const data = file.records.map(archiveRecord);
-  if (JSON.stringify(data) !== JSON.stringify(file.records) || await digest(JSON.stringify(data)) !== file.sha256) {
+  if (JSON.stringify(data) !== JSON.stringify(file.records)) {
     throw new Error('文件不完整或校验失败。');
   }
   return data;

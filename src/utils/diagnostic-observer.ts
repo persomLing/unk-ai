@@ -78,7 +78,7 @@ export function diagnosticFailure(error: DiagnosticFailureInput | null | undefin
     ERR_RESEARCH_TOOL_SOURCE: 'invalid-data', ERR_RESEARCH_TOOL_ARGUMENTS: 'invalid-data',
     ERR_RESEARCH_TOOL_NAME: 'invalid-data', ERR_RESEARCH_TOOL_ID_REUSED: 'invalid-data',
     ERR_RESEARCH_TOOL_DISABLED: 'unavailable', ERR_RESEARCH_TOOL_EMPTY: 'empty',
-    ERR_RESEARCH_TOOL_LIMIT: 'overflow', ERR_RESEARCH_SOURCE_UNAVAILABLE: 'unavailable',
+    ERR_RESEARCH_TOOL_LIMIT: 'overflow', ERR_RESEARCH_SOURCE_UNAVAILABLE: 'unavailable', ERR_RESEARCH_SEARCH_UNAVAILABLE: 'unavailable',
     ERR_DIAGNOSTIC_FILE_CONFLICT: 'file-conflict', ERR_DIAGNOSTIC_PERMISSION: 'permission-denied', ERR_DIAGNOSTIC_DIRECTORY: 'no-directory',
     ERR_DIAGNOSTIC_DATABASE: 'storage-unavailable', ERR_DIAGNOSTIC_VERSION: 'database-version', ERR_DIAGNOSTIC_LOCK: 'lock-unavailable',
     ERR_DIAGNOSTIC_TIMEOUT: 'timeout', ERR_DIAGNOSTIC_CLOSED: 'closed', ERR_DIAGNOSTIC_INPUT: 'invalid-data',

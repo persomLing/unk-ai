@@ -180,10 +180,25 @@ export function createSkillLibrary({
         return { snapshot: mergeWithBuiltins(next), value: record };
       }, signal);
     },
-    remove(id: string, { signal }: SkillSignal = {}) {
+    update(previous: SkillRecord, raw: string, {signal}: SkillSignal = {}) {
+      return command(async (snapshot, operationSignal) => {
+        const parsed = parseSkillMarkdown(raw, {fileName:previous.sourceFileName});
+        const current = snapshot.records.find(item => item.id === previous.id);
+        if (!current || current.raw !== previous.raw || current.importedAt !== previous.importedAt || builtinIds.has(previous.id))
+          throw new Error('技能已变更或不可编辑，请重新打开核对。');
+        if (builtinNames.has(comparableName(parsed.name))) throw new Error('不能覆盖内置技能。');
+        const value = {...current, name:parsed.name, raw:parsed.raw};
+        const records = snapshot.records.map(item => item === current ? value : item);
+        const next = await commit(normalizeSkillLibrary({...snapshot, records, revision:snapshot.revision + 1}), operationSignal);
+        return {snapshot:mergeWithBuiltins(next), value};
+      }, signal);
+    },
+    remove(id: string, { signal, expected }: SkillSignal & {expected?: SkillRecord} = {}) {
       try { recordId(id); } catch (error) { return Promise.reject(error); }
       if (builtinIds.has(id)) return Promise.reject(new Error('系统内置技能不可删除。'));
       return command(async (snapshot, operationSignal) => {
+        if (expected && !snapshot.records.some(item => item.id === id && item.raw === expected.raw && item.importedAt === expected.importedAt))
+          throw new Error('技能已变更，请重新打开核对。');
         const records = snapshot.records.filter(record => record.id !== id);
         if (records.length === snapshot.records.length) {
           const merged = mergeWithBuiltins(snapshot);

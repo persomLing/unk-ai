@@ -27,22 +27,27 @@ interface DirectoryMeta {
   configuredAt: string;
 }
 
-import type { ConversationOrganization, OrganizationSyncResult } from './conversation-organization.ts';
+import { awaitWithAbort } from './abortable.ts';
+import type { ConversationOrganization, OrganizationSyncResult, OrganizationFileStore } from './conversation-organization.ts';
 import { createConversationOrganizationStore, normalizeConversationOrganization } from './conversation-organization.ts';
-import type { LocalUserDataSnapshot, LocalUserDataSyncResult } from './local-user-data-sync.ts';
+import type { LocalUserDataSnapshot, LocalUserDataSyncResult, LocalUserDataFileStore, LocalUserDataKey } from './local-user-data-sync.ts';
 import {
   LOCAL_USER_DATA_FILENAME,
+  LOCAL_USER_DATA_KEYS,
+  LocalUserDataDamageError,
   normalizeLocalUserDataSnapshot,
   syncLocalUserData,
 } from './local-user-data-sync.ts';
 import { externalizeConversationImages, withConversationImageLock } from './conversation-images.ts';
-import { createNativeDirectoryHandle, probeNativeHelper } from './native-helper-client.ts';
+import { createNativeDirectoryHandle, probeNativeHelper, storeDirectoryTarget, restoreDirectoryTarget } from './native-helper-client.ts';
 
 const DB_NAME = 'unk-ai-file-storage';
 const DB_VERSION = 1;
 const STORE_NAME = 'handles';
 const HANDLE_KEY = 'conversation-directory';
+const RECOVERY_KEY = 'user-data-recovery-v1';
 const META_KEY = 'storageDirectoryMeta';
+const MAX_USER_DATA_BYTES = 32 * 1024 * 1024;
 const CONVERSATION_DIR = 'conversations';
 export const ORGANIZATION_FILENAME = 'organization.json';
 export { LOCAL_USER_DATA_FILENAME };
@@ -68,13 +73,13 @@ function openDatabase() {
   });
 }
 
-async function readHandle() {
+async function readDirectorySetting<T>(key: string): Promise<T | null> {
   if (!indexedDbAvailable()) return null;
   const database = await openDatabase();
   try {
-    return await new Promise<ConversationDirectoryHandle | null>((resolve, reject) => {
+    return await new Promise<T | null>((resolve, reject) => {
       const transaction = database.transaction(STORE_NAME, 'readonly');
-      const request = transaction.objectStore(STORE_NAME).get(HANDLE_KEY);
+      const request = transaction.objectStore(STORE_NAME).get(key);
       request.onsuccess = () => resolve(request.result || null);
       request.onerror = () => reject(request.error || new Error('无法读取本地存储权限。'));
     });
@@ -83,12 +88,12 @@ async function readHandle() {
   }
 }
 
-async function writeHandle(handle: ConversationDirectoryHandle): Promise<void> {
+async function writeDirectorySetting(key: string, value: unknown): Promise<void> {
   const database = await openDatabase();
   try {
     await new Promise((resolve, reject) => {
       const transaction = database.transaction(STORE_NAME, 'readwrite');
-      const request = transaction.objectStore(STORE_NAME).put(handle, HANDLE_KEY);
+      const request = transaction.objectStore(STORE_NAME).put(value, key);
       transaction.oncomplete = () => resolve(true);
       transaction.onabort = () => reject(transaction.error || new Error('保存本地存储权限的事务已取消。'));
       transaction.onerror = () => reject(transaction.error || new Error('无法保存本地存储权限。'));
@@ -97,6 +102,54 @@ async function writeHandle(handle: ConversationDirectoryHandle): Promise<void> {
   } finally {
     database.close();
   }
+}
+
+const readHandle = () => readDirectorySetting<ConversationDirectoryHandle>(HANDLE_KEY);
+const writeHandle = (handle: ConversationDirectoryHandle) => writeDirectorySetting(HANDLE_KEY, handle);
+
+async function sameDirectory(left: ConversationDirectoryHandle | null, right: ConversationDirectoryHandle | null): Promise<boolean> {
+  if (!left || !right) return false;
+  const a = storeDirectoryTarget(left), b = storeDirectoryTarget(right);
+  if (a?.kind === 'unk-native-data' || b?.kind === 'unk-native-data') {
+    return a?.kind === 'unk-native-data' && b?.kind === 'unk-native-data' && a.root === b.root;
+  }
+  return left === right || Boolean(await left.isSameEntry?.(right));
+}
+
+interface DirectoryRecoveryRecord {
+  directory: ReturnType<typeof storeDirectoryTarget>;
+  keys: LocalUserDataKey[];
+}
+
+// Accessed only inside the user-data lock. Real directory identity (or the
+// native helper root), not a display name, survives reopening the extension.
+function userDataStore(directoryHandle: ConversationDirectoryHandle | null, signal?: AbortSignal): LocalUserDataFileStore {
+  async function recoveryRecords() {
+    const records = await readDirectorySetting<DirectoryRecoveryRecord[]>(RECOVERY_KEY) ?? [];
+    if (!Array.isArray(records)) throw new Error('本机用户数据恢复记录无效。');
+    const matching = directoryHandle ? await Promise.all(records.map(record =>
+      sameDirectory(directoryHandle, restoreDirectoryTarget(record.directory)))) : [];
+    signal?.throwIfAborted();
+    return {records, matching};
+  }
+  return {
+    read: () => readLocalUserDataRecord({ directoryHandle }),
+    write: snapshot => { signal?.throwIfAborted(); return writeLocalUserDataRecord(snapshot, { directoryHandle }); },
+    async readRecovery() {
+      if (!directoryHandle) return [];
+      const {records, matching} = await recoveryRecords();
+      const keys = new Set(records.filter((_, i) => matching[i]).flatMap(record => record.keys));
+      return LOCAL_USER_DATA_KEYS.filter(key => keys.has(key));
+    },
+    async writeRecovery(keys) {
+      if (!directoryHandle) return;
+      const {records, matching} = await recoveryRecords();
+      const next = records.filter((_, i) => !matching[i]);
+      if (keys.length) next.push({ directory: storeDirectoryTarget(directoryHandle), keys });
+      signal?.throwIfAborted();
+      await writeDirectorySetting(RECOVERY_KEY, next);
+    },
+  };
 }
 
 async function writeDirectoryMeta(meta: DirectoryMeta): Promise<void> {
@@ -177,8 +230,38 @@ export async function getDirectoryInfo(): Promise<{ supported: boolean; configur
   };
 }
 
+// Hold the actual operation under the lock even if its caller stops waiting.
+// Changing the selected folder and reconciling its metadata is one exclusive operation.
+function metadataAccess<T>(mode: LockMode, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(15000);
+  const locks = globalThis.navigator?.locks;
+  const pending = locks?.request
+    ? locks.request('unk-ai-metadata-directory', { mode, signal }, () => work(signal))
+    : work(signal);
+  return awaitWithAbort(pending, signal);
+}
+
+export function withUserDataDirectory<T>(task: (store: LocalUserDataFileStore) => Promise<T>) {
+  return metadataAccess('shared', async signal => {
+    const directoryHandle = await getConversationDirectory();
+    signal.throwIfAborted();
+    return task(userDataStore(directoryHandle, signal));
+  });
+}
+
+export function withOrganizationDirectory<T>(task: (store: OrganizationFileStore, signal: AbortSignal) => Promise<T>) {
+  return metadataAccess('shared', async signal => {
+    const directoryHandle = await getConversationDirectory();
+    signal.throwIfAborted();
+    return task({
+      read: () => readConversationOrganizationRecord({ directoryHandle }),
+      write: snapshot => { signal.throwIfAborted(); return writeConversationOrganizationRecord(snapshot, { directoryHandle }); },
+    }, signal);
+  });
+}
+
 export async function chooseConversationDirectory(
-  options?: { beforeNotify?: (handle: ConversationDirectoryHandle) => Promise<void> | void },
+  options?: { beforeNotify?: (handle: ConversationDirectoryHandle, sameDirectory: boolean) => Promise<void> | void },
 ) {
   if (!directoryPickerSupported()) {
     throw new Error('当前浏览器不支持选择本地文件夹，请使用最新版 Chrome。');
@@ -190,18 +273,19 @@ export async function chooseConversationDirectory(
   });
   const permission = await permissionFor(handle, { request: true });
   if (permission !== 'granted') throw new Error('没有获得该文件夹的读写权限。');
-  await writeHandle(handle);
-  globalThis.__unkAiDirectoryHandle = handle;
-  if (options?.beforeNotify) {
-    await options.beforeNotify(handle);
-  }
-  const meta = {
-    name: handle.name || '已选择的文件夹',
-    permission,
-    configuredAt: new Date().toISOString(),
-  };
-  await writeDirectoryMeta(meta);
-  return meta;
+  return metadataAccess('exclusive', async signal => {
+    const previous = await readHandle();
+    const same = await sameDirectory(handle, previous);
+    signal.throwIfAborted();
+    await writeHandle(handle);
+    globalThis.__unkAiDirectoryHandle = handle;
+    signal.throwIfAborted();
+    await options?.beforeNotify?.(handle, same);
+    signal.throwIfAborted();
+    const meta = { name: handle.name || '已选择的文件夹', permission, configuredAt: new Date().toISOString() };
+    await writeDirectoryMeta(meta);
+    return meta;
+  });
 }
 
 /**
@@ -233,16 +317,24 @@ export async function restoreConversationDirectory() {
   if (!handle) return null;
   const permission = await permissionFor(handle, { request: true });
   if (permission !== 'granted') return null;
-  await writeHandle(handle);
-  globalThis.__unkAiDirectoryHandle = handle;
-  const meta = {
-    name: handle.name || '本地文件夹',
-    permission,
-    granted: true,
-    configuredAt: new Date().toISOString(),
-  };
-  await writeDirectoryMeta(meta);
-  return meta;
+  // Permission prompts can outlive a later directory selection. Recheck the
+  // authoritative handle inside the same lock used by the picker.
+  return metadataAccess('exclusive', async signal => {
+    const current = await getConversationDirectoryHandle();
+    if (!await sameDirectory(handle, current)) return null;
+    signal.throwIfAborted();
+    await writeHandle(handle);
+    globalThis.__unkAiDirectoryHandle = handle;
+    signal.throwIfAborted();
+    const meta = {
+      name: handle.name || '本地文件夹',
+      permission,
+      granted: true,
+      configuredAt: new Date().toISOString(),
+    };
+    await writeDirectoryMeta(meta);
+    return meta;
+  });
 }
 
 export async function refreshDirectoryMeta() {
@@ -355,15 +447,20 @@ async function readDirectoryJson<T>(
   let raw: string;
   try {
     const file = await root.getFileHandle(fileName);
-    raw = await (await file.getFile()).text();
+    const contents = await file.getFile();
+    if (fileName === LOCAL_USER_DATA_FILENAME && contents.size > MAX_USER_DATA_BYTES) throw new LocalUserDataDamageError('本机用户数据文件过大。');
+    raw = await contents.text();
   } catch (error) {
+    if (error instanceof LocalUserDataDamageError) throw error;
     if ((error as Error)?.name === 'NotFoundError') return null;
     throw new Error(`读取${label}失败：${(error as Error)?.message || '文件不可用'}`);
   }
   try {
     return normalize(JSON.parse(raw));
   } catch (error) {
-    throw new Error(`${label}文件损坏：${(error as Error)?.message || '内容无效'}`);
+    const message = `${label}文件损坏：${(error as Error)?.message || '内容无效'}`;
+    if (fileName === LOCAL_USER_DATA_FILENAME) throw new LocalUserDataDamageError(message);
+    throw new Error(message);
   }
 }
 
@@ -374,10 +471,14 @@ async function writeDirectoryJson(
 ): Promise<boolean> {
   const root = directoryHandle === undefined ? await getConversationDirectory() : directoryHandle;
   if (!root || await permissionFor(root) !== 'granted') return false;
+  const json = JSON.stringify(value, null, 2);
+  if (fileName === LOCAL_USER_DATA_FILENAME && new Blob([json]).size > MAX_USER_DATA_BYTES) {
+    throw new Error('本机用户数据文件过大，已保留原文件。');
+  }
   const file = await root.getFileHandle(fileName, { create: true });
   const writable = await file.createWritable();
   try {
-    await writable.write(JSON.stringify(value, null, 2));
+    await writable.write(json);
     await writable.close();
   } catch (error) {
     await writable.abort?.().catch(() => {});
@@ -402,7 +503,9 @@ export async function syncConversationOrganizationWithDirectory({
   directoryHandle,
   preferFile = false,
 }: DirectoryOptions & { preferFile?: boolean } = {}): Promise<OrganizationSyncResult> {
-  const store = createConversationOrganizationStore({
+  const store = createConversationOrganizationStore(directoryHandle === undefined ? {
+    withFileStore: withOrganizationDirectory,
+  } : {
     fileStore: {
       read: () => readConversationOrganizationRecord({ directoryHandle }),
       write: snapshot => writeConversationOrganizationRecord(snapshot, { directoryHandle }),
@@ -424,6 +527,7 @@ export async function writeLocalUserDataRecord(
   options: DirectoryOptions = {},
 ): Promise<boolean> {
   const normalized = normalizeLocalUserDataSnapshot(snapshot);
+  if (normalized.invalidKeys?.length || snapshot.invalidKeys?.length) throw new Error('用户数据包含损坏的项目，已保留原文件。');
   return writeDirectoryJson(LOCAL_USER_DATA_FILENAME, normalized, options);
 }
 
@@ -431,16 +535,10 @@ export async function syncLocalUserDataWithDirectory({
   directoryHandle,
   preferFile = false,
 }: DirectoryOptions & { preferFile?: boolean } = {}): Promise<LocalUserDataSyncResult> {
-  const result = await syncLocalUserData({
-    fileStore: {
-      read: () => readLocalUserDataRecord({ directoryHandle }),
-      write: snapshot => writeLocalUserDataRecord(snapshot, { directoryHandle }),
-    },
-    preferFile,
-  });
-  return {
-    restoredKeys: result.restoredKeys,
-    writtenToFile: result.writtenToFile,
-  };
+  const sync = (fileStore: LocalUserDataFileStore) => syncLocalUserData({ fileStore, preferFile });
+  const result = directoryHandle === undefined ? await withUserDataDirectory(sync) : await sync(userDataStore(directoryHandle));
+  return { restoredKeys: result.restoredKeys, writtenToFile: result.writtenToFile,
+    invalidKeys: result.invalidKeys, readFailed: result.readFailed, writeFailed: result.writeFailed,
+    recoveryPending: result.recoveryPending };
 }
 

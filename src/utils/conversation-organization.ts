@@ -24,6 +24,7 @@ interface OrganizationOptions {
   storageChanges?: Pick<typeof chrome.storage.onChanged, 'addListener' | 'removeListener'>;
   locks?: Pick<LockManager, 'request'>;
   fileStore?: OrganizationFileStore | null;
+  withFileStore?: <T>(task: (store: OrganizationFileStore) => Promise<T>) => Promise<T>;
   now?: () => string;
   randomId?: () => string;
   timeoutMs?: number;
@@ -179,7 +180,7 @@ export function createConversationOrganizationStore({
   storage = globalThis.chrome?.storage?.local,
   storageChanges = globalThis.chrome?.storage?.onChanged,
   locks = globalThis.navigator?.locks,
-  fileStore = null,
+  fileStore = null, withFileStore,
   now = () => new Date().toISOString(),
   randomId = () => globalThis.crypto.randomUUID(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -213,7 +214,7 @@ export function createConversationOrganizationStore({
     return normalizeConversationOrganization(result?.[CONVERSATION_ORGANIZATION_KEY]);
   }
 
-  function command<T>(operation: (current: ConversationOrganization, signal: AbortSignal) => T | Promise<T>): Promise<T> {
+  function command<T>(operation: (current: ConversationOrganization, signal: AbortSignal, store: OrganizationFileStore | null) => T | Promise<T>): Promise<T> {
     if (lifetime.signal.aborted) return Promise.reject(disposedError());
     const controller = new AbortController();
     const cancel = () => controller.abort(disposedError());
@@ -221,16 +222,19 @@ export function createConversationOrganizationStore({
     const timer = setTimeout(() => controller.abort(new DOMException(
       '整理历史对话超时；正在进行的存储写入可能仍会完成，请刷新列表核对。', 'TimeoutError',
     )), waitMs);
-    const run = async () => {
+    const execute = async (store: OrganizationFileStore | null) => {
       guard(controller.signal);
       const current = await readRaw(controller.signal);
       guard(controller.signal);
-      return operation(current, controller.signal);
+      return operation(current, controller.signal, store);
     };
-    const pending = queue.catch(() => {}).then(() => {
+    const previous = queue;
+    const enqueue = (store: OrganizationFileStore | null) => previous.catch(() => {}).then(() => {
       guard(controller.signal);
+      const run = () => execute(store);
       return locks?.request ? locks.request(ORGANIZATION_LOCK, run) as Promise<T> : run();
     });
+    const pending = withFileStore ? withFileStore(enqueue) : enqueue(fileStore);
     // Keep the real work in the queue and inside the lock after a waiting caller
     // times out. The next mutation must read after the earlier set has settled.
     queue = pending.catch(() => {});
@@ -243,6 +247,7 @@ export function createConversationOrganizationStore({
   async function reconcileWithFile(
     current: ConversationOrganization,
     signal: AbortSignal,
+    fileStore: OrganizationFileStore | null,
     { preferFile = false }: { preferFile?: boolean } = {},
   ): Promise<OrganizationSyncResult> {
     if (!fileStore) return { snapshot: current, action: 'noop' };
@@ -292,7 +297,7 @@ export function createConversationOrganizationStore({
   }
 
   function mutate(change: (snapshot: ConversationOrganization) => boolean): Promise<ConversationOrganization> {
-    return command(async (current, signal) => {
+    return command(async (current, signal, fileStore) => {
       const next = structuredClone(current);
       const changed = change(next);
       if (!changed) return current;
@@ -330,15 +335,15 @@ export function createConversationOrganizationStore({
   storageChanges?.addListener?.(onStorageChange);
 
   return Object.freeze({
-    read: () => command(async (current, signal) => {
-      const { snapshot } = await reconcileWithFile(current, signal, { preferFile: false });
+    read: () => command(async (current, signal, store) => {
+      const { snapshot } = await reconcileWithFile(current, signal, store, { preferFile: false });
       // A delayed change event must not downgrade a snapshot already returned
       // by an explicit refresh, even before this instance has written anything.
       publishedRevision = Math.max(publishedRevision, snapshot.revision);
       return snapshot;
     }),
-    syncWithFile: ({ preferFile = false }: { preferFile?: boolean } = {}) => command(async (current, signal) => {
-      const result = await reconcileWithFile(current, signal, { preferFile });
+    syncWithFile: ({ preferFile = false }: { preferFile?: boolean } = {}) => command(async (current, signal, store) => {
+      const result = await reconcileWithFile(current, signal, store, { preferFile });
       publishedRevision = Math.max(publishedRevision, result.snapshot.revision);
       return result;
     }),

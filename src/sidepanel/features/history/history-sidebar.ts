@@ -2,7 +2,7 @@ import type { ConversationOrganization, createConversationOrganizationStore } fr
 import type { restoreTrashedConversations, trashSavedConversations } from '../../../utils/conversation-store.ts';
 import type { HistoryEntry, HistoryView, ProjectedHistoryEntry } from './history-model.ts';
 import type { HistoryDragKind, HistoryDragPoint } from './history-press-drag.ts';
-import type { BookmarkedMessage } from './history-tools.ts';
+import type { BookmarkedMessage, HistoryMessageHit } from './history-tools.ts';
 
 type AsyncAction = () => unknown;
 type FocusKey = [name: string, value: string | null];
@@ -28,6 +28,8 @@ interface HistorySidebarOptions {
   onDelete: (ids: string[]) => DeletionResult | PromiseLike<DeletionResult>;
   onRestore: (token: string) => RestoreResult | PromiseLike<RestoreResult>;
   onRefresh: AsyncAction;
+  searchMessages?: (query: string, signal: AbortSignal) => Promise<HistoryMessageHit[]>;
+  onLocateMessage?: (conversationId: string, messageId: string) => unknown;
   onOpenBookmark?: (item: BookmarkedMessage) => unknown;
   onRemoveBookmark?: (item: BookmarkedMessage) => unknown;
   onBusy?: (busy: boolean) => void;
@@ -53,7 +55,7 @@ const escape = (value: unknown): string => String(value ?? '').replace(/[&<>"']/
 
 /** A single drawer controller. Storage, conversation switching and deletion are injected. */
 export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRenamed,
-  onDelete, onRestore, onRefresh, onOpenBookmark, onRemoveBookmark, onBusy = () => {}, onQuery = () => {},
+  onDelete, onRestore, onRefresh, searchMessages, onLocateMessage, onOpenBookmark, onRemoveBookmark, onBusy = () => {}, onQuery = () => {},
   deletionBlocked = () => '', formatDate = value => value || '', onError = () => {} }: HistorySidebarOptions) {
   const doc = drawer.ownerDocument;
   const win = doc.defaultView!;
@@ -127,7 +129,52 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     }
     if (changed || forceRender) render();
   }
+  let isOpen = false;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchRequest: AbortController | undefined;
+  let hits: HistoryMessageHit[] = [];
+  let searchStatus = '';
+  function resetSearch() {
+    clearTimeout(searchTimer);
+    searchRequest?.abort();
+    searchRequest = undefined;
+    hits = [];
+    searchStatus = '';
+  }
+  function startSearch() {
+    resetSearch();
+    const query = state.query.trim();
+    if (!query || !searchMessages || !isOpen || disposed) return;
+    const request = new AbortController();
+    searchRequest = request;
+    searchStatus = '正在查找消息正文…';
+    searchTimer = setTimeout(async () => {
+      try {
+        const results = await searchMessages(query, request.signal);
+        if (request.signal.aborted) return;
+        hits = results;
+        searchStatus = '';
+      } catch {
+        if (request.signal.aborted) return;
+        searchStatus = '读取正文失败，请检查文件夹权限后重试。';
+      }
+      render();
+    }, 180);
+  }
+  function messageResults(entries: ProjectedHistoryEntry[]) {
+    if (state.multi || !state.organization) return '';
+    if (searchStatus) return `<div class="ho-empty" role="status">${escape(searchStatus)}</div>`;
+    if (!hits.length) return '';
+    const titles = new Map(entries.map(item => [item.id, item.title]));
+    return `<section class="ho-group"><header class="ho-group-head">正文匹配 · ${hits.length === 150 ? '前 150 条' : hits.length}</header>`
+      + hits.map((hit, index) => {
+        const title = titles.get(hit.conversationId) || hit.conversationTitle;
+        const content = `<span class="ho-bookmark-copy"><span class="ho-bookmark-snippet">${escape(hit.preview)}</span><span class="ho-bookmark-meta">${escape(title)}</span></span>`;
+        return `<article class="ho-row ho-bookmark-row">${btn(`data-history-hit="${index}"`, content, '', 'ho-open ho-bookmark-open')}</article>`;
+      }).join('') + '</section>';
+  }
   function clearQuery() {
+    resetSearch();
     state.query = '';
     drawer.querySelector<HTMLInputElement>('#history-search-input')!.value = '';
     drawer.querySelector<HTMLButtonElement>('#history-search-clear')!.hidden = true;
@@ -214,7 +261,8 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     const loadErrorMarkup = state.loadError ? `<div class="ho-load-error" role="alert"><span>${escape(state.loadError)}</span><button type="button" data-retry-history ${state.working ? 'disabled' : ''}>重试</button></div>` : '';
     const matchedBookmarks = filteredBookmarks();
     const bookmarksMarkup = state.organization ? bookmarksSection(projected.searching, matchedBookmarks) : '';
-    const empty = state.organization && !state.loadError && !state.form && !projected.filtered.length
+    const results = messageResults(projected.all);
+    const empty = !results && state.organization && !state.loadError && !state.form && !projected.filtered.length
       && (!projected.searching || !matchedBookmarks.length)
       ? emptyState(projected.searching
         ? { symbol: 'search', title: '没有匹配的对话', hint: '试试更短的关键词，或清空搜索查看全部。' }
@@ -222,7 +270,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     list.innerHTML = loadErrorMarkup + (state.organization ? state.view === 'all'
       ? `${bookmarksMarkup}${projected.filtered.map(row).join('')}`
       : `${bookmarksMarkup}${state.form?.kind === 'group' && !state.form.id ? `<div class="ho-group-head">${icon('folder-plus')}${editMarkup()}</div>` : ''}${projected.groups.map(group => groupSection(group, projected)).join('')}`
-      : state.loadError ? '' : '<div class="ho-empty">正在读取历史分组…</div>') + empty;
+      : state.loadError ? '' : '<div class="ho-empty">正在读取历史分组…</div>') + results + empty;
     list.scrollTop = top;
     const viewLabel = selectView.querySelector('[data-view-label]');
     if (viewLabel) viewLabel.textContent = state.view === 'all' ? '全部对话' : '按分组';
@@ -452,6 +500,11 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (state.menu) { closeMenu(); return; }
     if (button.hasAttribute('data-new-in-group')) { void run(() => onNew(button.dataset.newInGroup === 'none' ? null : button.dataset.newInGroup!)); return; }
     if (button.hasAttribute('data-collapse-bookmarks')) { state.bookmarksOpen = !state.bookmarksOpen; render(); return; }
+    if (button.hasAttribute('data-history-hit')) {
+      const hit = hits[Number(button.dataset.historyHit)];
+      if (hit && !blocked()) void onLocateMessage?.(hit.conversationId, hit.messageId);
+      return;
+    }
     if (button.hasAttribute('data-open-bookmark')) {
       const key = button.dataset.openBookmark!;
       const item = state.bookmarks.find(entry => entry.key === key);
@@ -604,12 +657,24 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   });
   const unsubscribe = organization.subscribe(applyOrganization);
   return Object.freeze({
-    update({ entries, activeId, query, snapshot }: HistoryProjectionInput) { if (disposed) return; state.entries = entries; state.activeId = activeId; state.query = query || ''; if (snapshot) { state.loadError = ''; applyOrganization(snapshot, true); } else render(); },
+    update({ entries, activeId, query = '', snapshot }: HistoryProjectionInput) {
+      if (disposed) return;
+      const refresh = state.query !== query || state.entries !== entries || state.activeId !== activeId;
+      state.entries = entries; state.activeId = activeId; state.query = query;
+      if (refresh) startSearch();
+      if (snapshot) { state.loadError = ''; applyOrganization(snapshot, true); } else render();
+    },
     setBookmarks(items: BookmarkedMessage[]) { if (disposed) return; state.bookmarks = items; render(); },
     setLoadError(error: ErrorNotice) { if (!disposed) { state.loadError = error.message || '读取历史失败，请重试。'; render(); } },
     setBusy(value: boolean) { if (!disposed && state.busy !== Boolean(value)) { state.busy = Boolean(value); if (value) pressDrag.cancel(); render(); } },
-    setOpen(open: boolean) { if (!open) { pressDrag.cancel(); closeMenu(); cancelName(); feedbackState.dismiss(); feedbackState.pause('hover', false); feedbackState.pause('focus', false); } },
+    setOpen(open: boolean) {
+      if (disposed || (open && isOpen)) return;
+      isOpen = open;
+      startSearch();
+      if (state.query) render();
+      if (!open) { pressDrag.cancel(); closeMenu(); cancelName(); feedbackState.dismiss(); feedbackState.pause('hover', false); feedbackState.pause('focus', false); }
+    },
     restoreUndo(deletion?: { token?: string } | null) { if (!disposed && deletion?.token && !feedbackState.snapshot().undoToken) feedbackState.rememberUndo(deletion.token); },
-    dispose() { if (disposed) return; disposed = true; controller.abort(); feedbackState.dispose(); pressDrag.dispose(); clearDrag(); unsubscribe(); overlay?.remove(); dialog.remove(); },
+    dispose() { if (disposed) return; disposed = true; resetSearch(); controller.abort(); feedbackState.dispose(); pressDrag.dispose(); clearDrag(); unsubscribe(); overlay?.remove(); dialog.remove(); },
   });
 }

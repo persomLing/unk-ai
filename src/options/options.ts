@@ -53,11 +53,10 @@ import { credentialForModel, normalizeProfile, providerConfigUsable } from '../u
 import {
   chooseConversationDirectory,
   getDirectoryInfo,
-  readLocalUserDataRecord,
+  withUserDataDirectory,
   refreshDirectoryMeta,
   syncConversationOrganizationWithDirectory,
   syncLocalUserDataWithDirectory,
-  writeLocalUserDataRecord,
 } from '../utils/local-directory.ts';
 import { installLocalUserDataWatcher } from '../utils/local-user-data-sync.ts';
 import { openNativeHelperFolder } from '../utils/native-helper-client.ts';
@@ -76,7 +75,16 @@ import { createModelCatalog } from './model-catalog.ts';
 import { installSettingsNavigation, shouldShowSetupBanner } from './settings-navigation.ts';
 import { validateModelGeneration } from './model-validation.ts';
 import { installAgentSettings } from './agent-settings.ts';
-import { installTopicSettings } from './topic-settings.ts';
+import { createTemplateLibrary } from '../sidepanel/features/composer/template-library.ts';
+import { createSkillLibrary } from '../sidepanel/features/skills/skill-library.ts';
+import { BUILTIN_SKILLS } from '../sidepanel/features/skills/builtin-skills.ts';
+import { createSkillLibraryView } from '../sidepanel/features/skills/skill-library-view.ts';
+import { resolveBundledSkillManual } from '../sidepanel/features/skills/skill-vite-manuals.ts';
+import { createLocalManualStore } from '../sidepanel/core/local-manual-store.ts';
+import '../sidepanel/features/skills/skills.css';
+import { createModelGateway } from '../app/model-gateway.ts';
+import { recordUsage } from '../utils/usage-ledger.ts';
+import { requestProfile } from '../utils/profiles.ts';
 import { installSuggestionSettings } from './suggestion-settings.ts';
 import { installUpdateSettings } from './update-settings.ts';
 import { installFundSettings } from './fund-settings.ts';
@@ -211,9 +219,13 @@ function spotlightStorageControl() {
   chooseDirectoryButton.focus({ preventScroll: true });
 }
 
+let showPromptLibrary: (() => void) | undefined;
+let showSkillLibrary: (() => void) | undefined;
 const navigation = installSettingsNavigation(document, {
   onShow(id, { source }) {
     syncSetupBannerVisibility(id);
+    if(id==='topics-section')showPromptLibrary?.();
+    if(id==='skills-section')showSkillLibrary?.();
     if (id === 'storage-section' && source !== 'nav') {
       spotlightStorageControl();
     }
@@ -257,8 +269,41 @@ const routes = bindProviderRoutes(profile => {
   markDirty();
   void renderStorage();
 }, markDirty, id => removeModelById(id, { silentStatus: true }));
-const topicSettings = installTopicSettings({ root: document.querySelector<HTMLElement>('#topics-section')!,
-  storage: chrome.storage.local, storageChanges: chrome.storage.onChanged });
+const optionsGateway = createModelGateway({onAccount:recordUsage});
+const resolveOptionsProfile = async () => {
+  const [config, session]=await Promise.all([getProviderConfig(), getAccountSession()]);
+  if(session?.mode==='account' && session.status!=='active') return null;
+  const profile=requestProfile(config);
+  if(profile)profile.providerScope=session?.mode==='account'?'account':'local';
+  return profile;
+};
+const promptLibrary = createTemplateLibrary({
+  mount:document.querySelector<HTMLElement>('#prompt-library-settings')!,
+  owner:()=>accountManaged, gateway:optionsGateway,
+  profile:resolveOptionsProfile,
+});
+showPromptLibrary=()=>{
+  showPromptLibrary=undefined;
+  promptLibrary.open();
+};
+if(navigation.current()==='topics-section')showPromptLibrary();
+
+const skillLibrary = createSkillLibrary({storage:chrome.storage.local, locks:navigator.locks, builtins:BUILTIN_SKILLS});
+const skillLibraryView = createSkillLibraryView({
+  root:document.querySelector<HTMLElement>('#skill-library-settings')!,
+  store:skillLibrary,
+  getContextKey:()=> 'options',
+  getOwner:()=>accountManaged,
+  resolveBundledManual:resolveBundledSkillManual,
+  manualStore:createLocalManualStore(),
+  gateway:optionsGateway,
+  profile:resolveOptionsProfile,
+});
+showSkillLibrary=()=>{
+  showSkillLibrary=undefined;
+  void skillLibraryView.open();
+};
+if(navigation.current()==='skills-section')showSkillLibrary();
 const disposeSuggestionSettings = installSuggestionSettings({ toggle: document.querySelector<HTMLInputElement>('#next-exploration-enabled')!,
   feedback: document.querySelector<HTMLElement>('#next-exploration-status')!, storage: chrome.storage.local, changes: chrome.storage.onChanged });
 const disposeUpdateSettings = installUpdateSettings({ root: document.querySelector<HTMLElement>('#update-section')!, runtime: chrome.runtime });
@@ -407,10 +452,7 @@ function setResearchLoading(loading: boolean) {
 }
 
 const localUserDataSync = installLocalUserDataWatcher({
-  fileStore: {
-    read: () => readLocalUserDataRecord(),
-    write: snapshot => writeLocalUserDataRecord(snapshot),
-  },
+  fileStore: withUserDataDirectory,
 });
 
 const agentSettings = installAgentSettings({ root: document, getSettings: getAgentSettings, saveSettings: saveAgentSettings,
@@ -951,14 +993,14 @@ chooseDirectoryButton.addEventListener('click', async () => {
     const organizationSync: { result: Awaited<ReturnType<typeof syncConversationOrganizationWithDirectory>> | null } = { result: null };
     const userDataSync: { result: Awaited<ReturnType<typeof syncLocalUserDataWithDirectory>> | null } = { result: null };
     const info = await chooseConversationDirectory({
-      async beforeNotify(handle) {
+      async beforeNotify(handle, sameDirectory) {
         try {
-          organizationSync.result = await syncConversationOrganizationWithDirectory({ directoryHandle: handle, preferFile: true });
+          organizationSync.result = await syncConversationOrganizationWithDirectory({ directoryHandle: handle, preferFile: !sameDirectory });
         } catch {
           // A damaged organization.json must not block choosing the folder.
         }
         try {
-          userDataSync.result = await syncLocalUserDataWithDirectory({ directoryHandle: handle, preferFile: true });
+          userDataSync.result = await syncLocalUserDataWithDirectory({ directoryHandle: handle, preferFile: !sameDirectory });
         } catch {
           // A damaged user-data.json must not block choosing the folder.
         }
@@ -969,6 +1011,23 @@ chooseDirectoryButton.addEventListener('click', async () => {
       ? organizationSync.result.snapshot.groups.length
       : 0;
     const restoredDataCount = userDataSync.result?.restoredKeys.length ?? 0;
+    const skipped = userDataSync.result?.invalidKeys || [];
+    if (userDataSync.result?.recoveryPending && !userDataSync.result.readFailed && !skipped.length) {
+      setStorageFeedback('用户数据恢复期间浏览器记录发生变化，已保留文件和浏览器记录。请重新选择文件夹核对。', 'error');
+      await renderStorage();
+      return;
+    }
+    if (userDataSync.result?.writeFailed) {
+      setStorageFeedback(`已选择“${info.name}”，但写入 user-data.json 失败。请检查文件夹权限和可用空间后重试。`, 'error');
+      await renderStorage();
+      return;
+    }
+    if (!userDataSync.result || userDataSync.result.readFailed || skipped.length) {
+      const reason = skipped.length ? '已跳过损坏的项目（' + skipped.join('、') + '）' : '未能读取本机用户数据';
+      setStorageFeedback(`已选择“${info.name}”。${reason}，已保留对应的浏览器记录。请检查 user-data.json 后重新同步。`, 'error');
+      await renderStorage();
+      return;
+    }
     const restoredNotes = [
       ...(restoredCount > 0 ? [`${restoredCount} 个历史分组`] : []),
       ...(restoredDataCount > 0 ? [`${restoredDataCount} 项收藏与偏好`] : []),
@@ -1198,7 +1257,8 @@ window.addEventListener('pagehide', () => {
   researchController?.abort();
   navigation.dispose();
   agentSettings.dispose();
-  topicSettings.dispose();
+  skillLibraryView.dispose();
+  skillLibrary.dispose();
   disposeSuggestionSettings();
   disposeUpdateSettings();
   fundSettings.dispose();
@@ -1395,7 +1455,11 @@ try {
   applyAccountManagedState(initialSession);
   await renderStorage();
   await agentSettings.render();
-  void localUserDataSync.sync().catch(() => {});
+  void localUserDataSync.sync().then(result => {
+    if (result.readFailed || result.invalidKeys?.length || result.recoveryPending) {
+      setStorageFeedback('本机用户数据部分或全部无法读取。已保留浏览器记录，请检查 user-data.json。', 'error');
+    }
+  }).catch(() => setStorageFeedback('同步本机用户数据失败，请检查文件夹权限。', 'error'));
   try {
     const hash = window.location.hash;
     if (hash === '#account-section' || hash === '#connection-section') {

@@ -6,8 +6,9 @@ interface PublicResearchOptions {
 
 import { awaitWithAbort } from './abortable.ts';
 import { publicResearchUrl } from './public-research-url.ts';
+import { PUBLIC_RESEARCH_RESPONSE_BYTES } from './public-research-limits.ts';
 
-const MAX_BYTES = 128 * 1024;
+const MAX_BYTES = PUBLIC_RESEARCH_RESPONSE_BYTES;
 const TIMEOUT_MS = 12000;
 const MAX_REDIRECTS = 4;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);

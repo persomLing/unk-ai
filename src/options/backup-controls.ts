@@ -1,9 +1,7 @@
-import type { ConversationOrganization } from '../utils/conversation-organization.ts';
 import { awaitWithTimeout } from '../utils/abortable.ts';
 import { withPreferenceLock } from '../utils/preference-lock.ts';
-import { CONVERSATION_ORGANIZATION_KEY, ORGANIZATION_LOCK } from '../utils/conversation-organization.ts';
-import { writeConversationOrganizationRecord } from '../utils/local-directory.ts';
-import { describePreferences, names, packPreferences, preferences, restoreSection, sections, sizeLimit, unpackPreferences } from './preferences-backup.ts';
+import { CONVERSATION_ORGANIZATION_KEY } from '../utils/conversation-organization.ts';
+import { describePreferences, names, packPreferences, preferences, restoreSection, restoreOrganizationPreferences, sections, sizeLimit, unpackPreferences } from './preferences-backup.ts';
 
 export function bindBackupControls() {
   const root = document.querySelector<HTMLFieldSetElement>('#preferences-backup')!;
@@ -30,7 +28,9 @@ export function bindBackupControls() {
   }
 
   root.querySelector('[data-export]')!.addEventListener('click', () => void run(async () => {
-    const packed = await packPreferences(await awaitWithTimeout(storage.get(sections)));
+    const includeSkills=root.querySelector<HTMLInputElement>('[data-export-skills]')!.checked;
+    const keys=sections.filter(key=>includeSkills||key!=='importedSkills');
+    const packed = await packPreferences(await awaitWithTimeout(storage.get(keys)),includeSkills);
     const link = document.createElement('a');
     link.download = 'UNK-AI-偏好-' + new Date().toISOString().slice(0, 10) + '.json';
     link.href = URL.createObjectURL(new Blob([packed], { type: 'application/json' }));
@@ -44,9 +44,10 @@ export function bindBackupControls() {
     preview.replaceChildren();
     const selected = file.files?.[0];
     file.value = '';
-    if (!selected || selected.size > sizeLimit) throw new Error('请选择不超过 2 MB 的偏好备份。');
+    if (!selected || selected.size > sizeLimit) throw new Error('请选择不超过 16 MB 的偏好备份。');
     const next = await unpackPreferences(await awaitWithTimeout(selected.text()));
-    const before = preferences(await awaitWithTimeout(storage.get(sections)));
+    const keys=sections.filter(key=>key!=='importedSkills'||!!next.importedSkills);
+    const before = preferences(await awaitWithTimeout(storage.get(keys)),!!next.importedSkills);
 
     const listWrap = document.createElement('div');
     listWrap.className = 'backup-preview-list';
@@ -66,7 +67,7 @@ export function bindBackupControls() {
       setStatus('');
     };
 
-    const rows = sections.map(key => {
+    const rows = keys.map(key => {
       const same = JSON.stringify(before[key]) === JSON.stringify(next[key]);
       const card = document.createElement('div');
       card.className = `backup-preview-row${same ? ' is-same' : ''}`;
@@ -117,19 +118,12 @@ export function bindBackupControls() {
       for (const { key, box, card, badge } of rows) {
         if (!box.checked || box.disabled) continue;
         try {
-          await withPreferenceLock(
-            key === CONVERSATION_ORGANIZATION_KEY ? ORGANIZATION_LOCK : key,
-            async signal => {
-              await restoreSection(key, before, next, storage, signal);
-              if (key === CONVERSATION_ORGANIZATION_KEY) {
-                const saved = await storage.get(CONVERSATION_ORGANIZATION_KEY);
-                const organization = saved?.[CONVERSATION_ORGANIZATION_KEY] as ConversationOrganization | undefined;
-                if (organization) {
-                  await writeConversationOrganizationRecord(organization).catch(() => false);
-                }
-              }
-            },
-          );
+          if (key === CONVERSATION_ORGANIZATION_KEY) {
+            await restoreOrganizationPreferences(before, next, storage);
+          } else {
+            await withPreferenceLock(key==='importedSkills'?'unk-ai-imported-skills':key,
+              signal => restoreSection(key, before, next, storage, signal));
+          }
           box.checked = false;
           box.disabled = true;
           card.classList.add('is-restored');

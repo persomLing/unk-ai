@@ -68,6 +68,7 @@ interface PendingCall {
 const HELPER_ENTRY_TAG = Symbol('unkAiNativeHelperEntry');
 
 interface HelperEntryIdentity {
+  root: string;
   scope: NativeHelperScope;
   path: string;
   kind: 'file' | 'directory';
@@ -327,13 +328,32 @@ function entryTagOf(value: unknown): HelperEntryIdentity | null {
   return (value as { [HELPER_ENTRY_TAG]?: HelperEntryIdentity })[HELPER_ENTRY_TAG] ?? null;
 }
 
+// Browser directory handles already support structured cloning. Native RPC
+// proxies must cross IndexedDB as data only and stay bound to their original root.
+interface NativeDataTarget { kind: 'unk-native-data'; version: 1; root: string }
+type StoredDirectory = NativeDataTarget | ConversationDirectoryHandle | null;
+
+export function storeDirectoryTarget(handle: ConversationDirectoryHandle | null): StoredDirectory {
+  const tag = entryTagOf(handle);
+  if (!tag) return handle;
+  if (tag.scope !== 'data' || tag.kind !== 'directory' || tag.path || !tag.root) throw new Error('无效的会话目录。');
+  return { kind: 'unk-native-data', version: 1, root: tag.root };
+}
+
+export function restoreDirectoryTarget(value: StoredDirectory | undefined): ConversationDirectoryHandle | null {
+  if (!value || value.kind !== 'unk-native-data') return value ?? null;
+  if (value.version !== 1 || typeof value.root !== 'string' || !value.root) throw new Error('无法识别原会话目录。');
+  return createNativeDirectoryHandle('data', value.root);
+}
+
 function createNativeFileHandle(
   client: NativeHelperClient,
+  root: string,
   scope: NativeHelperScope,
   relPath: string,
   name: string,
 ): FileSystemFileHandle {
-  const identity: HelperEntryIdentity = { scope, path: relPath, kind: 'file' };
+  const identity: HelperEntryIdentity = { root, scope, path: relPath, kind: 'file' };
 
   async function readAllBytes(): Promise<Uint8Array<ArrayBuffer>> {
     const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -368,7 +388,7 @@ function createNativeFileHandle(
     [HELPER_ENTRY_TAG]: identity,
     async isSameEntry(other: FileSystemHandle): Promise<boolean> {
       const otherTag = entryTagOf(other);
-      return Boolean(otherTag && otherTag.kind === identity.kind && otherTag.scope === identity.scope && otherTag.path === identity.path);
+      return Boolean(otherTag && otherTag.root === identity.root && otherTag.kind === identity.kind && otherTag.scope === identity.scope && otherTag.path === identity.path);
     },
     async queryPermission(): Promise<PermissionState> {
       return 'granted';
@@ -500,7 +520,19 @@ export function createNativeDirectoryHandle(
   relPath = '',
   name = displayName,
 ): ConversationDirectoryHandle & IterableDirectoryHandle {
-  const identity: HelperEntryIdentity = { scope, path: relPath, kind: 'directory' };
+  const identity: HelperEntryIdentity = { root: displayName, scope, path: relPath, kind: 'directory' };
+  const transport = client;
+  async function permission(): Promise<PermissionState> {
+    const status = await transport.probe();
+    return status && (scope === 'data' ? status.dataDir : status.extensionDir) === displayName ? 'granted' : 'denied';
+  }
+  if (!relPath) {
+    // Descendants share the guard, including an open writer after a reconnect.
+    client = { ...transport, async request<T>(payload: Record<string, unknown>, timeoutMs?: number) {
+      if (await permission() !== 'granted') throw new DOMException('本机助手目录已变化，请恢复原目录。', 'NotAllowedError');
+      return transport.request<T>(payload, timeoutMs);
+    } };
+  }
 
   const handle = {
     kind: 'directory' as const,
@@ -508,14 +540,10 @@ export function createNativeDirectoryHandle(
     [HELPER_ENTRY_TAG]: identity,
     async isSameEntry(other: FileSystemHandle): Promise<boolean> {
       const otherTag = entryTagOf(other);
-      return Boolean(otherTag && otherTag.kind === identity.kind && otherTag.scope === identity.scope && otherTag.path === identity.path);
+      return Boolean(otherTag && otherTag.root === identity.root && otherTag.kind === identity.kind && otherTag.scope === identity.scope && otherTag.path === identity.path);
     },
-    async queryPermission(): Promise<PermissionState> {
-      return 'granted';
-    },
-    async requestPermission(): Promise<PermissionState> {
-      return 'granted';
-    },
+    queryPermission: permission,
+    requestPermission: permission,
     async getDirectoryHandle(childName: string, options?: FileSystemGetDirectoryOptions): Promise<FileSystemDirectoryHandle> {
       const nextPath = joinPath(relPath, childName);
       const st = await client.request<{ exists: boolean; kind: string | null }>({
@@ -546,7 +574,7 @@ export function createNativeDirectoryHandle(
       }).catch(err => { throw mapNativeError(err); });
       if (st.exists) {
         if (st.kind !== 'file') throw new DOMException(`${childName} 不是文件。`, 'TypeMismatchError');
-        return createNativeFileHandle(client, scope, nextPath, childName);
+        return createNativeFileHandle(client, displayName, scope, nextPath, childName);
       }
       if (!options?.create) {
         throw new DOMException(`${childName} 不存在。`, 'NotFoundError');
@@ -557,7 +585,7 @@ export function createNativeDirectoryHandle(
         path: nextPath,
         dataBase64: '',
       }).catch(err => { throw mapNativeError(err); });
-      return createNativeFileHandle(client, scope, nextPath, childName);
+      return createNativeFileHandle(client, displayName, scope, nextPath, childName);
     },
     async removeEntry(childName: string, options?: FileSystemRemoveOptions): Promise<void> {
       const nextPath = joinPath(relPath, childName);
@@ -579,7 +607,7 @@ export function createNativeDirectoryHandle(
         if (item.kind === 'directory') {
           yield [item.name, createNativeDirectoryHandle(scope, displayName, client, nextPath, item.name)];
         } else {
-          yield [item.name, createNativeFileHandle(client, scope, nextPath, item.name)];
+          yield [item.name, createNativeFileHandle(client, displayName, scope, nextPath, item.name)];
         }
       }
     },

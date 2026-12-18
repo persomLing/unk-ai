@@ -1,4 +1,4 @@
-type CapabilityStatus = 'initializing' | 'disabled' | 'ready' | 'failed' | 'disposed';
+type CapabilityStatus = 'idle' | 'initializing' | 'disabled' | 'ready' | 'failed' | 'disposed';
 type CapabilityError = { code?: string | number; name?: string; message?: string };
 type CapabilitySnapshot = Readonly<{ id: string; status: CapabilityStatus; error?: Readonly<{ code: string | number; message: string }> }>;
 type Cleanup = () => void | PromiseLike<void>;
@@ -13,6 +13,7 @@ type CapabilityOptions<T extends object> = {
   id?: string;
   label?: string;
   enabled?: boolean;
+  lazy?: boolean;
   create?: (lifetime: CapabilityLifetime) => T | PromiseLike<T>;
   validate?: (implementation: T) => void;
   timeoutMs?: number;
@@ -25,6 +26,7 @@ type CapabilityRecord<T extends object> = {
   implementation: Readonly<T> | null;
   controller: AbortController;
   ready: Promise<CapabilitySnapshot>;
+  start: (() => void) | null;
   resolveReady(snapshot: CapabilitySnapshot): void;
   timer: ReturnType<typeof setTimeout> | null;
   cleanups: Cleanup[];
@@ -47,7 +49,7 @@ export class CapabilityUnavailableError extends Error {
   declare status: CapabilityStatus;
 
   constructor(id: string, label: string, status: CapabilityStatus, cause?: CapabilityError | null) {
-    const reason = status === 'disabled' ? '已停用'
+    const reason = status === 'idle' ? '尚未初始化' : status === 'disabled' ? '已停用'
       : status === 'initializing' ? '仍在初始化'
         : status === 'disposed' ? '已关闭' : '初始化失败';
     super(`${label}暂不可用：${reason}${cause?.message ? `（${cause.message}）` : ''}。`, { cause });
@@ -113,6 +115,7 @@ export function createCapabilityHost<T extends object = object>({
   function end(record: CapabilityRecord<T>, status: CapabilityStatus, error: CapabilityError | null | undefined): void {
     if (record.status === 'disposed') return;
     record.status = status;
+    record.start = null;
     record.error = error || null;
     clearTimeout(record.timer!);
     if (!record.controller.signal.aborted) record.controller.abort(error || new DOMException('能力已关闭。', 'AbortError'));
@@ -120,7 +123,7 @@ export function createCapabilityHost<T extends object = object>({
     record.resolveReady(snapshot(record));
   }
 
-  function add({ id, label = id, enabled = true, create, validate = () => {}, timeoutMs }: CapabilityOptions<T> = {}): CapabilitySnapshot {
+  function add({ id, label = id, enabled = true, lazy = false, create, validate = () => {}, timeoutMs }: CapabilityOptions<T> = {}): CapabilitySnapshot {
     if (disposed || signal?.aborted) throw new DOMException('能力宿主已关闭。', 'AbortError');
     if (typeof id !== 'string' || !id.trim() || id !== id.trim()) throw new TypeError('Capability id is required.');
     if (records.has(id)) throw new Error(`Capability already registered: ${id}`);
@@ -129,8 +132,8 @@ export function createCapabilityHost<T extends object = object>({
     let resolveReady!: (value: CapabilitySnapshot) => void;
     const ready = new Promise<CapabilitySnapshot>(resolve => { resolveReady = resolve; });
     const record: CapabilityRecord<T> = {
-      id, label: label!, status: enabled ? 'initializing' : 'disabled', error: null,
-      implementation: null, controller, ready, resolveReady, timer: null,
+      id, label: label!, status: enabled ? (lazy ? 'idle' : 'initializing') : 'disabled', error: null,
+      implementation: null, controller, ready, resolveReady, timer: null, start: null,
       cleanups: [], cleanedCallbacks: new Set(), pendingCleanups: new Set(), cleanupStarted: false,
     };
     records.set(id, record);
@@ -138,44 +141,51 @@ export function createCapabilityHost<T extends object = object>({
       resolveReady(snapshot(record));
       return snapshot(record);
     }
-    const limit = duration(timeoutMs, initLimit);
-    const deadlineAt = now() + limit;
-    function onCleanup(callback: Cleanup): void {
-      if (typeof callback !== 'function') throw new TypeError('Cleanup must be a function.');
-      if (record.cleanupStarted) clean(record, callback);
-      else if (!record.cleanups.includes(callback)) record.cleanups.push(callback);
-    }
-    const lifetime = Object.freeze({ signal: controller.signal, deadlineAt, onCleanup });
-    const fail = (error: unknown) => {
-      if (record.status !== 'initializing') return;
-      end(record, 'failed', error instanceof Error ? error : new Error(String(error)));
-    };
-    const complete = (implementation: T) => {
-      if (implementation && typeof (implementation as T & { dispose?: Cleanup }).dispose === 'function') {
-        const disposeMethod = (implementation as T & { dispose: Cleanup }).dispose;
-        onCleanup(() => disposeMethod.call(implementation));
+    // Deferred capabilities own their usual lifetime, but their timer starts only
+    // when a caller actually requires the implementation.
+    record.start = () => {
+      record.start = null;
+      record.status = 'initializing';
+      const limit = duration(timeoutMs, initLimit);
+      const deadlineAt = now() + limit;
+      function onCleanup(callback: Cleanup): void {
+        if (typeof callback !== 'function') throw new TypeError('Cleanup must be a function.');
+        if (record.cleanupStarted) clean(record, callback);
+        else if (!record.cleanups.includes(callback)) record.cleanups.push(callback);
       }
-      if (record.status !== 'initializing') return;
-      try {
-        controller.signal.throwIfAborted();
-        if (now() >= deadlineAt) throw new DOMException(`${label}初始化超时。`, 'TimeoutError');
-        if (!implementation || typeof implementation !== 'object' || Array.isArray(implementation)) {
-          throw new TypeError(`${label}没有返回有效的能力实现。`);
+      const lifetime = Object.freeze({ signal: controller.signal, deadlineAt, onCleanup });
+      const fail = (error: unknown) => {
+        if (record.status !== 'initializing') return;
+        end(record, 'failed', error instanceof Error ? error : new Error(String(error)));
+      };
+      const complete = (implementation: T) => {
+        if (implementation && typeof (implementation as T & { dispose?: Cleanup }).dispose === 'function') {
+          const disposeMethod = (implementation as T & { dispose: Cleanup }).dispose;
+          onCleanup(() => disposeMethod.call(implementation));
         }
-        validate(implementation);
-        record.implementation = Object.freeze(implementation);
-        record.status = 'ready';
-        clearTimeout(record.timer!);
-        resolveReady(snapshot(record));
+        if (record.status !== 'initializing') return;
+        try {
+          controller.signal.throwIfAborted();
+          if (now() >= deadlineAt) throw new DOMException(`${label}初始化超时。`, 'TimeoutError');
+          if (!implementation || typeof implementation !== 'object' || Array.isArray(implementation)) {
+            throw new TypeError(`${label}没有返回有效的能力实现。`);
+          }
+          validate(implementation);
+          record.implementation = Object.freeze(implementation);
+          record.status = 'ready';
+          clearTimeout(record.timer!);
+          resolveReady(snapshot(record));
+        } catch (error) { fail(error); }
+      };
+      record.timer = setTimeout(() => fail(new DOMException(`${label}初始化超时。`, 'TimeoutError')), limit);
+      try {
+        const result = create(lifetime);
+        // Keep current synchronous factories immediately available to UI commands.
+        if (result && typeof (result as PromiseLike<T>).then === 'function') Promise.resolve(result).then(complete, fail).catch(fail);
+        else complete(result as T);
       } catch (error) { fail(error); }
     };
-    record.timer = setTimeout(() => fail(new DOMException(`${label}初始化超时。`, 'TimeoutError')), limit);
-    try {
-      const result = create(lifetime);
-      // Keep current synchronous factories immediately available to UI commands.
-      if (result && typeof (result as PromiseLike<T>).then === 'function') Promise.resolve(result).then(complete, fail).catch(fail);
-      else complete(result as T);
-    } catch (error) { fail(error); }
+    if (!lazy) record.start();
     return snapshot(record);
   }
 
@@ -189,6 +199,7 @@ export function createCapabilityHost<T extends object = object>({
     callerSignal?.throwIfAborted();
     if (Number.isFinite(deadlineAt) && deadlineAt! <= now()) throw new DOMException('等待能力初始化超时。', 'TimeoutError');
     const record = recordFor(id);
+    if (record.status === 'idle') record.start?.();
     if (Number.isFinite(deadlineAt)) {
       await awaitWithTimeout(record.ready, { signal: callerSignal, timeoutMs: Math.max(1, deadlineAt! - now()), message: '等待能力初始化超时。' });
     } else await awaitWithAbort(record.ready, callerSignal);
@@ -216,7 +227,7 @@ export function createCapabilityHost<T extends object = object>({
     signal: (id: string) => recordFor(id).controller.signal,
     status: (id: string) => snapshot(recordFor(id)),
     statuses: () => [...records.values()].map(snapshot),
-    ready: () => Promise.all([...records.values()].map(record => record.ready)),
+    ready: () => Promise.all([...records.values()].map(record => record.status === 'idle' ? Promise.resolve(snapshot(record)) : record.ready)),
     dispose,
   });
 }

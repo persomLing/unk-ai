@@ -29,6 +29,41 @@ export interface DiagnosticStore {
 }
 
 import { DIAGNOSTIC_VERSION, diagnosticError } from './diagnostic-schema.ts';
+import { restoreDirectoryTarget, storeDirectoryTarget } from './native-helper-client.ts';
+
+type StoredTarget = ReturnType<typeof storeDirectoryTarget>;
+type PersistedDiagnosticState = Omit<DiagnosticState, 'entries' | 'batches'> & {
+  entries: (Omit<DiagnosticEntry, 'directoryHandle'> & { directoryHandle: StoredTarget })[];
+  batches: (Omit<DiagnosticBatch, 'directoryHandle'> & { directoryHandle: NonNullable<StoredTarget> })[];
+};
+
+// File System Access handles remain cloneable as-is. Native helper handles are
+// RPC proxies containing functions; persist their root identity, not the proxy.
+// Old v1 records containing browser handles still deserialize unchanged.
+function persistState(state: DiagnosticState): PersistedDiagnosticState {
+  return {
+    ...state,
+    entries: state.entries.map(entry => ({ ...entry, directoryHandle: storeDirectoryTarget(entry.directoryHandle) })),
+    batches: state.batches.map(batch => {
+      const directoryHandle = storeDirectoryTarget(batch.directoryHandle);
+      if (!directoryHandle) throw diagnosticError('ERR_DIAGNOSTIC_DIRECTORY', 'invalid-data');
+      return { ...batch, directoryHandle };
+    }),
+  };
+}
+
+function restoreState(state: PersistedDiagnosticState): DiagnosticState {
+  return {
+    ...state,
+    entries: state.entries.map(entry => ({ ...entry, directoryHandle: restoreDirectoryTarget(entry.directoryHandle) })),
+    batches: state.batches.map(batch => {
+      const directoryHandle = restoreDirectoryTarget(batch.directoryHandle);
+      if (!directoryHandle) throw diagnosticError('ERR_DIAGNOSTIC_DIRECTORY', 'invalid-data');
+      return { ...batch, directoryHandle };
+    }),
+  };
+}
+
 
 export function emptyDiagnosticState(): DiagnosticState {
   return { version: DIAGNOSTIC_VERSION, salt: '', ownerId: '', startedAt: null, links: [], entries: [], batches: [], dropped: { overflow: 0, expired: 0, unavailable: 0, associations: 0 }, lastWriteAt: null, lastError: null };
@@ -77,12 +112,13 @@ export function createDiagnosticStore({ indexedDB, timeoutMs = 1000 }: { indexed
         const request = store.get('current');
         request.onsuccess = () => {
           try {
-            const state: DiagnosticState = request.result || emptyDiagnosticState();
-            if (state.version !== DIAGNOSTIC_VERSION) throw diagnosticError('ERR_DIAGNOSTIC_VERSION', 'database-version');
+            const stored: PersistedDiagnosticState | undefined = request.result;
+            if (stored && stored.version !== DIAGNOSTIC_VERSION) throw diagnosticError('ERR_DIAGNOSTIC_VERSION', 'database-version');
+            const state = stored ? restoreState(stored) : emptyDiagnosticState();
             if (mutator) {
               result = mutator(state);
               if ((result as { then?: unknown })?.then) throw diagnosticError('ERR_DIAGNOSTIC_ASYNC_MUTATION', 'invalid-data');
-              store.put(state, 'current');
+              store.put(persistState(state), 'current');
             } else result = state as T;
           } catch (error) { failure = error; tx.abort(); }
         };

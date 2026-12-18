@@ -211,6 +211,21 @@ export default defineConfig({
         'service-worker': resolve(import.meta.dirname, 'src/background/service-worker.ts'),
       },
       output: {
+        // Explicit synchronous feature boundaries. Do not recursively pull shared
+        // dependencies into UI chunks: the service worker and options share core modules.
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          const path = id.replaceAll('\\', '/');
+          if (path.includes('/src/sidepanel/features/agent/')) return 'agent-capability';
+          if (path.endsWith('/src/sidepanel/features/fund-mode/fund-mode-ui.ts')) return 'fund-workbench';
+          if (path.endsWith('/src/sidepanel/features/history/history-sidebar.ts')
+            || path.endsWith('/src/sidepanel/features/messages/turn-navigator.ts')) return 'history-workbench';
+          if (path.endsWith('/src/sidepanel/features/video-notes/video-illustration.ts')) return 'video-illustration';
+          if (path.endsWith('/src/app/conversation-service.ts')
+            || path.endsWith('/src/sidepanel/composition/application-root.ts')) return 'conversation-orchestration';
+          if (path.endsWith('/src/sidepanel/features/composer/reading-companion.ts')
+            || path.endsWith('/src/sidepanel/features/composer/reading-companion-art.ts')) return 'reading-companion';
+        },
         paths: { 'beautiful-mermaid': '/' + mermaidRuntimeFile },
         entryFileNames: (chunk) =>
           chunk.name === 'service-worker'

@@ -203,6 +203,34 @@ export function createGiteeClient({ token, fetchImpl = fetch } = {}) {
   }
   return {
     json: (path, options) => request('https://gitee.com/api/v5' + path, options),
+    async downloadHash(url, expectedBytes) {
+      const signal = AbortSignal.timeout(180000);
+      for (let hop = 0; hop <= 5; ++hop) {
+        const target = new URL(url);
+        if (target.protocol !== 'https:' || target.port || target.username || target.password
+          || !(target.hostname === 'gitee.com' || target.hostname.endsWith('.gitee.com'))) {
+          throw new Error('不受信任的下载地址。');
+        }
+        // Public asset requests must never inherit the API bearer token.
+        const response = await fetchImpl(target.href, { redirect: 'manual', credentials: 'omit', signal });
+        if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
+          await response.body?.cancel();
+          url = new URL(response.headers.get('location'), target).href;
+          continue;
+        }
+        if (!response.ok || !response.body) throw new Error('无法读取远端附件。');
+        const hash = createHash('sha256');
+        let size = 0;
+        for await (const chunk of response.body) {
+          size += chunk.length;
+          if (size > expectedBytes) throw new Error('远端文件过大。');
+          hash.update(chunk);
+        }
+        if (size !== expectedBytes) throw new Error('远端文件大小不符。');
+        return hash.digest('hex');
+      }
+      throw new Error('下载重定向次数过多。');
+    },
     upload: (repository, releaseId, name, bytes) => {
       const form = new FormData();
       form.append('access_token', token);
@@ -216,6 +244,26 @@ export function createGiteeClient({ token, fetchImpl = fetch } = {}) {
   };
 }
 
+async function verifyGiteeAsset(client, repository, tag, file, asset) {
+  const failure = 'Gitee 资产校验失败，已停止发布 ' + file.name;
+  if ((asset?.name && asset.name !== file.name)
+    || (asset?.size != null && Number(asset.size) !== file.bytes.length)) throw new Error(failure);
+  let remote = asset?.digest || asset?.sha256;
+  if (!remote) {
+    const base = 'https://gitee.com/' + repository;
+    const canonical = base + '/releases/download/' + tag + '/' + encodeURIComponent(file.name);
+    const url = asset?.browser_download_url || canonical;
+    try {
+      const target = new URL(url);
+      if (url !== canonical && !target.href.startsWith(base + '/attach_files/')) throw new Error();
+      remote = await client.downloadHash(url, file.bytes.length);
+    } catch {
+      throw new Error(failure + '（未能核验远端内容）');
+    }
+  }
+  if (String(remote).toLowerCase().replace(/^sha256:/, '') !== file.sha256) throw new Error(failure);
+}
+
 export async function publishGiteeRelease({ client, repository, tag, commit, notes, assets, defaultBranch = 'main',
   progress = () => {} }) {
   giteeRepository('https://gitee.com/' + repository);
@@ -225,6 +273,7 @@ export async function publishGiteeRelease({ client, repository, tag, commit, not
   const files = readReleaseAssets(assets);
   const repoPath = '/repos/' + repository;
   let release = await client.json(repoPath + '/releases/tags/' + encodeURIComponent(tag), { missingOkay: true });
+  const updating = Boolean(release);
   if (!release) {
     const body = { tag_name: tag, target_commitish: commit, name: 'UNK AI ' + tag, body: notes, prerelease: false };
     try {
@@ -233,22 +282,30 @@ export async function publishGiteeRelease({ client, repository, tag, commit, not
       if (commit === defaultBranch) throw error;
       release = await client.json(repoPath + '/releases', { method: 'POST', body: { ...body, target_commitish: defaultBranch } });
     }
-  } else {
+  }
+  if (!Number.isSafeInteger(release?.id) || release.id <= 0) throw new Error('Gitee 未返回有效的 Release。');
+  const existingList = await client.json(repoPath + '/releases/' + release.id + '/attach_files?per_page=100');
+  if (!Array.isArray(existingList) || existingList.length >= 100 || existingList.some(item => !item?.name)) {
+    throw new Error('Gitee 资产清单不完整，无法校验。');
+  }
+  const missing = [];
+  for (const file of files) {
+    const matches = existingList.filter(item => item.name === file.name);
+    if (matches.length > 1) throw new Error('Gitee 资产校验失败，存在同名文件 ' + file.name);
+    if (!matches.length) { missing.push(file); continue; }
+    await verifyGiteeAsset(client, repository, tag, file, matches[0]);
+    progress('Gitee 已核验并保留 ' + file.name);
+  }
+  for (const file of missing) {
+    progress('Gitee 上传 ' + file.name);
+    const uploaded = await client.upload(repository, release.id, file.name, file.bytes);
+    await verifyGiteeAsset(client, repository, tag, file, uploaded);
+  }
+  if (updating) {
     await client.json(repoPath + '/releases/' + release.id, {
       method: 'PATCH',
       body: { tag_name: tag, name: 'UNK AI ' + tag, body: notes, prerelease: false },
     });
-  }
-  if (!Number.isSafeInteger(release?.id) || release.id <= 0) throw new Error('Gitee 未返回有效的 Release。');
-  const existingList = await client.json(repoPath + '/releases/' + release.id + '/attach_files?per_page=100');
-  const existingNames = new Set((Array.isArray(existingList) ? existingList : []).map(item => item?.name).filter(Boolean));
-  for (const file of files) {
-    if (existingNames.has(file.name)) {
-      progress('Gitee 保留 ' + file.name);
-      continue;
-    }
-    progress('Gitee 上传 ' + file.name);
-    await client.upload(repository, release.id, file.name, file.bytes);
   }
   return {
     tag,

@@ -1,6 +1,8 @@
 import type { Conversation, Message } from '../types/domain.ts';
 import type { ConversationDirectoryHandle } from './local-directory.ts';
 
+import { restoreDirectoryTarget, storeDirectoryTarget } from './native-helper-client.ts';
+
 export interface PendingConversationWrite {
   alreadyRestored?: false;
   id: string;
@@ -22,6 +24,16 @@ interface DeletedConversation extends DeletionKey {
   completedAt?: string;
   generation?: never;
 }
+function storeEntry(entry: PendingConversationWrite | DeletedConversation) {
+  return { ...entry, directoryHandle: storeDirectoryTarget(entry.directoryHandle) };
+}
+
+function restoreEntry<T extends PendingConversationWrite | DeletedConversation>(
+  entry: Omit<T, 'directoryHandle'> & { directoryHandle: ReturnType<typeof storeDirectoryTarget> },
+): T {
+  return { ...entry, directoryHandle: restoreDirectoryTarget(entry.directoryHandle) } as T;
+}
+
 interface RestoredConversation extends DeletionKey {
   state: 'restored';
   generation: string;
@@ -213,7 +225,7 @@ export function stageConversationWrite(conversation: Conversation, selectedDirec
       const request = targets.get(conversation.id);
       request.onsuccess = () => {
         // A folder switch must never redirect an already-bound conversation.
-        const directoryHandle = request.result || selectedDirectory || null;
+        const directoryHandle = restoreDirectoryTarget(request.result) || selectedDirectory || null;
         const revisions = tx.objectStore(REVISIONS);
         const previous = revisions.get(conversation.id);
         previous.onsuccess = () => {
@@ -247,10 +259,10 @@ export function stageConversationWrite(conversation: Conversation, selectedDirec
             queuedAt: new Date().toISOString(),
             error: '',
           };
-          if (directoryHandle) targets.put(directoryHandle, conversation.id);
+          if (directoryHandle) targets.put(storeDirectoryTarget(directoryHandle), conversation.id);
           const preferenceRevision = preferencesChanged ? nextRevision : previous.result?.preferenceRevision ?? 0;
           revisions.put(writeRevisionRecord(entry.conversation, timeline, preferenceRevision), conversation.id);
-          tx.objectStore(OUTBOX).put(entry, conversation.id);
+          tx.objectStore(OUTBOX).put(storeEntry(entry), conversation.id);
           finish(entry);
         };
       };
@@ -261,14 +273,16 @@ export function stageConversationWrite(conversation: Conversation, selectedDirec
 export function getConversationDeletion(id: string): Promise<DeletionRecord | null> {
   return transaction([TRASH], 'readonly', (tx, finish) => {
     const request = tx.objectStore(TRASH).get(id);
-    request.onsuccess = () => finish(request.result || null);
+    request.onsuccess = () => finish(request.result && request.result.state !== 'restored'
+      ? restoreEntry<DeletedConversation>(request.result) : request.result || null);
   });
 }
 
 export function listConversationDeletions(): Promise<DeletionRecord[]> {
   return transaction([TRASH], 'readonly', (tx, finish) => {
     const request = tx.objectStore(TRASH).getAll();
-    request.onsuccess = () => finish(request.result || []);
+    request.onsuccess = () => finish(request.result.map(item =>
+      item.state === 'restored' ? item : restoreEntry<DeletedConversation>(item)));
   });
 }
 
@@ -280,7 +294,7 @@ export function stageConversationDeletion(id: string, candidate: Conversation | 
     const previous = trash.get(id);
     previous.onsuccess = () => {
       if (previous.result && previous.result.state !== 'restored') {
-        if (previous.result.token === token) finish(previous.result);
+        if (previous.result.token === token) finish(restoreEntry<DeletedConversation>(previous.result));
         else fail(new Error('该会话已经删除，请使用原删除记录撤销。'));
         return;
       }
@@ -308,9 +322,9 @@ export function stageConversationDeletion(id: string, candidate: Conversation | 
           deletedAt: deletedAt || new Date().toISOString(),
           error: '',
         };
-        trash.put(entry, id);
+        trash.put(storeEntry(entry), id);
         outbox.delete(id);
-        if (entry.directoryHandle) tx.objectStore(TARGETS).put(entry.directoryHandle, id);
+        if (entry.directoryHandle) tx.objectStore(TARGETS).put(storeDirectoryTarget(entry.directoryHandle), id);
         finish(entry);
       };
     };
@@ -348,17 +362,18 @@ export function restoreConversationDeletion(id: string, token: string): Promise<
         const previous = revisions.get(id);
         previous.onsuccess = () => {
           const generation = globalThis.crypto.randomUUID();
+          const directoryHandle = restoreDirectoryTarget(deleted.directoryHandle);
           const writeRevision = Math.max(revisionNumber(previous.result), deleted.conversation.writeRevision || 0) + 1;
           const entry: PendingConversationWrite = {
             id, revision: globalThis.crypto.randomUUID(),
             conversation: { ...deleted.conversation, storage: 'local', storageGeneration: generation,
-              writeRevision, writeTimelineRevision: writeRevision, syncDirectoryName: deleted.directoryHandle?.name || '' },
-            directoryHandle: deleted.directoryHandle || null,
+              writeRevision, writeTimelineRevision: writeRevision, syncDirectoryName: directoryHandle?.name || '' },
+            directoryHandle,
             queuedAt: new Date().toISOString(), error: '',
           };
-          outbox.put(entry, id);
+          outbox.put(storeEntry(entry), id);
           revisions.put(writeRevisionRecord(entry.conversation, conversationTimeline(entry.conversation)), id);
-          if (entry.directoryHandle) tx.objectStore(TARGETS).put(entry.directoryHandle, id);
+          if (entry.directoryHandle) tx.objectStore(TARGETS).put(storeDirectoryTarget(entry.directoryHandle), id);
           // Retain only the generation fence once the full record is durable in
           // the outbox. Repeating undo cannot replay the old backup over new data.
           trash.put({ id, token, state: 'restored', generation, deletedAt: deleted.deletedAt, restoredAt: new Date().toISOString() }, id);
@@ -372,28 +387,28 @@ export function restoreConversationDeletion(id: string, token: string): Promise<
 export function listPendingConversationWrites(): Promise<PendingConversationWrite[]> {
   return transaction([OUTBOX], 'readonly', (tx, finish) => {
     const request = tx.objectStore(OUTBOX).getAll();
-    request.onsuccess = () => finish(request.result || []);
+    request.onsuccess = () => finish(request.result.map(item => restoreEntry<PendingConversationWrite>(item)));
   });
 }
 
 export function getPendingConversationWrite(id: string): Promise<PendingConversationWrite | null> {
   return transaction([OUTBOX], 'readonly', (tx, finish) => {
     const request = tx.objectStore(OUTBOX).get(id);
-    request.onsuccess = () => finish(request.result || null);
+    request.onsuccess = () => finish(request.result ? restoreEntry<PendingConversationWrite>(request.result) : null);
   });
 }
 
 export function getConversationWriteTarget(id: string): Promise<ConversationDirectoryHandle | null> {
   return transaction([TARGETS], 'readonly', (tx, finish) => {
     const request = tx.objectStore(TARGETS).get(id);
-    request.onsuccess = () => finish(request.result || null);
+    request.onsuccess = () => finish(restoreDirectoryTarget(request.result));
   });
 }
 
 export function bindConversationWriteTarget(id: string, directoryHandle: ConversationDirectoryHandle | null): Promise<void> {
   if (!directoryHandle) return Promise.resolve();
   return transaction([TARGETS], 'readwrite', (tx) => {
-    tx.objectStore(TARGETS).put(directoryHandle, id);
+    tx.objectStore(TARGETS).put(storeDirectoryTarget(directoryHandle), id);
   });
 }
 
@@ -406,8 +421,8 @@ export function updatePendingConversationWrite(entry: PendingConversationWrite):
         finish(false);
         return;
       }
-      store.put(entry, entry.id);
-      if (entry.directoryHandle) tx.objectStore(TARGETS).put(entry.directoryHandle, entry.id);
+      store.put(storeEntry(entry), entry.id);
+      if (entry.directoryHandle) tx.objectStore(TARGETS).put(storeDirectoryTarget(entry.directoryHandle), entry.id);
       finish(true);
     };
   });

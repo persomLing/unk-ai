@@ -1,4 +1,5 @@
 import { awaitWithAbort } from './abortable.ts';
+import { PUBLIC_RESEARCH_TEXT_CHARS } from './public-research-limits.ts';
 import { IMAGE_PROMPT_LIMIT, imageReferenceData } from './image-generation-command.ts';
 
 const MAX_ERROR_LENGTH = 1000;
@@ -158,7 +159,7 @@ type ToolCompletion = {
 
 type ResearchItem = Partial<Record<'url' | 'link' | 'href' | 'title' | 'name' | 'site_name' | 'site'
   | 'summary' | 'snippet' | 'description' | 'abstract' | 'content' | 'site_icon' | 'favicon' | 'date'
-  | 'published_at' | 'authority', unknown>>;
+  | 'published_at' | 'authority' | 'truncated', unknown>>;
 type ResearchItems = { results?: ResearchItem[]; items?: ResearchItem[]; sources?: ResearchItem[] };
 type ResearchPayload = ResearchItems & {
   data?: ResearchItem[] | ResearchItems;
@@ -177,6 +178,7 @@ type ResearchResult = {
   content?: string;
   publishedAt?: string;
   authority?: number;
+  truncated?: boolean;
 };
 type WebSearchOptions = TransportOptions & { endpointName?: string; query?: string; maxResults?: number };
 type WebFetchOptions = TransportOptions & { endpointName?: string; url?: string };
@@ -319,14 +321,17 @@ function researchResults(payload: ResearchPayload | null | undefined): ResearchR
   return value.map(item => ({ item, rawUrl: item?.url || item?.link || item?.href }))
     .filter(({ rawUrl }) => typeof rawUrl === 'string' && /^https?:/i.test(rawUrl))
     .map(({ item, rawUrl }) => {
+      const snippet = String(item.summary || item.snippet || item.description || item.abstract || item.content || '');
+      const content = item.content ? String(item.content) : '';
       const result: ResearchResult = {
         title: String(item.title || item.name || item.site_name || item.site || rawUrl).slice(0, 300),
         url: String(rawUrl),
-        snippet: String(item.summary || item.snippet || item.description || item.abstract || item.content || '').slice(0, 6000),
+        snippet: snippet.slice(0, PUBLIC_RESEARCH_TEXT_CHARS),
         site: String(item.site_name || item.site || '').slice(0, 200),
         favicon: String(item.site_icon || item.favicon || '').slice(0, 2000),
       };
-      if (item.content) result.content = String(item.content).slice(0, 16000);
+      if (content) result.content = content.slice(0, PUBLIC_RESEARCH_TEXT_CHARS);
+      if (item.truncated === true || (content || snippet).length > PUBLIC_RESEARCH_TEXT_CHARS) result.truncated = true;
       if (item.date || item.published_at) result.publishedAt = String(item.date || item.published_at).slice(0, 100);
       if (Number.isFinite(Number(item.authority))) result.authority = Number(item.authority);
       return result;
@@ -722,7 +727,7 @@ async function gatewayWebSearch({
   if (results.length) diagnostic.first('content');
   else diagnostic.reason('empty');
   return { ok: payload?.ok !== false, query: String(payload?.query || text),
-    engine: String(payload?.engine || ''), results };
+    engine: String(payload?.engine || ''), results, truncated: payload?.truncated === true || results.some(item => item.truncated === true) };
 }
 
 /**
@@ -776,9 +781,9 @@ async function gatewayWebFetch({
     ok: true,
     title: String(payload?.title || '').slice(0, 300),
     url: String(payload?.url || target.href),
-    content: content.slice(0, 16000),
+    content: content.slice(0, PUBLIC_RESEARCH_TEXT_CHARS),
     contentType: String(payload?.content_type || payload?.contentType || 'text/markdown').slice(0, 100),
-    truncated: Boolean(payload?.truncated || content.length > 16000),
+    truncated: Boolean(payload?.truncated || content.length > PUBLIC_RESEARCH_TEXT_CHARS),
     engine: String(payload?.engine || '').slice(0, 100),
     pageStatus: Number(payload?.page_status || payload?.status || 0) || null,
   };

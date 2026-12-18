@@ -116,7 +116,7 @@ function dateParts(date: Date): Record<string, string> {
   return Object.fromEntries(beijingClock.formatToParts(date).map(({ type, value }) => [type, value]));
 }
 
-function beijingDate(date: Date): string {
+export function beijingDate(date: Date): string {
   const { year, month, day, hour, minute } = dateParts(date);
   return `${year}年${month}月${day}日 ${hour}:${minute}`;
 }

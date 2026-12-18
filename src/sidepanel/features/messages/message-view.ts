@@ -62,8 +62,7 @@ interface ArticlePaint {
 
 import { compact, escape, filter, map } from 'lodash-es';
 import DOMPurify from 'dompurify';
-import hljs from 'highlight.js/lib/common';
-import katex from 'katex';
+import { mathRuntime, codeRuntime } from './message-enhancement-runtime.ts';
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark.css';
 import { renderMarkdown } from '../../../utils/markdown.ts';
@@ -114,7 +113,7 @@ export { setThinkingExpanded } from './reply-activity-view.ts';
 const SAFE_MARKDOWN = {
   USE_PROFILES: { html: true },
   FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'object', 'embed'],
-  FORBID_ATTR: ['style'],
+  FORBID_ATTR: ['style', 'data-unk-math'],
 };
 
 function protectMath(content: unknown) {
@@ -137,6 +136,16 @@ function protectMath(content: unknown) {
   return { text, expressions };
 }
 
+function renderMath(formula: HTMLElement, item: MathExpression, runtime: NonNullable<ReturnType<typeof mathRuntime.current>>) {
+  formula.removeAttribute('data-unk-math');
+  formula.classList.remove('math-pending');
+  try {
+    runtime.render(item.source, formula, { displayMode: item.display, throwOnError: true, strict: 'ignore' });
+  } catch {
+    formula.textContent = item.raw;
+  }
+}
+
 function replaceToken(container: DocumentFragment, item: MathExpression) {
   const NodeFilterApi = container.ownerDocument.defaultView?.NodeFilter || globalThis.NodeFilter;
   const walker = container.ownerDocument.createTreeWalker(container, NodeFilterApi.SHOW_TEXT);
@@ -152,10 +161,12 @@ function replaceToken(container: DocumentFragment, item: MathExpression) {
     }
     const formula = container.ownerDocument.createElement(item.display ? 'div' : 'span');
     if (item.display) formula.className = 'math-block';
-    try {
-      katex.render(item.source, formula, { displayMode: item.display, throwOnError: true, strict: 'ignore' });
-    } catch {
-      formula.textContent = item.source;
+    const runtime = mathRuntime.current();
+    if (runtime) renderMath(formula, item, runtime);
+    else {
+      formula.dataset.unkMath = item.token;
+      formula.classList.add('math-pending');
+      formula.textContent = item.raw;
     }
     (textNode as Text).splitText(index + item.token.length);
     (textNode as Text).splitText(index).replaceWith(formula);
@@ -172,12 +183,17 @@ function renderedContent(content: unknown, streaming: boolean, ownerDocument: Do
     : ''}`;
   const fragment = template.content;
   expressions.forEach((item) => replaceToken(fragment, item));
-  return fragment;
+  return { fragment, expressions };
 }
+
+const enhancementRevision = new WeakMap<HTMLElement, object>();
 
 export function renderMessageContent(container: HTMLElement | null | undefined, content: unknown, streaming = false, { textOnly = false, fundMode = false, exportMode = false, hasImageModel = false, renderStaticChartSvg = null, citationContext = null, pluginReplyId }: MessageContentOptions = {}) {
   if (!container) return;
-  const fragment = renderedContent(content, streaming, container.ownerDocument);
+  const revision = {};
+  enhancementRevision.set(container, revision);
+  const isCurrent = () => enhancementRevision.get(container) === revision;
+  const { fragment, expressions } = renderedContent(content, streaming, container.ownerDocument);
   if (textOnly) fragment.querySelectorAll('picture, img, audio, video').forEach(node => node.remove());
   if (exportMode) restoreTableLineBreaks(fragment);
   decorateChartBlocks(fragment, { streaming, exportMode, renderStaticSvg: renderStaticChartSvg });
@@ -225,14 +241,44 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
     if (!link.title) link.title = href;
     link.classList.add('inline-compact-link');
   });
-  if (!streaming) {
-    container.querySelectorAll<HTMLElement>('pre code').forEach((block) => {
-      if (!block.closest?.('.unk-chart-source, .mermaid-vis-source, .svg-vis-source, .plugin-block-fallback')) {
-        hljs.highlightElement(block);
+  const pending: Promise<void>[] = [];
+  if (container.querySelector('[data-unk-math]')) {
+    const hydrateMath = (runtime: NonNullable<ReturnType<typeof mathRuntime.current>>) => {
+      if (!isCurrent()) return;
+      const byToken = new Map(expressions.map(item => [item.token, item]));
+      for (const formula of container.querySelectorAll<HTMLElement>('[data-unk-math]')) {
+        const item = byToken.get(formula.dataset.unkMath || '');
+        if (item) renderMath(formula, item, runtime);
       }
-    });
+    };
+    const runtime = mathRuntime.current();
+    if (runtime) hydrateMath(runtime);
+    else pending.push(mathRuntime.load().then(hydrateMath).catch(() => {
+      if (!isCurrent()) return;
+      // Plain delimiters remain visible if the optional renderer cannot load.
+      for (const formula of container.querySelectorAll<HTMLElement>('[data-unk-math]')) {
+        formula.title = '数学公式渲染暂不可用';
+      }
+    }));
+  }
+  if (!streaming) {
+    const codeBlocks = () => [...container.querySelectorAll<HTMLElement>('pre code')]
+      .filter(block => !block.closest('.unk-chart-source, .mermaid-vis-source, .svg-vis-source, .plugin-block-fallback'));
+    if (codeBlocks().length) {
+      const highlight = (runtime: NonNullable<ReturnType<typeof codeRuntime.current>>) => {
+        if (!isCurrent()) return;
+        for (const block of codeBlocks()) runtime.highlightElement(block);
+      };
+      const runtime = codeRuntime.current();
+      if (runtime) highlight(runtime);
+      else pending.push(codeRuntime.load().then(highlight).catch(() => {}));
+    }
   }
   syncMessageDecorations(container.closest('.assistant-message'));
+  // Ordinary painting remains synchronous. Export explicitly awaits enhancements
+  // before taking its snapshot; older painting revisions cannot mutate new ones.
+  return Promise.all(pending).then(() => {});
+
 }
 
 function messageOperation(message: RenderedMessage) {

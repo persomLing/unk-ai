@@ -42,6 +42,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python3 - <<'PY'
+          import hashlib
           import json
           import os
           import shutil
@@ -197,13 +198,110 @@ jobs:
                   stats = lines[2].strip() if len(lines) == 3 else ""
                   if proc.returncode == 0 and code in ("200", "201"):
                       print(f"Uploaded {os.path.basename(asset_path)}: {stats}", flush=True)
-                      return
+                      return json.loads(body) if body.strip() else {}
                   last_err = scrub(f"attempt={attempt} rc={proc.returncode} http={code} stats={stats} body={body} err={proc.stderr}")
                   if attempt < 3 and (proc.returncode != 0 or code.startswith("5") or code == "429" or code == ""):
                       time.sleep(3)
                       continue
                   break
               raise RuntimeError(last_err)
+
+
+          class PublicRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  target = urllib.parse.urlsplit(newurl)
+                  host = target.hostname or ""
+                  if (target.scheme != "https" or target.username or target.password or target.port
+                          or not (host == "gitee.com" or host.endswith(".gitee.com"))):
+                      raise RuntimeError("Unexpected Gitee attachment redirect")
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+          def hash_stream(stream, size):
+              result = hashlib.sha256()
+              remaining = size
+              while True:
+                  chunk = stream.read(min(remaining + 1, 1024 * 1024))
+                  if not chunk:
+                      break
+                  remaining -= len(chunk)
+                  if remaining < 0:
+                      raise RuntimeError("Oversized attachment")
+                  result.update(chunk)
+              if remaining:
+                  raise RuntimeError("Incomplete attachment")
+              return result.hexdigest()
+
+
+          def verify_gitee_asset(asset, tag, name, size, expected):
+              if asset.get("name") and asset["name"] != name:
+                  raise RuntimeError(f"Unexpected Gitee attachment name for {name}")
+              if asset.get("size") is not None and int(asset["size"]) != size:
+                  raise RuntimeError(f"Gitee size mismatch for {name}")
+              remote = asset.get("digest") or asset.get("sha256")
+              if not remote:
+                  base = f"https://gitee.com/{GITEE_OWNER}/{REPO_NAME}"
+                  canonical = f"{base}/releases/download/{urllib.parse.quote(tag, safe='')}/{urllib.parse.quote(name, safe='')}"
+                  url = asset.get("browser_download_url") or canonical
+                  if url != canonical and not url.startswith(base + "/attach_files/"):
+                      raise RuntimeError(f"Unexpected Gitee download URL for {name}")
+                  # No API credentials on public downloads or redirects.
+                  with urllib.request.build_opener(PublicRedirect).open(url, timeout=180) as resp:
+                      remote = hash_stream(resp, size)
+              if str(remote).lower().removeprefix("sha256:") != expected:
+                  raise RuntimeError(f"Gitee SHA-256 mismatch for {name}")
+
+
+          def sync_assets(repo_url, release_id, tag, assets, asset_dir):
+              if not assets:
+                  return 0
+              status, raw = api_request(
+                  f"{repo_url}/releases/{release_id}/attach_files?per_page=100",
+                  headers={"Authorization": f"Bearer {GITEE_TOKEN}"},
+              )
+              if status != 200:
+                  raise RuntimeError(f"List attachments failed ({status})")
+              items = json.loads(raw)
+              if not isinstance(items, list) or len(items) >= 100:
+                  raise RuntimeError("Incomplete Gitee attachment list")
+              existing = {}
+              for item in items:
+                  name = item.get("name")
+                  if not name or name in existing:
+                      raise RuntimeError("Invalid or duplicate Gitee attachment")
+                  existing[name] = item
+              uploaded = 0
+              # Verify every conflict before any upload or release metadata change.
+              for asset in sorted(assets, key=lambda item: item.get("name") not in existing):
+                  name = asset.get("name") or ""
+                  size = asset.get("size")
+                  if not name or name in (".", "..") or os.path.basename(name) != name or not isinstance(size, int) or size < 0:
+                      raise RuntimeError("Invalid GitHub attachment")
+                  expected = (asset.get("digest") or "").lower().removeprefix("sha256:")
+                  if name in existing and expected:
+                      verify_gitee_asset(existing[name], tag, name, size, expected)
+                      continue
+                  with tempfile.TemporaryDirectory(dir=asset_dir) as folder:
+                      path = os.path.join(folder, name)
+                      url = asset.get("url") or ""
+                      if not url.startswith(f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/assets/"):
+                          raise RuntimeError("Unexpected GitHub attachment URL")
+                      run_cmd([
+                          "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "180",
+                          "-H", f"Authorization: Bearer {GITHUB_TOKEN}",
+                          "-H", "Accept: application/octet-stream", "-o", path, url,
+                      ])
+                      with open(path, "rb") as stream:
+                          actual = hash_stream(stream, size)
+                      if expected and expected != actual:
+                          raise RuntimeError(f"GitHub SHA-256 mismatch for {name}")
+                      if name in existing:
+                          verify_gitee_asset(existing[name], tag, name, size, actual)
+                      else:
+                          uploaded_asset = upload_gitee_asset(release_id, path)
+                          verify_gitee_asset(uploaded_asset, tag, name, size, actual)
+                          uploaded += 1
+              return uploaded
 
 
           def main():
@@ -348,6 +446,8 @@ jobs:
                                   synced_releases += 1
                               else:
                                   release_id = existing["id"]
+                              uploaded_assets += sync_assets(gitee_repo_url, release_id, tag_name, rel.get("assets"), asset_dir)
+                              if existing is not None:
                                   if (
                                       (existing.get("name") or "") != name
                                       or (existing.get("body") or "") != body
@@ -368,49 +468,6 @@ jobs:
                                           raise RuntimeError(f"Update release {tag_name} failed ({u_status}): {scrub(u_raw)}")
                                       synced_releases += 1
 
-                              assets = rel.get("assets") or []
-                              if assets:
-                                  a_status, a_raw = api_request(
-                                      f"{gitee_repo_url}/releases/{release_id}/attach_files?per_page=100",
-                                      headers={"Authorization": f"Bearer {GITEE_TOKEN}"},
-                                  )
-                                  if a_status != 200:
-                                      raise RuntimeError(f"List Gitee attach_files for {tag_name} failed ({a_status}): {scrub(a_raw)}")
-                                  existing_names = {
-                                      a.get("name")
-                                      for a in json.loads(a_raw)
-                                      if isinstance(a, dict) and a.get("name")
-                                  }
-                                  for asset in assets:
-                                      asset_name = os.path.basename(asset.get("name") or "")
-                                      asset_url = asset.get("url") or ""
-                                      if not asset_name or not asset_url or asset_name in existing_names:
-                                          continue
-                                      tmp_asset = os.path.join(asset_dir, asset_name)
-                                      try:
-                                          print(f"[{tag_name}] uploading {asset_name}...", flush=True)
-                                          run_cmd(
-                                              [
-                                                  "curl",
-                                                  "-fsSL",
-                                                  "--connect-timeout",
-                                                  "30",
-                                                  "--max-time",
-                                                  "180",
-                                                  "-H",
-                                                  f"Authorization: Bearer {GITHUB_TOKEN}",
-                                                  "-H",
-                                                  "Accept: application/octet-stream",
-                                                  "-o",
-                                                  tmp_asset,
-                                                  asset_url,
-                                              ]
-                                          )
-                                          upload_gitee_asset(release_id, tmp_asset)
-                                          uploaded_assets += 1
-                                      finally:
-                                          if os.path.exists(tmp_asset):
-                                              os.remove(tmp_asset)
                           except Exception as exc:
                               errors.append(f"{tag_name}: {scrub(exc)}")
 

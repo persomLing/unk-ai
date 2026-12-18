@@ -204,9 +204,12 @@ export function bindMemories() {
     }
   }
 
+  let reloadVersion = 0;
   async function reload() {
+    const version = ++reloadVersion;
     const groups = normalizeConversationOrganization((await awaitWithTimeout(chrome.storage.local.get('conversationOrganization'))).conversationOrganization).groups;
     const data = await readMemories();
+    if (version !== reloadVersion) return;
     const previous = scope.value;
     scope.replaceChildren(new Option('所有对话（全局）', ''), ...groups.map(group => new Option(group.name, group.id)));
     scope.value = previous;
@@ -267,6 +270,12 @@ export function bindMemories() {
     });
   };
 
+  chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area !== 'local' || busy || !(changes.userMemories || changes.conversationOrganization)) return;
+    setClearConfirm(false);
+    deleteConfirmId = '';
+    void reload().catch(report);
+  });
   updateCount();
   void reload().catch(report);
 }

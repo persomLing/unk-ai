@@ -1,3 +1,11 @@
+import { library } from './user-memory.ts';
+import { decodeTemplates } from './prompt-templates.ts';
+import { normalizeUsageRows, normalizePrice } from './usage-ledger.ts';
+import { normalizeAppearance } from './appearance-preferences.ts';
+import { normalizeSkillLibrary } from '../sidepanel/features/skills/skill-library.ts';
+import { decodeWelcomeTopics } from '../sidepanel/features/welcome/topic-preferences.ts';
+import { readEntries as readBasket } from '../sidepanel/features/fund-mode/fund-compare-basket.ts';
+
 export const LOCAL_USER_DATA_FILENAME = 'user-data.json';
 export const LOCAL_USER_DATA_VERSION = 1;
 export const LOCAL_USER_DATA_LOCK = 'unk-ai-local-user-data';
@@ -19,18 +27,30 @@ export const LOCAL_USER_DATA_KEYS = [
 
 export type LocalUserDataKey = (typeof LOCAL_USER_DATA_KEYS)[number];
 
+/** A readable file is structurally damaged, not merely temporarily unavailable. */
+export class LocalUserDataDamageError extends Error {}
+
 export interface LocalUserDataSnapshot {
   version: 1;
   updatedAt: string;
+  /** In-memory diagnostic only. Never write over a damaged source file. */
+  invalidKeys?: LocalUserDataKey[];
   keys: Partial<Record<LocalUserDataKey, unknown>>;
 }
 
 export interface LocalUserDataFileStore {
   read(): Promise<LocalUserDataSnapshot | null>;
   write(snapshot: LocalUserDataSnapshot): Promise<boolean>;
+  /** Persistent recovery fence for the bound directory, kept outside user-data.json. */
+  readRecovery?(): Promise<LocalUserDataKey[]>;
+  writeRecovery?(keys: LocalUserDataKey[]): Promise<void>;
 }
 
 export interface LocalUserDataSyncResult {
+  invalidKeys?: LocalUserDataKey[];
+  readFailed?: boolean;
+  writeFailed?: boolean;
+  recoveryPending?: boolean;
   restoredKeys: LocalUserDataKey[];
   writtenToFile: boolean;
 }
@@ -50,7 +70,7 @@ interface WatcherOptions {
   storage?: StorageLike;
   storageChanges?: StorageChangesLike;
   locks?: Pick<LockManager, 'request'>;
-  fileStore: LocalUserDataFileStore;
+  fileStore: LocalUserDataFileStore | (<T>(task: (store: LocalUserDataFileStore) => Promise<T>) => Promise<T>);
   debounceMs?: number;
   now?: () => string;
 }
@@ -120,6 +140,55 @@ export function hasLocalUserDataKeyValue(key: LocalUserDataKey, value: unknown):
   }
 }
 
+function projectKey(key: LocalUserDataKey, value: unknown): unknown {
+  if (!isValidKeyValue(key, value)) throw new Error('无效字段');
+  const data = value as Record<string, unknown>;
+  switch (key) {
+    case 'userMemories': return library(value);
+    case 'promptTemplates': return { version: 1, items: decodeTemplates(value) };
+    case 'welcomeTopicPreferences': return { version: 1, topics: decodeWelcomeTopics(value) };
+    case 'importedSkills': return normalizeSkillLibrary(value);
+    case 'nextExploration': return { version: 1, enabled: data.enabled };
+    case 'interfacePreferences': {
+      const projected = normalizeAppearance(data);
+      for (const [field, setting] of Object.entries(data)) {
+        if (field === 'grain' || (field === 'accent' && ['amber','tiffany','sage'].includes(String(setting)))) continue;
+        if (projected[field as keyof typeof projected] !== setting) throw new Error('外观字段无效');
+      }
+      return projected;
+    }
+    case 'messageBookmarks': {
+      const ids = data.ids as unknown[];
+      for (const id of ids) {
+        if (typeof id !== 'string' || id.length > 1024) throw new Error('收藏标识无效');
+        const pair: unknown = JSON.parse(id);
+        if (!Array.isArray(pair) || pair.length !== 2 || pair.some(item => typeof item !== 'string' || !item)) throw new Error('收藏记录无效');
+      }
+      return { version: 1, ids: [...new Set(ids)] };
+    }
+    case 'fundModeCompareBasket': {
+      const items = readBasket(data);
+      if (items.length !== (data.items as unknown[]).length) throw new Error('对比篮子无效');
+      return { version: 1, items };
+    }
+    case 'modelRatesV1': return Object.fromEntries(Object.entries(data).map(([id, entry]) => {
+      const price = normalizePrice(entry);
+      if (!price || !id) throw new Error('用量价格无效');
+      return [id, price];
+    }));
+    case 'requestUsageV1': {
+      const rows = normalizeUsageRows(value);
+      if (rows.length !== (value as unknown[]).length) throw new Error('用量记录无效');
+      return rows.map(({runId, requestId, at, purpose, model, status, turnId, conversationId, input, output, cached, source, price}) => {
+        if ((price !== undefined && !normalizePrice(price)) || (turnId !== undefined && typeof turnId !== 'string')
+          || (conversationId !== undefined && typeof conversationId !== 'string')) throw new Error('用量记录无效');
+        return {runId, requestId, at, purpose, model, status, turnId, conversationId, input, output, cached, source, price:normalizePrice(price)};
+      });
+    }
+    default: return value;
+  }
+}
+
 export function normalizeLocalUserDataSnapshot(raw: unknown): LocalUserDataSnapshot {
   if (!isPlainObject(raw)) {
     throw new Error('本机用户数据文件格式无效。');
@@ -131,18 +200,28 @@ export function normalizeLocalUserDataSnapshot(raw: unknown): LocalUserDataSnaps
     throw new Error('本机用户数据缺少 keys 字段。');
   }
   const keys: Partial<Record<LocalUserDataKey, unknown>> = {};
+  const invalidKeys: LocalUserDataKey[] = [];
   for (const key of LOCAL_USER_DATA_KEYS) {
     if (!Object.hasOwn(raw.keys, key)) continue;
-    const candidate = raw.keys[key];
-    if (isValidKeyValue(key, candidate)) {
-      keys[key] = structuredClone(candidate);
-    }
+    try { keys[key] = projectKey(key, raw.keys[key]); }
+    catch { invalidKeys.push(key); }
   }
   return {
+    ...(invalidKeys.length ? { invalidKeys } : {}),
     version: LOCAL_USER_DATA_VERSION,
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : '',
     keys,
   };
+}
+
+function validateRead(raw: LocalUserDataSnapshot | null) {
+  if (!raw) return null;
+  const snapshot = normalizeLocalUserDataSnapshot(raw);
+  // Directory readers also normalize on read. Retain diagnostics for keys
+  // already omitted during that pass without trusting unvalidated fields.
+  const invalid = new Set([...(raw.invalidKeys ?? []), ...(snapshot.invalidKeys ?? [])]);
+  if (invalid.size) snapshot.invalidKeys = [...invalid];
+  return snapshot;
 }
 
 interface UsageRowLike {
@@ -198,6 +277,13 @@ function runWithOptionalLock<T>(locks: Pick<LockManager, 'request'> | undefined,
   return locks?.request ? locks.request(LOCAL_USER_DATA_LOCK, fn) as Promise<T> : fn();
 }
 
+async function updateRecovery(store: LocalUserDataFileStore, previous: readonly LocalUserDataKey[], next: Iterable<LocalUserDataKey>) {
+  const pending = new Set(next);
+  const keys = LOCAL_USER_DATA_KEYS.filter(key => pending.has(key));
+  if (JSON.stringify(keys) !== JSON.stringify(previous)) await store.writeRecovery?.(keys);
+  return keys;
+}
+
 export async function syncLocalUserData({
   storage = globalThis.chrome?.storage?.local,
   locks = globalThis.navigator?.locks,
@@ -210,15 +296,20 @@ export async function syncLocalUserData({
   }
 
   return runWithOptionalLock(locks, async () => {
+    let recovering = await fileStore.readRecovery?.() ?? [];
     const browserRaw = await storage.get([...LOCAL_USER_DATA_KEYS]) as Record<string, unknown>;
     let fileSnapshot: LocalUserDataSnapshot | null;
     try {
-      fileSnapshot = await fileStore.read();
-    } catch {
-      return { restoredKeys: [], writtenToFile: false };
+      fileSnapshot = validateRead(await fileStore.read());
+    } catch (error) {
+      if (preferFile || error instanceof LocalUserDataDamageError) {
+        await updateRecovery(fileStore, recovering, LOCAL_USER_DATA_KEYS);
+      }
+      return { restoredKeys: [], writtenToFile: false, readFailed: true };
     }
 
     if (fileSnapshot === null) {
+      if (recovering.length) return { restoredKeys: [], writtenToFile: false, readFailed: true, recoveryPending: true };
       const keys = collectBrowserKeys(browserRaw, { requireMeaningful: true });
       if (!Object.keys(keys).length) {
         return { restoredKeys: [], writtenToFile: false, snapshotKeys: collectBrowserKeys(browserRaw) };
@@ -229,9 +320,12 @@ export async function syncLocalUserData({
         updatedAt: now(),
         keys: fullKeys,
       }).catch(() => false);
-      return { restoredKeys: [], writtenToFile: written, snapshotKeys: fullKeys };
+      return { restoredKeys: [], writtenToFile: written, writeFailed: !written, snapshotKeys: fullKeys };
     }
 
+    // Persist this before restoring any fields or allowing a watcher to write.
+    recovering = await updateRecovery(fileStore, recovering, [...recovering, ...(fileSnapshot.invalidKeys ?? [])]);
+    const remaining = new Set(fileSnapshot.invalidKeys ?? []);
     const browserPatch: Partial<Record<LocalUserDataKey, unknown>> = {};
     const restoredKeys: LocalUserDataKey[] = [];
     const nextFileKeys: Partial<Record<LocalUserDataKey, unknown>> = {};
@@ -242,9 +336,13 @@ export async function syncLocalUserData({
       const fRaw = fileSnapshot.keys[key];
       const bValid = isValidKeyValue(key, bRaw);
       const fValid = isValidKeyValue(key, fRaw);
+      const preferDisk = preferFile || recovering.includes(key);
 
       if (key === 'requestUsageV1') {
-        if (preferFile && fValid) {
+        if (!preferDisk && Array.isArray(bRaw) && bRaw.length === 0) {
+          nextFileKeys[key] = [];
+          if (!Array.isArray(fRaw) || fRaw.length) diskDirty = true;
+        } else if (preferDisk && fValid) {
           const restored = structuredClone(fRaw);
           if (JSON.stringify(bRaw) !== JSON.stringify(restored)) {
             browserPatch[key] = restored;
@@ -271,9 +369,8 @@ export async function syncLocalUserData({
         const bRev = bValid ? readSkillRevision(bRaw) : 0;
         const fRev = fValid ? readSkillRevision(fRaw) : 0;
         const shouldRestore = fValid && (
-          preferFile
-          || (!hasLocalUserDataKeyValue(key, bRaw) && hasLocalUserDataKeyValue(key, fRaw))
-          || fRev > bRev
+          preferDisk
+          || bRaw === undefined || fRev > bRev
         );
         if (shouldRestore) {
           const nextRev = fRev > bRev ? fRev : Math.min(Number.MAX_SAFE_INTEGER, bRev + 1);
@@ -291,10 +388,9 @@ export async function syncLocalUserData({
         continue;
       }
 
-      const shouldRestore = fValid && (
-        preferFile
-        || (!hasLocalUserDataKeyValue(key, bRaw) && hasLocalUserDataKeyValue(key, fRaw))
-      );
+      // An explicit empty collection is a durable deletion, including when
+      // the previous document closed before its mirror write finished.
+      const shouldRestore = fValid && (preferDisk || bRaw === undefined);
       if (shouldRestore) {
         const restored = structuredClone(fRaw);
         if (JSON.stringify(bRaw) !== JSON.stringify(restored)) {
@@ -313,11 +409,30 @@ export async function syncLocalUserData({
     }
 
     if (restoredKeys.length > 0) {
-      await storage.set(browserPatch);
+      const latest = await storage.get(restoredKeys);
+      for (const key of [...restoredKeys]) {
+        if (JSON.stringify(latest[key]) === JSON.stringify(browserRaw[key])) continue;
+        delete browserPatch[key];
+        restoredKeys.splice(restoredKeys.indexOf(key), 1);
+        if (preferFile || recovering.includes(key)) {
+          // A new browser edit and the repaired file are both user data.
+          // Leave the file untouched and retry reconciliation on the next sync.
+          remaining.add(key);
+          continue;
+        }
+        if (isValidKeyValue(key, latest[key])) {
+          nextFileKeys[key] = latest[key];
+          if (!preferFile) diskDirty = true;
+        } else if (Object.hasOwn(fileSnapshot.keys, key)) {
+          nextFileKeys[key] = fileSnapshot.keys[key];
+        }
+      }
+      if (restoredKeys.length) await storage.set(browserPatch);
     }
 
+    const recoveryKeys = await updateRecovery(fileStore, recovering, remaining);
     let writtenToFile = false;
-    if (diskDirty) {
+    if (diskDirty && !recoveryKeys.length) {
       writtenToFile = await fileStore.write({
         version: LOCAL_USER_DATA_VERSION,
         updatedAt: now(),
@@ -325,7 +440,10 @@ export async function syncLocalUserData({
       }).catch(() => false);
     }
 
-    return { restoredKeys, writtenToFile, snapshotKeys: nextFileKeys };
+    return { restoredKeys, writtenToFile, invalidKeys: fileSnapshot.invalidKeys,
+      recoveryPending: recoveryKeys.some(key => !fileSnapshot.invalidKeys?.includes(key)),
+      writeFailed: diskDirty && !recoveryKeys.length && !writtenToFile,
+      snapshotKeys: writtenToFile ? nextFileKeys : fileSnapshot.keys };
   });
 }
 
@@ -339,18 +457,20 @@ export function installLocalUserDataWatcher({
 }: WatcherOptions) {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastSyncedKeysJson = '';
   const watchedKeys = new Set<string>(LOCAL_USER_DATA_KEYS);
   const removedKeys = new Set<LocalUserDataKey>();
 
+  function bound<T>(task: (store: LocalUserDataFileStore) => Promise<T>) {
+    return typeof fileStore === 'function' ? fileStore(task) : task(fileStore);
+  }
+
   async function sync({ preferFile = false } = {}): Promise<LocalUserDataSyncResult> {
     if (disposed) return { restoredKeys: [], writtenToFile: false };
-    const result = await syncLocalUserData({ storage, locks, fileStore, preferFile, now });
-    if (result.snapshotKeys) {
-      lastSyncedKeysJson = JSON.stringify(result.snapshotKeys);
-    }
+    const result = await bound(store => syncLocalUserData({ storage, locks, fileStore: store, preferFile, now }));
     removedKeys.clear();
-    return { restoredKeys: result.restoredKeys, writtenToFile: result.writtenToFile };
+    return { restoredKeys: result.restoredKeys, writtenToFile: result.writtenToFile,
+      invalidKeys: result.invalidKeys, readFailed: result.readFailed, writeFailed: result.writeFailed,
+      recoveryPending: result.recoveryPending };
   }
 
   async function flush(): Promise<boolean> {
@@ -359,18 +479,26 @@ export function installLocalUserDataWatcher({
       clearTimeout(timer);
       timer = null;
     }
-    return runWithOptionalLock(locks, async () => {
+    return bound(store => runWithOptionalLock(locks, async () => {
       if (disposed) return false;
+      const recovering = await store.readRecovery?.() ?? [];
       let existing: LocalUserDataSnapshot | null;
       try {
-        existing = await fileStore.read();
-      } catch {
+        existing = validateRead(await store.read());
+      } catch (error) {
+        if (error instanceof LocalUserDataDamageError) {
+          await updateRecovery(store, recovering, LOCAL_USER_DATA_KEYS);
+        }
         return false;
       }
+      if (existing?.invalidKeys?.length) {
+        await updateRecovery(store, recovering, [...recovering, ...existing.invalidKeys]);
+        return false;
+      }
+      // Only sync() may reconcile repaired fields with browser data.
+      if (recovering.length) return false;
       const browserRaw = await storage.get([...LOCAL_USER_DATA_KEYS]) as Record<string, unknown>;
       const keys = collectBrowserKeys(browserRaw);
-      const encoded = JSON.stringify(keys);
-      if (encoded === lastSyncedKeysJson && removedKeys.size === 0) return false;
       if (existing) {
         for (const key of LOCAL_USER_DATA_KEYS) {
           if (!Object.hasOwn(keys, key) && !removedKeys.has(key) && Object.hasOwn(existing.keys, key)) {
@@ -378,8 +506,8 @@ export function installLocalUserDataWatcher({
           }
         }
       }
-      const nextEncoded = JSON.stringify(keys);
-      if (nextEncoded === lastSyncedKeysJson) {
+      // A cached snapshot from another folder cannot prove this folder is up to date.
+      if (existing && JSON.stringify(keys) === JSON.stringify(existing.keys)) {
         removedKeys.clear();
         return false;
       }
@@ -387,25 +515,28 @@ export function installLocalUserDataWatcher({
         removedKeys.clear();
         return false;
       }
-      const wrote = await fileStore.write({
+      const wrote = await store.write({
         version: LOCAL_USER_DATA_VERSION,
         updatedAt: now(),
         keys,
       }).catch(() => false);
-      if (wrote) {
-        lastSyncedKeysJson = nextEncoded;
-        removedKeys.clear();
-      }
+      if (wrote) removedKeys.clear();
       return wrote;
-    });
+    }));
   }
 
   function scheduleFlush() {
     if (disposed) return;
+    // Acquire the directory lock at notification time, before a folder
+    // change can overtake this write. Fixed in-memory stores may debounce.
+    if (typeof fileStore === 'function') {
+      void flush().catch(() => {});
+      return;
+    }
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      void flush();
+      void flush().catch(() => {});
     }, Math.max(0, debounceMs));
   }
 

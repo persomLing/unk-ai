@@ -27,7 +27,8 @@
           <div class="nav-caption">工作台设置</div>
           <nav class="settings-nav" aria-label="设置分区">
             <a href="#appearance-section" data-settings-nav="appearance-section" aria-current="location"><i data-icon="palette"></i><span>界面外观</span></a>
-            <a href="#topics-section" data-settings-nav="topics-section"><i data-icon="sparkles"></i><span>话题灵感</span></a>
+            <a href="#topics-section" data-settings-nav="topics-section"><i data-icon="sparkles"></i><span>提示词库</span></a>
+            <a href="#skills-section" data-settings-nav="skills-section"><i data-icon="layers"></i><span>技能库</span></a>
             <a href="#account-section" data-settings-nav="account-section"><i data-icon="user"></i><span>账号与接入</span></a>
             <a href="#connection-section" data-settings-nav="connection-section"><i data-icon="plug"></i><span>连接服务</span></a>
             <a href="#models-section" data-settings-nav="models-section"><i data-icon="cpu"></i><span>模型库</span></a>
@@ -160,30 +161,17 @@
             <p id="next-exploration-status" class="topic-settings-status" role="status"></p>
           </section>
 
-          <section id="topics-section" class="form-section" data-settings-section aria-labelledby="topics-title">
-            <div class="section-heading topic-settings-heading">
-              <span class="section-symbol"><i data-icon="sparkles"></i></span>
-              <div><h2 id="topics-title">话题灵感</h2><p>管理新对话中的快捷话题。点击卡片会把提示内容填入草稿。</p></div>
-              <button id="topics-add" class="inline-action" type="button" disabled><i data-icon="plus"></i>添加话题</button>
+          <section id="topics-section" class="form-section" data-settings-section aria-labelledby="template-title">
+            <div id="prompt-library-settings"></div>
+          </section>
+
+          <section id="skills-section" class="form-section" data-settings-section aria-labelledby="skills-settings-title">
+            <div class="section-heading">
+              <span class="section-symbol"><i data-icon="layers"></i></span>
+              <div><h2 id="skills-settings-title">技能库 <span class="section-badge">自动保存</span></h2>
+                <p>管理可复用的纯文本技能指南，支持导入 SKILL.md、AI 帮我创建、预览操作手册、检查依赖或删除自定义技能。</p></div>
             </div>
-            <div id="topics-list" class="topics-settings-list" aria-label="已保存的话题"></div>
-            <form id="topics-editor" hidden>
-              <fieldset>
-                <div class="field-row">
-                  <div class="field"><label for="topic-title">标题</label><input id="topic-title" name="title" type="text" required /></div>
-                  <div class="field"><label for="topic-subtitle">副标题 <span>可选</span></label><input id="topic-subtitle" name="subtitle" type="text" /></div>
-                </div>
-                <div class="field"><label for="topic-prompt">提示内容</label><textarea id="topic-prompt" name="prompt" rows="5" aria-describedby="topic-date-hint" required></textarea>
-                  <p id="topic-date-hint" class="hint">提示内容中的 <code>{{北京时间}}</code> 会在选中话题时替换为当时的日期和时间。</p>
-                </div>
-                <div class="topic-editor-actions">
-                  <button id="topics-remove" class="inline-action topic-remove" type="button"><i data-icon="trash"></i>删除话题</button>
-                  <button id="topics-cancel" class="button button-secondary" type="button">取消</button>
-                  <button class="button button-primary" type="submit">保存话题</button>
-                </div>
-              </fieldset>
-            </form>
-            <p id="topics-status" class="topic-settings-status" role="status"></p>
+            <div id="skill-library-settings"></div>
           </section>
 
           <section id="account-section" class="form-section" data-settings-section aria-labelledby="account-title">
@@ -434,13 +422,14 @@
               </div>
               <fieldset class="backup-panel" id="preferences-backup">
                 <div class="backup-panel-head">
-                  <div><strong>偏好备份与恢复</strong><small>包含外观、话题、提示词模板及历史分组、置顶和自定义标题。不含密钥、登录态、权限、插件、对话与图片。</small></div>
+                  <div><strong>偏好备份与恢复</strong><small>包含外观、提示词库中的提问及历史分组、置顶和自定义标题。不含密钥、登录态、权限、插件、对话与图片。</small></div>
                   <div class="backup-panel-actions">
                     <button class="inline-action" type="button" data-export><i data-icon="download"></i>导出偏好</button>
                     <button class="inline-action" type="button" data-import><i data-icon="folder-input"></i>选择文件并预览</button>
                     <input type="file" accept=".json" hidden />
                   </div>
                 </div>
+                <label><input type="checkbox" data-export-skills> 导出时包含自定义技能（明文）</label>
                 <output role="status"></output>
                 <div data-preview></div>
               </fieldset>

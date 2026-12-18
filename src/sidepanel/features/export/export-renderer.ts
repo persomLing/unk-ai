@@ -3,7 +3,7 @@ import { finishMermaidExport } from '../messages/mermaid-blocks.ts';
 import { placeIllustrationNodes } from '../illustration/illustration-placement.ts';
 import { illustrationLayoutStyle } from '../illustration/illustration-layout.ts';
 import { disclaimerForSkill } from '../fund-mode/fund-skills.ts';
-import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { awaitWithAbort, awaitWithTimeout } from '../../../utils/abortable.ts';
 import { inlineSvgComputedStyles, prepareRasterDiagrams } from './static-svg-styles.ts';
 import { EXPORT_LIMITS, assertExportActive, exportCanvasSize, paginateHeight } from './pagination.ts';
 import { STANDALONE_HTML_CSS, assembleStandaloneHtml, embedKatexFonts, prepareStandaloneHtmlQuizzes, tableExportDensity } from './export-html.ts';
@@ -152,12 +152,13 @@ export async function buildExportDocument(snapshot: ExportSnapshot, { document: 
     if (turn.assistant?.content) {
       const isFund = Boolean(turn.assistant.fundMode);
       content = textElement(doc, 'div', isFund ? 'export-markdown export-fund-markdown' : 'export-markdown', '');
-      renderMessageContent(content, String(turn.assistant.content), false, {
+      await awaitWithAbort(renderMessageContent(content, String(turn.assistant.content), false, {
         fundMode: isFund,
         exportMode: format === 'html' ? 'html' : true,
         renderStaticChartSvg: renderEChartSvgString,
         pluginReplyId: turn.assistant.pluginReplyId,
-      });
+      }), signal);
+      assertExportActive(signal);
       for (const img of content.querySelectorAll('img')) {
         // Even data images in Markdown remain text: only explicit local attachments are embedded.
         const url = safeUrl(img.getAttribute('src'));

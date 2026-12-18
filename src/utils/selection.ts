@@ -82,7 +82,7 @@ const ALLOWED_SELECTION_ACTIONS = new Set(['explain', 'translate', 'summarize'])
 export function normalizePageSelectionAction(value: SelectionActionInput | null | undefined) {
   if (!value || typeof value !== 'object'
     || value.version !== PAGE_SELECTION_ACTION_VERSION
-    || !(ALLOWED_SELECTION_ACTIONS.has(value.action!) || (value.action==='template' && value.documentId && /^[a-z0-9-]{1,64}$/i.test(value.templateId||'')))
+    || !(ALLOWED_SELECTION_ACTIONS.has(value.action!) || (value.action==='template' && value.documentId && /^(?:topic:)?[a-z0-9-]{1,64}$/i.test(value.templateId||'')))
     || typeof value.requestId !== 'string' || !value.requestId
     || !Number.isInteger(value.tabId)
     || !Number.isInteger(value.windowId)

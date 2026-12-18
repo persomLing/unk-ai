@@ -158,14 +158,14 @@ import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
-  'prompt-optimize', 'plugin-assist',
+  'prompt-optimize', 'prompt-draft', 'plugin-assist',
 ] as const);
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
   answer: ANSWER_TIMEOUT_MS, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
   'research-decision': 8000, 'web-search': 25000, 'web-fetch': 25000, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
   'video-summary': 60000, 'video-frame-transcript': 45000, 'image-generation': IMAGE_TURN_TIMEOUT_MS, 'illustration-plan': 15000,
-  'prompt-optimize': 15000, 'plugin-assist': 30000,
+  'prompt-optimize': 15000, 'prompt-draft': 30000, 'plugin-assist': 30000,
 });
 
 const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
@@ -173,7 +173,7 @@ const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
   'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'] as const;
 // These requests use small classification budgets by default. Video outlining
 // may explicitly use reasoning under the frozen model's supported settings.
-const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize', 'plugin-assist']);
+const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize', 'prompt-draft', 'plugin-assist']);
 const PROMPT_OPTIMIZE_MAX_TOKENS = 1200;
 const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', 'remoteModel', ...MODEL_FIELDS] as const;
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
@@ -401,7 +401,7 @@ export function createModelGateway({
         return Promise.reject(new TypeError('Model request timeout/deadline must be finite.'));
       }
       const streamsAnswer = purpose === 'answer';
-      const timeoutMs = streamsAnswer || purpose === 'image-generation' || purpose === 'prompt-optimize' || purpose === 'plugin-assist'
+      const timeoutMs = streamsAnswer || purpose === 'image-generation' || purpose === 'prompt-optimize' || purpose === 'prompt-draft' || purpose === 'plugin-assist'
         ? Math.min(requestedTimeout, DEFAULT_MODEL_TIMEOUTS[purpose]) : requestedTimeout;
       const defaultTokens = ['answer', 'agent-decision', 'suggestions'].includes(purpose) ? config.maxTokens
         : purpose === 'visual-decision' ? 400
@@ -451,7 +451,7 @@ export function createModelGateway({
       const requestController = new AbortController();
       const entry: RequestEntry = { id: requestId, purpose, fingerprint, startedAt, settled: false, timer: null, promise: null,
         inputUsage: null, providerUsage: null,
-        diagnostics: purpose === 'video-summary' && options.retried === true ? { retried: true } : {}, firstSignals: new Set() };
+        diagnostics: (purpose === 'video-summary' || purpose === 'web-search') && options.retried === true ? { retried: true } : {}, firstSignals: new Set() };
       let resolveResult: (value: TransportResult | undefined) => void;
       let rejectResult: (error: unknown) => void;
       entry.promise = new Promise<TransportResult | undefined>((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
@@ -576,7 +576,15 @@ export function createModelGateway({
             onUsage: usage => { if (live() && usage && typeof usage === 'object') entry.providerUsage = { ...usage }; },
           } : {}),
         });
-      }).then(value => { if (live()) settle(null, value); }, error => { if (live()) settle(error); });
+      }).then(value => { if (live()) settle(null, value); }, error => {
+        if (!live()) return;
+        // live() has already checked both caller and run cancellation signals.
+        // A transport-originated AbortError while the answer is still owned
+        // is a connection interruption, not the user's Stop command.
+        if (streamsAnswer && error?.name === 'AbortError') {
+          settle(new Error('模型连接意外中断，请重试。已收到的回答内容会保留。'));
+        } else settle(error);
+      });
       return entry.promise;
     }
 

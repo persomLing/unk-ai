@@ -278,11 +278,18 @@ export async function fetchPluginRegistry({
     const response = await awaitWithAbort(fetchImpl(candidateUrl, {
       signal: requestSignal,
       credentials: 'omit',
-      redirect: 'error',
+      redirect: activeSource === 'gitee' ? 'follow' : 'error',
       cache: 'no-store',
       headers: { Accept: 'application/json' },
     }), requestSignal);
     if (response.ok) {
+      const finalUrl = new URL(response.url || candidateUrl);
+      const trusted = activeSource === 'gitee'
+        ? finalUrl.protocol === 'https:' && isTrustedGiteeHost(finalUrl.hostname)
+        : finalUrl.origin === 'https://raw.githubusercontent.com';
+      if (!trusted) {
+        throw new Error('插件仓库索引重定向来源不受信任。');
+      }
       const bytes = await readBoundedBytes(response, REGISTRY_MAX_BYTES, requestSignal, '插件仓库索引大小超出限制。');
       let raw: unknown;
       try {
@@ -351,11 +358,18 @@ export async function fetchRegistryPluginManual(
   const response = await awaitWithAbort(fetchImpl(entry.manualUrl, {
     signal: requestSignal,
     credentials: 'omit',
-    redirect: 'error',
+    redirect: isGitee ? 'follow' : 'error',
     cache: 'no-store',
   }), requestSignal);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`读取在线操作手册失败（HTTP ${response.status}）。`);
+  const finalUrl = new URL(response.url || entry.manualUrl);
+  const trusted = isGitee
+    ? finalUrl.protocol === 'https:' && isTrustedGiteeHost(finalUrl.hostname)
+    : finalUrl.origin === 'https://raw.githubusercontent.com';
+  if (!trusted) {
+    throw new Error('插件操作手册重定向来源不受信任。');
+  }
   const bytes = await readBoundedBytes(response, MAX_MANUAL_BYTES, requestSignal, '插件操作手册大小超出限制。');
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   return normalizeManualText(text);

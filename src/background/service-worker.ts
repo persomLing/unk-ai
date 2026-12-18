@@ -26,7 +26,9 @@ import videoFrameDecoderBundle from '../content/video-frame-decoder-entry.ts?wor
 import { captureSiteResearchDiscovery } from '../utils/site-research.ts';
 import { assertPageTarget, pageTargetFields } from '../utils/page-target.ts';
 import { awaitWithAbort, awaitWithTimeout } from '../utils/abortable.ts';
-import { decodeTemplates, TEMPLATE_KEY } from '../utils/prompt-templates.ts';
+import { promptEntries } from '../utils/prompt-library.ts';
+import { WELCOME_TOPICS_KEY } from '../sidepanel/features/welcome/topic-preferences.ts';
+import { TEMPLATE_KEY } from '../utils/prompt-templates.ts';
 import { requestPublicResearchPage } from '../utils/public-research-request.ts';
 import { PAGE_SELECTION_ACTION_KEY, PAGE_SELECTION_ACTION_VERSION } from '../utils/selection.ts';
 import {
@@ -693,7 +695,7 @@ const CONTEXT_MENU_ACTIONS = Object.freeze({
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const templateId = /^unk-template:([a-z0-9-]{1,64})$/i.exec(String(info.menuItemId))?.[1];
+  const templateId = /^unk-template:((?:topic:)?[a-z0-9-]{1,64})$/i.exec(String(info.menuItemId))?.[1];
   const actionKind = templateId ? 'template' : CONTEXT_MENU_ACTIONS[info.menuItemId as keyof typeof CONTEXT_MENU_ACTIONS];
   if (!actionKind || !tab?.id) return;
   void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
@@ -777,7 +779,7 @@ chrome.runtime.onStartup.addListener(() => {
 
 let menuGeneration=0;
 chrome.storage.onChanged?.addListener((changes,area)=>{
-  if(area==='local'&&changes[TEMPLATE_KEY])installSelectionMenu();
+  if(area==='local'&&(changes[TEMPLATE_KEY]||changes[WELCOME_TOPICS_KEY]))installSelectionMenu();
 });
 function installSelectionMenu() {
   const generation=++menuGeneration;
@@ -807,9 +809,9 @@ function installSelectionMenu() {
       contexts: ['selection'],
     });
     if (!chrome.storage.local?.get || !chrome.storage.onChanged) return;
-    void awaitWithTimeout(chrome.storage.local.get(TEMPLATE_KEY),{timeoutMs:3000}).then(data=>{
+    void awaitWithTimeout(chrome.storage.local.get([TEMPLATE_KEY,WELCOME_TOPICS_KEY]),{timeoutMs:3000}).then(data=>{
       if(generation!==menuGeneration)return;
-      for(const item of decodeTemplates(data[TEMPLATE_KEY]))if(item.menu)chrome.contextMenus.create({
+      for(const item of promptEntries(data))if(item.menu)chrome.contextMenus.create({
         id:'unk-template:'+item.id,parentId:'unk-ai-selection-root',title:'模板 · '+item.title.replaceAll('%s','％s'),contexts:['selection'],
       });
     }).catch(()=>{ /* Built-in actions remain available. */ });

@@ -2,6 +2,7 @@ export type ComposerMode = typeof COMPOSER_MODES[number];
 
 export interface ComposerModeSnapshot {
   pluginName?: string;
+  hasTabReferences?: boolean;
   pluginCompatibility?: { multiTabCompare?: boolean; skills?: boolean };
   skillName?: string;
   skillScope?: string;
@@ -54,7 +55,7 @@ function activeSkillPrefix(skillName: string, skillScope: string): string {
  * an active composer mode, or `''` when entering `target` is allowed.
  */
 export function modeConflictReason(target: string | null | undefined, snapshot: ComposerModeSnapshot | null = {},
-  targetPluginCompatibility?: { skills?: boolean }): string {
+  targetPluginCompatibility?: ComposerModeSnapshot['pluginCompatibility']): string {
   if (!target) return '';
   const {
     skillName = '',
@@ -65,6 +66,9 @@ export function modeConflictReason(target: string | null | undefined, snapshot: 
     videoMode = false,
   } = snapshot || {};
 
+  if (target === 'plugin' && snapshot?.hasTabReferences && targetPluginCompatibility?.multiTabCompare !== true) {
+    return '该工作台未启用多标签引用，请先移除草稿中的标签页资料。';
+  }
   if (target === 'compare') {
     if (snapshot?.pluginName && snapshot.pluginCompatibility?.multiTabCompare !== true) {
       return `当前处于「${snapshot.pluginName}」，该工作台未启用多标签引用。`;

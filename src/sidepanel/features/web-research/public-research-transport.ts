@@ -3,9 +3,10 @@ type SearchOptions = FetchOptions & { maxResults?: number };
 
 import { requestPublicResearchPage } from '../../../utils/public-research-request.ts';
 import { publicResearchUrl } from '../../../utils/public-research-url.ts';
+import { PUBLIC_RESEARCH_TEXT_CHARS } from '../../../utils/public-research-limits.ts';
 import { parseSearchResults } from './web-research.ts';
 
-const MAX_BODY_CHARS = 8000;
+const MAX_BODY_CHARS = PUBLIC_RESEARCH_TEXT_CHARS;
 
 function entities(value: string): string {
   const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
