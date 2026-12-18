@@ -1996,10 +1996,15 @@ button.fund-code-chip[aria-expanded="true"] {
 /* Editorial Financial Tables (Crisp 6px radius, sticky header/first-col, clean hairlines) */
 .assistant-message[data-fund-mode="true"] .message-content .md-table-scroll,
 .table-preview-viewport [data-fund-mode="true"] .md-table-scroll {
+  --table-head-font: 11.5px;
   border: 1px solid var(--fund-report-border);
   border-radius: 10px;
   background: var(--fund-report-surface);
   box-shadow: var(--shadow-xs);
+}
+
+.table-preview-viewport [data-fund-mode="true"] .md-table-scroll.is-expanded {
+  --table-head-font: 11.5px;
 }
 
 .assistant-message[data-fund-mode="true"] .message-content table,

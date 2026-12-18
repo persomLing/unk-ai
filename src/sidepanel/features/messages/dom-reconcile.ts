@@ -35,8 +35,8 @@ export function syncNode(current: Node | null | undefined, next: Node | null | u
   return true;
 }
 
-export function syncChildren(current: Node, next: Node): void {
-  let currentNode = current.firstChild;
+export function syncChildren(current: Node, next: Node, start: ChildNode | null = current.firstChild): void {
+  let currentNode = start;
   let nextNode = next.firstChild;
   while (nextNode) {
     const following = nextNode.nextSibling;

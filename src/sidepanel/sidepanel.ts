@@ -66,6 +66,7 @@ import { $, toast } from './core/dom.ts';
 import { find, includes, map, trim } from 'lodash-es';
 import { pageControlState, pageFaviconUrl, isReadablePageUrl, pageContextEnabledForNavigation } from './features/page-reading/page-control-state.ts';
 import { captureViewPosition, restoreViewPosition } from './features/messages/scroll-position.ts';
+import { createReplyScrollFollow } from './features/messages/reply-scroll-follow.ts';
 import { createConversationMotion } from './features/messages/conversation-motion.ts';
 import {
   getProviderConfig,
@@ -138,6 +139,11 @@ import { createPageCitationNavigator } from './features/page-reading/page-citati
 import { createComposerAddMenu } from './features/composer/composer-add-menu.ts';
 import { createImageDraft } from './features/composer/image-draft.ts';
 import { createSendMotion } from './features/composer/send-motion.ts';
+import { allowsMotion } from './core/motion.ts';
+import { attachPressGlow } from './core/press-glow.ts';
+import { attachMagneticPull } from './core/magnetic-pull.ts';
+import { attachMenuGlider } from './core/menu-glider.ts';
+import { attachSegmentedIndicators } from './core/sliding-indicator.ts';
 import { createReadingCompanion } from './features/composer/reading-companion.ts';
 import { createSlashCommandPalette, parseSlashQuery } from './features/composer/slash-commands.ts';
 import './features/composer/slash-commands.css';
@@ -217,6 +223,7 @@ import {
   setThinkingExpanded,
   updateStreamingMessage as updateMessageView,
 } from './features/messages/message-view.ts';
+import { createReplyTextBuffer } from './features/messages/reply-text-buffer.ts';
 import { showCopied } from './features/messages/copy-feedback.ts';
 import { pluginReplyId } from './features/plugins/plugin-message-blocks.ts';
 import { createMessageWindow, TURN_LOAD_BATCH } from './features/messages/message-window.ts';
@@ -370,6 +377,10 @@ const cancelOptimizePromptButton = $<HTMLButtonElement>('#cancel-optimize-prompt
 let promptOptimizing = false;
 let optimizeSettledTimer: ReturnType<typeof setTimeout> | null = null;
 const sendMotion = createSendMotion({ send: sendButton, stop: stopButton });
+const pressGlow = attachPressGlow();
+const magneticPull = attachMagneticPull();
+const menuGlider = attachMenuGlider();
+const segmentedIndicators = attachSegmentedIndicators();
 const readingCompanion = createReadingCompanion({
   button: $<HTMLButtonElement>('#reading-companion')!, panel: $('#app')!, input, view: conversationView, messages: messagesElement,
   occluders: [$('#agent-panel')!, $('#queue-bar')!, $('#attach-menu')!, $('#context-popover')!],
@@ -783,10 +794,10 @@ function applyTheme(theme: unknown) {
 async function toggleTheme() {
   const currentTheme = document.documentElement.dataset.theme || 'light';
   const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+  transitionTheme(document, $<HTMLButtonElement>('#theme-toggle'), nextTheme);
   if (globalThis.chrome?.storage?.local) {
     await chrome.storage.local.set({ theme: nextTheme });
   }
-  transitionTheme(document, $<HTMLButtonElement>('#theme-toggle'), nextTheme);
 }
 
 function activeChatProfile() {
@@ -1471,6 +1482,35 @@ function renderLocalPrompt() {
 
 const welcome = $('#welcome')!;
 const conversationMotion = createConversationMotion({ view: conversationView, messages: messagesElement, welcome });
+const replyScroll = createReplyScrollFollow({
+  view: conversationView,
+  getFollow: () => state.followToPage,
+  setFollow: value => { state.followToPage = value; },
+  canFollow: () => !messageWindow.current().hasNewer,
+  onPosition: updateLatestVisibility,
+  onUserScroll: distanceToBottom => {
+    if (windowLoadBusy || Date.now() < windowLoadCooldownUntil || !state.conversation?.messages.length) return;
+    const snapshot = messageWindow.current();
+    if (snapshot.hasOlder && conversationView.scrollTop <= 120) scheduleWindowLoad('older');
+    else if (snapshot.hasNewer && distanceToBottom <= 120) scheduleWindowLoad('newer');
+  },
+});
+const replyText = createReplyTextBuffer({
+  view: window,
+  getConversation: () => state.conversation,
+  isVisible: () => document.visibilityState !== 'hidden',
+  paint: id => {
+    updateStreamingMessage(id);
+    turnNavigator.scheduleLayout();
+  },
+});
+let renderedConversation: PanelConversation | null | undefined;
+
+function replyBottomFollow(message: PanelMessage | undefined, wasStreaming: boolean) {
+  if (replyScroll.isMoving() || (message?.content && !message.agent && (message.status === 'streaming' || wasStreaming))) {
+    return replyScroll.follow;
+  }
+}
 
 function imageLayoutForReply(message: PanelMessage | null | undefined, previousMessage?: PanelMessage | null) {
   if (message?.requestPhase !== 'generating-image') return undefined;
@@ -1609,6 +1649,17 @@ function paintReuseHint(article:HTMLElement,c:Conversation,m:PanelMessage){
   row.append(open,skip);article.append(row);
 }
 function renderConversation({ scroll = false, skipRestore = false } = {}) {
+  const conversation: PanelConversation | null | undefined = state.conversation;
+  const switched = renderedConversation?.id !== conversation?.id;
+  const streaming = messagesElement.querySelector<HTMLElement>(':scope > [data-response-status="streaming"]');
+  if (switched) {
+    replyScroll.reset();
+    const outgoingId = streaming?.dataset.messageId;
+    if (outgoingId && renderedConversation) updateStreamingMessage(outgoingId, renderedConversation, true);
+    replyText.reset();
+  }
+  if (scroll || skipRestore) replyScroll.cancel();
+  renderedConversation = conversation;
   if (state.rewoundCommand?.conversationId !== state.conversation?.id) state.rewoundCommand = null;
   videoTimestampNavigation?.sync();
   if (typeof articleSelectionMenu !== 'undefined') articleSelectionMenu.hide();
@@ -1620,7 +1671,6 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   }
   const customTitle = historyOrganization?.titles?.[state.conversation?.id!];
   if (customTitle && state.conversation) state.conversation.title = customTitle;
-  const conversation: PanelConversation | null | undefined = state.conversation;
   messageCopy.close();
   conversationExport.sync(conversation?.id);
   conversationExportMenu.sync(conversation?.id);
@@ -1661,7 +1711,9 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
     const article = existing.get(message.id) || document.createElement('article');
     if (article !== cursor) messagesElement.insertBefore(article, cursor);
     cursor = article.nextElementSibling;
-    paintConversationMessage(article, presentVideoNotesMessage(message, conversation!.messages), {
+    const presented = presentVideoNotesMessage(message, conversation!.messages);
+    paintConversationMessage(article, presented, {
+      bodyContent: replyText.display(conversation!.id, presented, switched),
       showSuggestions: showSuggestionsFor(message, latestAssistant?.id, latestMessageRole),
       frameActions: videoFrameActionsFor(message, conversation, application.videoFrameRecovery)!,
       allowImageReference: true,
@@ -1688,7 +1740,10 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   renderPageSelection();
   renderStorageBadge();
   renderLocalPrompt();
-  if (hasMessages && !skipRestore) restoreViewPosition(conversationView, messagesElement, viewPosition, state.followToPage);
+  if (hasMessages && !skipRestore) {
+    const followBottom = !switched && !scroll ? replyBottomFollow(latestAssistant, Boolean(streaming)) : undefined;
+    restoreViewPosition(conversationView, messagesElement, viewPosition, state.followToPage, followBottom);
+  }
   else if (scroll || enteringWelcome) conversationView.scrollTop = 0;
   turnNavigator.sync(conversation);
   conversationFind.sync();
@@ -1966,10 +2021,7 @@ function scrollToLatest(force = false) {
     return;
   }
 
-  conversationView.scrollTo({ top: conversationView.scrollHeight, behavior: 'instant' });
-  conversationView.dataset.scrollRestoringUntil = String(Date.now() + 100);
-  conversationView.dataset.scrollRestoringTarget = String(Math.round(conversationView.scrollTop));
-  state.followToPage = true;
+  replyScroll.jump();
   $('#scroll-latest')!.hidden = true;
 }
 
@@ -1977,7 +2029,8 @@ function updateLatestVisibility() {
   const overflow = conversationView.scrollHeight - conversationView.clientHeight;
   const distance = overflow - conversationView.scrollTop;
   const hasNewer = messageWindow.current().hasNewer;
-  $('#scroll-latest')!.hidden = (!hasNewer && (overflow <= 1 || distance < 65)) || !state.conversation?.messages.length;
+  $('#scroll-latest')!.hidden = (!hasNewer && (overflow <= 1 || distance < 65 || (state.followToPage && replyScroll.isMoving())))
+    || !state.conversation?.messages.length;
 }
 
 // Render the generic welcome immediately. The chrome API fills in the active
@@ -3087,32 +3140,38 @@ application.subscribe((event: SidepanelApplicationEvent) => {
 });
 
 
-function updateStreamingMessage(id: string) {
-  videoTimestampNavigation?.sync();
-  const messages = state.conversation?.messages || [];
+function updateStreamingMessage(id: string, conversation = state.conversation, immediate = false) {
+  if (!conversation) return;
+  const current = conversation === state.conversation;
+  if (current) videoTimestampNavigation?.sync();
+  const messages = conversation.messages;
   const index = messages.findIndex(item => item.id === id);
   const message = messages[index];
   const article = messagesElement.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-  const latestAssistant = [...(state.conversation?.messages || [])]
-    .reverse()
-    .find((item) => item.role === 'assistant');
-  const latestMessageRole = state.conversation?.messages.at(-1)?.role || '';
+  if (!message || !article) return;
+  const latestAssistant = messages.findLast(item => item.role === 'assistant');
+  const latestMessageRole = messages.at(-1)?.role || '';
+  const presented = presentVideoNotesMessage(message, messages);
   updateMessageView({
-    message: presentVideoNotesMessage(message!, state.conversation?.messages),
-    frameActions: videoFrameActionsFor(message, state.conversation, application.videoFrameRecovery),
+    message: presented,
+    bodyContent: replyText.display(conversation.id, presented, immediate),
+    frameActions: videoFrameActionsFor(message, conversation, application.videoFrameRecovery),
     allowImageReference: true,
     article,
     messagesElement,
     conversationView,
-    followToPage: state.followToPage,
+    followToPage: current && state.followToPage,
+    followBottom: current ? replyBottomFollow(message, article.dataset.responseStatus === 'streaming') : undefined,
     showSuggestions: showSuggestionsFor(message, latestAssistant?.id, latestMessageRole),
     imageLayout: imageLayoutForReply(message, messages[index - 1]),
     hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
     citationContext: citationContextForReply(message, messages[index - 1], state.conversation),
-    pluginReplyId: pluginReplyId(state.conversation, index),
+    pluginReplyId: pluginReplyId(conversation, index),
   });
-  if (message?.status !== 'streaming') pluginPanel?.syncMessages();
-  updateLatestVisibility();
+  if (current) {
+    if (message.status !== 'streaming') pluginPanel?.syncMessages();
+    updateLatestVisibility();
+  }
 }
 
 function submitConversationMessage(text: string, options: SubmissionOptions) {
@@ -3849,8 +3908,17 @@ $('#chat-effort')!.addEventListener('change', (event) => {
 
 $('#theme-toggle')?.addEventListener('click', toggleTheme);
 
+let effortCloseTimer: ReturnType<typeof setTimeout> | null = null;
+const clearEffortCloseTimer = () => {
+  if (effortCloseTimer) {
+    clearTimeout(effortCloseTimer);
+    effortCloseTimer = null;
+  }
+};
+
 $('#model-trigger')?.addEventListener('click', (event) => {
   event.stopPropagation();
+  clearEffortCloseTimer();
   toggleModelDropdown();
 });
 
@@ -3859,6 +3927,7 @@ $('#model-dropdown')?.addEventListener('click', (event) => {
   if ($<HTMLButtonElement>('#model-trigger')!.disabled) return;
   const modelItem = (event.target as Element).closest<HTMLElement>('[data-model-id]');
   if (modelItem) {
+    clearEffortCloseTimer();
     const modelId = modelItem.dataset.modelId;
     const selected = selectModelOption(state.config, modelId);
     if (!selected) return;
@@ -3869,14 +3938,23 @@ $('#model-dropdown')?.addEventListener('click', (event) => {
 
   const effortPill = (event.target as Element).closest<HTMLElement>('[data-effort]');
   if (effortPill) {
+    clearEffortCloseTimer();
     const model = activeChatProfile();
     if (model?.supportsReasoning) rememberConversationModel(model, effortPill.dataset.effort!);
-    toggleModelDropdown(false);
+    if (!$('#model-dropdown')?.hidden && allowsMotion(effortPill)) {
+      effortCloseTimer = setTimeout(() => {
+        effortCloseTimer = null;
+        toggleModelDropdown(false);
+      }, 150);
+    } else {
+      toggleModelDropdown(false);
+    }
     return;
   }
 
   const settingsBtn = (event.target as Element).closest('#dropdown-open-settings');
   if (settingsBtn) {
+    clearEffortCloseTimer();
     toggleModelDropdown(false);
     chrome.runtime.openOptionsPage();
   }
@@ -3884,6 +3962,7 @@ $('#model-dropdown')?.addEventListener('click', (event) => {
 
 document.addEventListener('click', (event) => {
   if (!(event.target as Element).closest('#model-switcher')) {
+    clearEffortCloseTimer();
     toggleModelDropdown(false);
   }
 }, { capture: true });
@@ -4042,27 +4121,14 @@ historyDrawer!.addEventListener('keydown', (event) => {
 });
 $('#scroll-latest button')!.addEventListener('click', () => scrollToLatest(true));
 // Disclosure transitions and composer resizing change the remaining distance without a scroll event.
-const latestLayoutObserver = new ResizeObserver(updateLatestVisibility);
+const latestLayoutObserver = new ResizeObserver(() => {
+  if (state.followToPage && messagesElement.querySelector(':scope > [data-response-status="streaming"] > [data-message-content]:not(:empty)')) {
+    replyScroll.follow();
+  }
+  updateLatestVisibility();
+});
 latestLayoutObserver.observe(messagesElement, { box: 'border-box' });
 latestLayoutObserver.observe(conversationView);
-
-conversationView.addEventListener('scroll', () => {
-  const restoringUntil = Number(conversationView.dataset.scrollRestoringUntil || 0);
-  const restoringTarget = Number(conversationView.dataset.scrollRestoringTarget);
-  if (Date.now() < restoringUntil && Number.isFinite(restoringTarget)
-    && Math.abs(conversationView.scrollTop - restoringTarget) <= 2) return;
-  delete conversationView.dataset.scrollRestoringUntil;
-  delete conversationView.dataset.scrollRestoringTarget;
-  const snap = messageWindow.current();
-  const distanceToBottom = conversationView.scrollHeight - conversationView.scrollTop - conversationView.clientHeight;
-  const atBottom = !snap.hasNewer && distanceToBottom < 65;
-  state.followToPage = atBottom;
-  updateLatestVisibility();
-  if (!windowLoadBusy && Date.now() >= windowLoadCooldownUntil && state.conversation?.messages?.length) {
-    if (snap.hasOlder && conversationView.scrollTop <= 120) scheduleWindowLoad('older');
-    else if (snap.hasNewer && distanceToBottom <= 120) scheduleWindowLoad('newer');
-  }
-});
 
 for (const bar of [messagesWindowTop, messagesWindowBottom]) {
   bar?.addEventListener('click', (event) => {
@@ -4072,33 +4138,6 @@ for (const bar of [messagesWindowTop, messagesWindowBottom]) {
     else if (action === 'jump-latest') scrollToLatest(true);
   });
 }
-
-conversationView.addEventListener('wheel', (event) => {
-  delete conversationView.dataset.scrollRestoringUntil;
-  delete conversationView.dataset.scrollRestoringTarget;
-  if (event.deltaY < 0 && conversationView.scrollHeight > conversationView.clientHeight + 1) state.followToPage = false;
-  updateLatestVisibility();
-}, { passive: true });
-conversationView.addEventListener('touchmove', () => {
-  delete conversationView.dataset.scrollRestoringUntil;
-  delete conversationView.dataset.scrollRestoringTarget;
-  state.followToPage = false;
-}, { passive: true });
-conversationView.addEventListener('pointerdown', (event) => {
-  delete conversationView.dataset.scrollRestoringUntil;
-  delete conversationView.dataset.scrollRestoringTarget;
-  const rect = conversationView.getBoundingClientRect?.();
-  if (rect && event.clientX >= rect.left + conversationView.clientWidth) {
-    state.followToPage = false;
-  }
-}, { passive: true });
-conversationView.addEventListener('keydown', (event) => {
-  if (['PageUp', 'ArrowUp', 'Home'].includes(event.key)) {
-    delete conversationView.dataset.scrollRestoringUntil;
-    delete conversationView.dataset.scrollRestoringTarget;
-    state.followToPage = false;
-  }
-});
 
 messagesElement.addEventListener('click', async (event) => {
   const tryNextChip = (event.target as Element).closest<HTMLElement>('.try-next-chip');
@@ -4465,9 +4504,13 @@ const startupController = new AbortController();
   });
   window.addEventListener('pagehide', () => { pluginLibraryView?.dispose(); void pluginPanel?.dispose(); }, { once: true });
 }
-window.addEventListener('pagehide', () => disposeSidepanel({
+window.addEventListener('pagehide', () => {
+  clearEffortCloseTimer();
+  replyText.reset();
+  replyScroll.dispose();
+  disposeSidepanel({
   latestLayoutObserver, messagesElement, disposeChartsIn, disposeNextExploration, conversationMotion,
-  sendMotion, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,
+  sendMotion, pressGlow, magneticPull, menuGlider, segmentedIndicators, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,
   contextUsageTracker, composerAddMenu, promptOptimizer, slashCommands, tabMention, multiTabCompare, fundModeUi,
   videoNotesEntry, videoFrameActions, videoTimestampNavigation, pageCitationNavigator, skillLibraryView,
   skillLibrary, articleSelectionMenu, articleQuoteView, selectionChats, markSelectionChatsDisposed: () => { selectionChatsDisposed = true; },
@@ -4477,7 +4520,8 @@ window.addEventListener('pagehide', () => disposeSidepanel({
   conversationOrganization, localUserDataSync, messageCopy, conversationExport, visualPreparation, cancelPendingWindowLoad,
   startupController, application, composition, selectionPoll: state.selectionPoll, replyClock, conversationSaver,
   turnNavigator,
-}));
+});
+});
 
 function initialize() {
   return initializeSidepanel({

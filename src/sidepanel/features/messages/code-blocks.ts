@@ -23,7 +23,7 @@ function nextAdjacentElement(node: Element): Element | null {
   return null;
 }
 
-export function decorateCodeBlocks(fragment: DocumentFragment | Element): void {
+export function decorateCodeBlocks(fragment: DocumentFragment | Element, { streaming = false } = {}): void {
   for (const code of fragment.querySelectorAll('pre > code')) {
     if (!code.textContent) continue;
     const pre = code.parentElement!;
@@ -35,6 +35,10 @@ export function decorateCodeBlocks(fragment: DocumentFragment | Element): void {
     button.type = 'button';
     button.className = 'message-code-copy';
     button.dataset.action = 'copy-code';
+    if (streaming) {
+      button.setAttribute('hidden', '');
+      button.setAttribute('disabled', '');
+    }
     button.title = '复制代码';
     button.setAttribute('aria-label', '复制代码');
     button.innerHTML = icon('copy');

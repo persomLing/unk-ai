@@ -227,25 +227,42 @@ function cleanTimelineText(value: unknown) {
     .join('\n');
 }
 
-function wrapTimelineText(text: unknown, maxUnits = 52) {
-  const lines = [];
-  for (const paragraph of String(text ?? '').split('\n')) {
-    const trimmed = paragraph.trim();
-    if (!trimmed) continue;
-    let current = '';
-    let units = 0;
-    for (const ch of trimmed) {
-      const chUnits = ch.charCodeAt(0) > 0x7f ? 2 : 1;
-      if (units + chUnits > maxUnits && current) {
-        lines.push(current.trimEnd());
-        current = ch === ' ' ? '' : ch;
-        units = ch === ' ' ? 0 : chUnits;
-      } else {
-        current += ch;
-        units += chUnits;
+const timelineWords = new Intl.Segmenter('zh', { granularity: 'word' });
+const timelineGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const noTimelineLineStart = /^[，。、；：！？％…）】》〉」』〕”’.,:;!?%\])}]/u;
+const noTimelineLineEnd = /[（【《〈「『〔“‘([{]$/u;
+
+function wrapTimelineText(text: string, maxWidth: number, measure: (text: string) => number) {
+  const lines: string[] = [];
+  for (const raw of text.split('\n')) {
+    const paragraph = raw.trim();
+    if (!paragraph) continue;
+    const glyphs = [...timelineGraphemes.segment(paragraph)];
+    const wordStarts = new Set(Array.from(timelineWords.segment(paragraph), word => word.index));
+    const offset = (index: number) => glyphs[index]?.index ?? paragraph.length;
+    for (let start = 0; start < glyphs.length;) {
+      const safe: number[] = [];
+      const preferred: number[] = [];
+      let end = start + 1;
+      for (; end <= glyphs.length; end++) {
+        const line = paragraph.slice(offset(start), offset(end)).trimEnd();
+        if (measure(line) > maxWidth) break;
+        if (end === glyphs.length || (!noTimelineLineEnd.test(line)
+          && !noTimelineLineStart.test(paragraph.slice(offset(end)).trimStart()))) {
+          safe.push(end);
+          if (end === glyphs.length || wordStarts.has(offset(end))) preferred.push(end);
+        }
       }
+      let cut = preferred.at(-1) ?? safe.at(-1) ?? Math.max(start + 1, end - 1);
+      // Give a very short final fragment company, without changing the preceding lines.
+      if (glyphs.length - cut <= 2 && cut < glyphs.length && cut - start >= 8) {
+        cut = preferred.findLast(index => index <= cut - 3 && index >= start + 4)
+          ?? safe.findLast(index => index <= cut - 3 && index >= start + 4) ?? cut;
+      }
+      lines.push(paragraph.slice(offset(start), offset(cut)).trim());
+      start = cut;
+      while (glyphs[start] && /^\s$/u.test(glyphs[start]!.segment)) start++;
     }
-    if (current.trim()) lines.push(current.trimEnd());
   }
   return lines.length ? lines : [''];
 }
@@ -312,7 +329,7 @@ export function parseMermaidTimeline(source: unknown) {
   return entries.length ? { title, entries } : null;
 }
 
-function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typeof EXPORT_THEME) {
+function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typeof EXPORT_THEME, doc?: Document) {
   const parsed = parseMermaidTimeline(source);
   if (!parsed) return null;
 
@@ -324,15 +341,28 @@ function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typ
   const cardWidth = 456;
   const cardPadX = 14;
   const cardPadY = 10;
+  const textX = cardX + cardPadX;
+  const cardTextWidth = cardWidth - cardPadX * 2;
+  const bulletInset = 12;
   const periodLineH = 17;
   const eventLineH = 19;
   const nodeFill = theme.transparent ? 'var(--surface)' : theme.bg;
   const bodyParts = [];
   const nodeCenters = [];
+  const context = doc?.createElement('canvas').getContext?.('2d');
+  const wrap = (text: string, maxWidth: number, size: number, weight = 400) => {
+    if (context) context.font = `${weight} ${size}px ${theme.font}`;
+    // Canvas metrics can be zero in restricted browser contexts, so retain a deterministic fallback.
+    return wrapTimelineText(text, maxWidth - 4, line => {
+      const measured = context?.measureText(line).width;
+      if (measured && Number.isFinite(measured)) return measured;
+      return Array.from(line).reduce((total, char) => total + (char.charCodeAt(0) > 127 ? size : size * .65), 0);
+    });
+  };
   let y = padTop;
 
   if (parsed.title) {
-    const titleLines = wrapTimelineText(parsed.title, 48);
+    const titleLines = wrap(parsed.title, width - 40, 14, 700);
     for (const tLine of titleLines) {
       bodyParts.push(
         `<text x="20" y="${y + 14}" font-family="${escapeXml(theme.font)}" font-size="14" font-weight="700" fill="${escapeXml(theme.fg)}">${escapeXml(tLine)}</text>`,
@@ -346,24 +376,19 @@ function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typ
   for (const entry of parsed.entries) {
     if (entry.section && entry.section !== lastSection) {
       lastSection = entry.section;
-      bodyParts.push(
-        `<text x="${cardX}" y="${y + 13}" font-family="${escapeXml(theme.font)}" font-size="11.5" font-weight="650" fill="${escapeXml(theme.accent)}">${escapeXml(entry.section)}</text>`,
-      );
-      y += 24;
+      for (const line of wrap(entry.section, cardWidth, 11.5, 650)) {
+        bodyParts.push(
+          `<text x="${cardX}" y="${y + 13}" font-family="${escapeXml(theme.font)}" font-size="11.5" font-weight="650" fill="${escapeXml(theme.accent)}">${escapeXml(line)}</text>`,
+        );
+        y += 17;
+      }
+      y += 7;
     }
 
-    const periodLines = wrapTimelineText(entry.period, 52);
-    const eventLines: string[] = [];
-    if (entry.events.length > 1) {
-      for (const ev of entry.events) {
-        const wrapped = wrapTimelineText(ev, 50);
-        wrapped.forEach((lineText, idx) => {
-          eventLines.push(idx === 0 ? `• ${lineText}` : `  ${lineText}`);
-        });
-      }
-    } else {
-      eventLines.push(...wrapTimelineText(entry.events[0], 52));
-    }
+    const periodLines = wrap(entry.period, cardTextWidth, 12, 700);
+    const indent = entry.events.length > 1 ? bulletInset : 0;
+    const eventLines = entry.events.flatMap(event => wrap(event, cardTextWidth - indent, 12.5)
+      .map((text, index) => ({ text, bullet: indent > 0 && index === 0 })));
 
     const cardHeight = cardPadY * 2 + periodLines.length * periodLineH + 4 + eventLines.length * eventLineH;
     const nodeY = y + Math.min(20, cardHeight / 2);
@@ -376,14 +401,15 @@ function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typ
     let textY = y + cardPadY + 12;
     for (const pLine of periodLines) {
       bodyParts.push(
-        `<text x="${cardX + cardPadX}" y="${textY}" font-family="${escapeXml(theme.font)}" font-size="12" font-weight="700" fill="${escapeXml(theme.accent)}">${escapeXml(pLine)}</text>`,
+        `<text x="${textX}" y="${textY}" font-family="${escapeXml(theme.font)}" font-size="12" font-weight="700" fill="${escapeXml(theme.accent)}">${escapeXml(pLine)}</text>`,
       );
       textY += periodLineH;
     }
     textY += 4;
-    for (const eLine of eventLines) {
+    for (const { text, bullet } of eventLines) {
+      if (bullet) bodyParts.push(`<circle cx="${textX + 2}" cy="${textY - 4}" r="1.5" fill="${escapeXml(theme.fg)}" />`);
       bodyParts.push(
-        `<text x="${cardX + cardPadX}" y="${textY}" font-family="${escapeXml(theme.font)}" font-size="12.5" fill="${escapeXml(theme.fg)}">${escapeXml(eLine)}</text>`,
+        `<text x="${textX + indent}" y="${textY}" font-family="${escapeXml(theme.font)}" font-size="12.5" fill="${escapeXml(theme.fg)}">${escapeXml(text)}</text>`,
       );
       textY += eventLineH;
     }
@@ -411,7 +437,10 @@ function renderMermaidTimelineSvg(source: string, theme: typeof LIVE_THEME | typ
  */
 export function renderMermaidDiagram(
   source: unknown,
-  { exportMode = false, runtime = defaultRuntimeLoader.current() }: Pick<MermaidDecorationOptions, 'exportMode'> & { runtime?: MermaidRuntime | null } = {},
+  { exportMode = false, runtime = defaultRuntimeLoader.current(), document = globalThis.document }: Pick<MermaidDecorationOptions, 'exportMode'> & {
+    runtime?: MermaidRuntime | null;
+    document?: Document;
+  } = {},
 ) {
   const text = String(source || '').trim();
   if (!text || text.length > MAX_MERMAID_CHARS) return null;
@@ -419,7 +448,7 @@ export function renderMermaidDiagram(
   const options = exportMode && exportMode !== 'html' ? EXPORT_THEME : LIVE_THEME;
   let rawSvg;
   if (kind === '时间线') {
-    rawSvg = renderMermaidTimelineSvg(text, options);
+    rawSvg = renderMermaidTimelineSvg(text, options, document);
   } else {
     if (!runtime) return null;
     try {
@@ -491,7 +520,7 @@ function makeActionButton(doc: Document, { action, iconName, label, title }: { a
 }
 
 function buildMermaidCard(doc: Document, pre: Element, renderSource: string, exportMode: boolean | 'html', runtime: MermaidRuntime | null) {
-  const rendered = renderMermaidDiagram(renderSource, { exportMode, runtime });
+  const rendered = renderMermaidDiagram(renderSource, { exportMode, runtime, document: doc });
   if (!rendered) return null;
 
   const svgNode = parseSvgToNode(doc, rendered.svg);

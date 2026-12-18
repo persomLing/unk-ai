@@ -2,6 +2,8 @@
   position: absolute; z-index: 35; left: -2px; bottom: calc(100% + 10px);
   width: min(420px, calc(100vw - 48px)); max-height: min(460px, calc(100dvh - 220px));
   overflow-y: auto; overscroll-behavior: contain; padding: 7px;
+  --popover-origin: bottom left;
+  --popover-offset-y: 4px;
 }
 .composer-add-menu[hidden], .composer-add-section[hidden] { display: none; }
 .composer-add-menu button {
@@ -11,6 +13,8 @@
   font: inherit; font-size: 12px; line-height: 1.5; transition: var(--control-transition);
 }
 .composer-add-menu button:hover:not(:disabled), .composer-add-menu button:focus-visible { background: var(--surface-alt); color: var(--ink); }
+.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):hover:not(:disabled),
+.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):focus-visible:not(:disabled) { background: transparent; color: var(--ink); }
 .composer-add-menu button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
 .composer-add-menu button:disabled, .composer-add-menu button[aria-disabled="true"] { opacity: .45; cursor: default; }
 .composer-add-menu button > .icon, .add-menu-skill-icon { width: 17px; height: 17px; flex: 0 0 17px; }
@@ -34,5 +38,7 @@
 }
 .composer-add-menu .add-menu-mode[aria-pressed="true"] { color: var(--teal); border-color: var(--teal); }
 [data-menu-skills] { color: var(--muted); font-size: 11px; }
+#attach-button .icon { transition: transform 180ms var(--ease-out); }
+#attach-button[aria-expanded="true"] .icon { transform: rotate(45deg); }
 #attach-button[aria-expanded="true"], #attach-button.is-active { background: var(--teal-soft); color: var(--teal); }
 @media (pointer: coarse) { .composer-add-menu button { min-height: 44px; } }

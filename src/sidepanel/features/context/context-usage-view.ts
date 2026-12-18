@@ -59,8 +59,9 @@ export function renderContextUsageView({ find, usage, hasModel, hasRequest, hasR
   const put = (selector: string, value: string) => { const node = find(selector); if (node) node.textContent = value; };
   const progressBar = find('#context-progress-bar');
   const barPercent = isReal && usage.used > 0 && Number.isFinite(usage.exactPercent) ? Math.max(1, usage.exactPercent!) : usage.percent;
-  if (progressBar) progressBar.style.width = `${Math.min(100, barPercent)}%`;
-  put('#context-meter-label', overBudget ? '超预算' : displayPercent);
+  const clampedRatio = Math.max(0, Math.min(100, barPercent)) / 100;
+  if (progressBar) progressBar.style.transform = `scaleX(${clampedRatio})`;
+  tickNumber(find('#context-meter-label'), overBudget ? '超预算' : displayPercent);
   put('#context-model-name', hasModel ? usage.modelName : '');
   tickNumber(find('#context-used-percent'), overBudget ? '输入超过可用空间' : `${displayPercent} ${kindLabel}`);
   put('#context-remaining-percent', `（${usage.remainingPercent}% 可用）`);

@@ -19,6 +19,9 @@ import type { createTextPreview } from './text-preview.ts';
 import { escapeHtml } from '../../core/dom.ts';
 import { icon, hydrateIcons } from '../../icons.ts';
 import { createReplyClock, paintConversationMessage, setThinkingExpanded } from './message-view.ts';
+import { createReplyTextBuffer } from './reply-text-buffer.ts';
+import { createReplyScrollFollow } from './reply-scroll-follow.ts';
+import { markViewScroll } from './scroll-position.ts';
 import { createFloatingWindow } from './floating-window.ts';
 import { createFloatingChatDock } from './floating-chat-dock.ts';
 import { createFloatingChatActivity } from './floating-chat-activity.ts';
@@ -81,6 +84,17 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   let hostVisible = true;
   const isVisible = () => hostVisible && ['expanded', 'expanding'].includes(element.dataset.dockState!)
     && document.visibilityState !== 'hidden';
+  const replyText = createReplyTextBuffer({
+    view, isVisible, getConversation: () => runtime.state.conversation, paint: () => paint(),
+  });
+  let following = true;
+  const replyScroll = createReplyScrollFollow({
+    view: messages,
+    getFollow: () => following,
+    setFollow: value => { following = value; },
+    canFollow: isVisible,
+    nearBottom: 48,
+  });
   const replyClock = createReplyClock({ root: messages, getConversation: () => runtime.state.conversation,
     getRun: runtime.application.runner.active, isVisible });
   const activity = createFloatingChatActivity({ conversationId: runtime.state.conversation.id,
@@ -89,15 +103,14 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   dock = createFloatingChatDock({ element, document, geometry, iconMarkup: icon('message'),
     getBusy: () => runtime.isBusy(),
     getActivity: () => activity.snapshot().activity, getUnread: () => activity.snapshot().unread,
-    onCollapse: replyClock.stop, onExpand: () => {
+    onCollapse: () => { replyClock.stop(); replyText.reset(); replyScroll.cancel(); }, onExpand: () => {
       if (isVisible()) activity.acknowledge();
-      replyClock.sync();
-      dock.sync();
+      paint(true, true);
       bringToFront();
     }, onHostHiddenChange: hidden => {
-      if (hidden) { replyClock.stop(); return; }
+      if (hidden) { replyClock.stop(); replyText.reset(); replyScroll.cancel(); return; }
       if (isVisible()) activity.acknowledge();
-      paint();
+      paint(true, true);
     } });
   const listen = <Name extends keyof (HTMLElementEventMap & DocumentEventMap)>(node: HTMLElement | Document, type: Name, handler: (event: (HTMLElementEventMap & DocumentEventMap)[Name]) => unknown, options?: boolean | AddEventListenerOptions) => {
     node.addEventListener(type, handler as EventListener, options);
@@ -163,9 +176,9 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     }
     dock.setHostHidden(!visible);
   }
-  function paint() {
+  function paint(immediate = false, snap = false) {
     if (closed) return;
-    const atBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48;
+    const wasStreaming = Boolean(messages.querySelector(':scope > [data-response-status="streaming"]'));
     const previousTop = messages.scrollTop;
     const conversation = runtime.state.conversation;
     const existing = new Map([...messages.children].map(article => [(article as HTMLElement).dataset.messageId, article as HTMLElement]));
@@ -175,7 +188,10 @@ export function createSelectionChatView({ document = globalThis.document, runtim
       const article = existing.get(message.id) || document.createElement('article');
       if (article !== cursor) messages.insertBefore(article, cursor);
       cursor = article.nextElementSibling;
-      paintConversationMessage(article, message, { textOnly: true });
+      paintConversationMessage(article, message, {
+        textOnly: true,
+        bodyContent: conversation && replyText.display(conversation.id, message, immediate),
+      });
       article.querySelectorAll('.user-message-actions, [data-action="copy"], .message-diagnostic-help, .message-selection-locate').forEach(node => node.remove());
       article.querySelectorAll<HTMLButtonElement>('.message-selection.is-locatable').forEach(node => {
         node.classList.remove('is-locatable');
@@ -193,7 +209,18 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     }
     replyClock.sync();
     if (element.dataset.dragging !== 'true') textPreview?.refresh(messages);
-    messages.scrollTop = atBottom ? messages.scrollHeight : previousTop;
+    if (following && isVisible()) {
+      const latest = conversation?.messages.at(-1);
+      if (!snap && (replyScroll.isMoving() || (latest?.content && (latest.status === 'streaming' || wasStreaming)))) {
+        replyScroll.follow();
+      } else replyScroll.jump();
+    } else {
+      replyScroll.cancel();
+      if (messages.scrollTop !== previousTop) {
+        messages.scrollTop = previousTop;
+        markViewScroll(messages);
+      }
+    }
     sync();
   }
   function schedule() {
@@ -210,7 +237,8 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     if (event.type === 'notice') notice(event.message);
     if (event.type === 'draft') pastedText.setValue(runtime.state.draft || '');
     if (event.type === 'selection-updated') updateReference(event.selection);
-    schedule();
+    if (event.type === 'run:terminal' && isVisible()) paint(true);
+    else schedule();
   });
   function submit(event: Event | null | undefined) {
     event?.preventDefault();
@@ -227,6 +255,8 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     closed = true;
     replacing?.abort();
     if (frame !== null) view.cancelAnimationFrame(frame);
+    replyText.reset();
+    replyScroll.dispose();
     replyClock.stop();
     unsubscribe();
     activity.dispose();
@@ -244,9 +274,15 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   listen(input, 'input', () => pastedText.handleInput());
   listen(input, 'paste', event => pastedText.handlePaste(event));
   listen(document, 'visibilitychange', () => {
-    if (isVisible()) activity.acknowledge();
-    replyClock.sync();
-    dock.sync();
+    if (isVisible()) {
+      activity.acknowledge();
+      paint(true, true);
+    } else {
+      replyText.reset();
+      replyScroll.cancel();
+      replyClock.stop();
+      dock.sync();
+    }
   });
   listen(element, 'pointerdown', bringToFront);
   listen(element.querySelector<HTMLElement>('form')!, 'submit', submit);
@@ -258,7 +294,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
       event.preventDefault();
       if (event.detail > 1) return;
       runtime.stop();
-      sync();
+      paint(true);
     }
   });
   listen(element.querySelector<HTMLElement>('.selection-chat-close')!, 'click', () => close());
@@ -323,13 +359,14 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     } else if (action === 'toggle-thinking') {
       message.userToggledThinking = true;
       message.thinkingExpanded = button!.getAttribute('aria-expanded') !== 'true';
+      if (message.thinkingExpanded) replyScroll.interrupt();
       setThinkingExpanded(button!, message.thinkingExpanded);
     } else if (action === 'toggle-error') {
       message.errorExpanded = !message.errorExpanded;
       paint();
     }
   });
-  paint();
+  paint(true, true);
   input.focus({ preventScroll: true });
   return Object.freeze({ element, launcher: dock.launcher, conversationId: runtime.state.conversation.id,
     originConversationId: selection.conversationId, isBusy: () => runtime.isBusy(),

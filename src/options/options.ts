@@ -67,7 +67,7 @@ import {
   saveAgentSettings,
 } from '../utils/agent-permissions.ts';
 import { icon, hydrateIcons } from '../sidepanel/icons.ts';
-import { paintTheme } from '../ui/theme-control.ts';
+import { paintTheme, transitionTheme } from '../ui/theme-control.ts';
 import { applyAppearance, DEFAULT_APPEARANCE, normalizeAppearance } from '../ui/appearance-control.ts';
 import { emptyState } from '../ui/empty-state.ts';
 import { createModelSelection, updateModelDraft } from './model-selection.ts';
@@ -404,9 +404,14 @@ applySettingsAppearance(appearancePreferences);
 initTheme();
 
 document.querySelector<HTMLButtonElement>('#settings-theme')?.addEventListener('click', async () => {
-  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  try { await chrome.storage.local.set({ theme }); applySettingsTheme(theme); }
-  catch { setStatus('主题保存失败，请重试。', 'error'); }
+  const prevTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  const theme = prevTheme === 'dark' ? 'light' : 'dark';
+  transitionTheme(document, document.querySelector<HTMLButtonElement>('#settings-theme'), theme);
+  try { await chrome.storage.local.set({ theme }); }
+  catch {
+    applySettingsTheme(prevTheme);
+    setStatus('主题保存失败，请重试。', 'error');
+  }
 });
 
 function renderSaveState() {

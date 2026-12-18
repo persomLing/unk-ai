@@ -273,3 +273,30 @@ export function renderMarkdown(source: unknown): string {
   if (source === null || source === undefined) return '';
   return markdown.render(String(source));
 }
+
+const independentBlockStarts = new Set([
+  'paragraph_open', 'heading_open', 'bullet_list_open', 'ordered_list_open', 'table_open', 'hr',
+]);
+
+/** Partition a reference-free Markdown suffix at a parser-confirmed top-level block. */
+export function renderMarkdownTail(source: string) {
+  const env: { references?: object } = {};
+  const tokens = markdown.parse(source, env);
+  const render = (items: Token[]) => markdown.renderer.render(items, markdown.options, env);
+  if (!env.references) {
+    const blocks = tokens.flatMap((token, index) =>
+      token.level === 0 && token.nesting >= 0 && token.map ? [{ token, index, line: token.map[0] }] : []);
+    if (blocks.length >= 3) {
+      const starts = [0];
+      for (const newline of source.matchAll(/\r\n?|\n/g)) starts.push(newline.index + newline[0].length);
+      // Keep at least two blocks live. A code block or quote can depend on a neighboring block.
+      for (const { token, index, line } of blocks.slice(1, -1).reverse()) {
+        const offset = starts[line];
+        if (offset && independentBlockStarts.has(token.type) && !source.slice(starts[line - 1], offset).trim()) {
+          return { stableHtml: render(tokens.slice(0, index)), tailHtml: render(tokens.slice(index)), offset, references: false };
+        }
+      }
+    }
+  }
+  return { stableHtml: '', tailHtml: render(tokens), offset: 0, references: Boolean(env.references) };
+}

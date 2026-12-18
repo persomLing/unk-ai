@@ -27,9 +27,29 @@
 .export-title-clear:hover:not(:disabled) { color: var(--ink); background: var(--line); }
 .export-title-clear[hidden] { display: none; }
 .export-title-clear .icon { width: 13px; height: 13px; }
-.export-tabs { display: flex; gap: 4px; padding: 4px; margin: 0 22px 14px; border-radius: 9px; background: var(--surface-alt); flex: 0 0 auto; }
+.export-tabs { position: relative; display: flex; gap: 4px; padding: 4px; margin: 0 22px 14px; border-radius: 9px; background: var(--surface-alt); flex: 0 0 auto; }
+.export-tabs.has-indicator::before {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  left: 0;
+  width: var(--indicator-w, 0px);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transform: translateX(var(--indicator-x, 0px));
+  opacity: var(--indicator-opacity, 0);
+  pointer-events: none;
+  transition:
+    transform var(--motion-spring-popover) var(--ease-spring-popover),
+    width var(--motion-spring-popover) var(--ease-spring-popover),
+    opacity var(--motion-tap) ease;
+}
+.export-tabs.has-indicator.is-indicator-instant::before { transition: none; }
 .export-tabs button { flex: 1; border: 0; border-radius: 6px; background: transparent; color: var(--muted); padding: 9px 6px; font-size: 12px; }
+.export-tabs.has-indicator button { position: relative; z-index: 1; transition: color var(--motion-tap) ease; }
 .export-tabs button[aria-selected="true"] { background: var(--surface); color: var(--teal); box-shadow: var(--shadow-xs); font-weight: 600; }
+.export-tabs.has-indicator button[aria-selected="true"] { background: transparent; box-shadow: none; }
 .export-dialog-body { min-height: 100px; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 0 22px; }
 .export-selection-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 1px 10px; font-size: 11px; color: var(--muted); }
 .export-selection-toolbar label, .export-include { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }

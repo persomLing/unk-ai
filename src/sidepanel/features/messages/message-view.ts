@@ -23,9 +23,11 @@ interface MessageContentOptions {
   renderStaticChartSvg?: NonNullable<Parameters<typeof enhanceFundMarkdown>[1]>['renderStaticChartSvg'];
   citationContext?: Parameters<typeof decoratePageCitations>[1] | null;
   pluginReplyId?: string;
+  fadingCursor?: boolean;
 }
 
 interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'citationContext' | 'hasImageModel' | 'pluginReplyId'> {
+  bodyContent?: string;
   showSuggestions?: boolean;
   frameActions?: (MessageFrameActions & { buttons?: readonly { action: string; label: string }[] }) | null;
   allowImageReference?: boolean;
@@ -39,6 +41,7 @@ interface StreamingMessageOptions extends MessageViewOptions {
   messagesElement: HTMLElement;
   conversationView: HTMLElement;
   followToPage?: boolean;
+  followBottom?: () => void;
 }
 
 interface ReplyClockOptions {
@@ -78,10 +81,11 @@ import { agentPanelMarkup, syncAgentPanel } from './agent-message-view.ts';
 import { captureViewPosition, restoreViewPosition } from './scroll-position.ts';
 import { replyElapsedLabel } from './reply-progress.ts';
 import { replyActivityMarkup, updateReplyActivity } from './reply-activity-view.ts';
-import { finishReplyMotion, revealGeneratedImage, revealSuggestions } from './reply-motion.ts';
+import { appendReplyCursor, finishReplyMotion, revealGeneratedImage, revealSuggestions, syncReplyTextEntrance } from './reply-motion.ts';
 import { allowsMotion, reveal } from '../../core/motion.ts';
 import { assistantRetryActionsMarkup, messageErrorMarkup, messageModeBadgeMarkup, syncMessageDecorations, userSelectionCardsMarkup, visibleUserAttachments } from './message-decorations.ts';
 import { syncChildren } from './dom-reconcile.ts';
+import { clearMarkdownPrefix, prepareMarkdownTail, reconcileMarkdownTail } from './streaming-markdown.ts';
 import { parseSuggestionResponse, suggestedReadingQuestions, suggestedVideoQuestions } from './model-suggestions.ts';
 import { articleQuotes } from './article-quote-draft.ts';
 import { shouldCollapseMessageText } from './text-preview.ts';
@@ -174,13 +178,11 @@ function replaceToken(container: DocumentFragment, item: MathExpression) {
   }
 }
 
-function renderedContent(content: unknown, streaming: boolean, ownerDocument: Document) {
+function renderedContent(content: unknown, ownerDocument: Document) {
   const { text, expressions } = protectMath(content);
   const clean = DOMPurify.sanitize(renderMarkdown(text), SAFE_MARKDOWN);
   const template = ownerDocument.createElement('template');
-  template.innerHTML = `${clean}${streaming && content
-    ? '<span class="streaming-cursor" aria-label="正在生成"></span>'
-    : ''}`;
+  template.innerHTML = clean;
   const fragment = template.content;
   expressions.forEach((item) => replaceToken(fragment, item));
   return { fragment, expressions };
@@ -188,45 +190,8 @@ function renderedContent(content: unknown, streaming: boolean, ownerDocument: Do
 
 const enhancementRevision = new WeakMap<HTMLElement, object>();
 
-export function renderMessageContent(container: HTMLElement | null | undefined, content: unknown, streaming = false, { textOnly = false, fundMode = false, exportMode = false, hasImageModel = false, renderStaticChartSvg = null, citationContext = null, pluginReplyId }: MessageContentOptions = {}) {
-  if (!container) return;
-  const revision = {};
-  enhancementRevision.set(container, revision);
-  const isCurrent = () => enhancementRevision.get(container) === revision;
-  const { fragment, expressions } = renderedContent(content, streaming, container.ownerDocument);
-  if (textOnly) fragment.querySelectorAll('picture, img, audio, video').forEach(node => node.remove());
-  if (exportMode) restoreTableLineBreaks(fragment);
-  decorateChartBlocks(fragment, { streaming, exportMode, renderStaticSvg: renderStaticChartSvg });
-  if (fundMode) enhanceFundMarkdown(fragment, { streaming, useECharts: true, exportMode, renderStaticChartSvg });
-  decorateMermaidBlocks(fragment, { streaming, exportMode });
-  decorateSvgBlocks(fragment, { streaming, exportMode, previous: container });
-  enhanceReadingBlocks(fragment, { streaming, exportMode: Boolean(exportMode) });
-  decorateImageHandoffBlocks(fragment, { streaming, exportMode: Boolean(exportMode || textOnly), hasImageModel });
-  if (citationContext || exportMode || String(content || '').includes('[[')) {
-    decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
-  }
-  const hasCodeWrapper = !exportMode && container.hasAttribute('data-message-content');
-  if (hasCodeWrapper) {
-    decorateTableBlocks(fragment, { streaming });
-    if (!streaming) decorateCodeBlocks(fragment);
-  }
-  if (!streaming && pluginReplyId && typeof content === 'string') {
-    decoratePluginBlockFallbacks(fragment, content, pluginReplyId, { hasCodeWrapper });
-  }
-  if (!exportMode) disposeRenderedPluginBlocks(container);
-  detachMessageIllustrations(container);
-  const previousStages = exportMode ? [] : preserveMountedCharts(container, fragment);
-  syncChildren(container, fragment);
-  restoreMessageIllustrations(container);
-  if (!exportMode) {
-    disposeReplacedCharts(previousStages);
-    if (fundMode) bindFundMarkdownInteractions(container);
-    bindReadingInteractions(container);
-    mountSvgBlocks(container);
-    void mountChartBlocks(container);
-  }
-  if (!streaming && container.hasAttribute('data-message-content')) bindTableCellTooltips(container);
-  container.querySelectorAll('a').forEach((link) => {
+function normalizeMessageLinks(root: ParentNode): void {
+  root.querySelectorAll('a').forEach((link) => {
     if (link.closest('pre, code')) return;
     link.target = '_blank';
     link.rel = 'noopener noreferrer nofollow';
@@ -241,8 +206,64 @@ export function renderMessageContent(container: HTMLElement | null | undefined, 
     if (!link.title) link.title = href;
     link.classList.add('inline-compact-link');
   });
+}
+
+export function renderMessageContent(container: HTMLElement | null | undefined, content: unknown, streaming = false, { textOnly = false, fundMode = false, exportMode = false, hasImageModel = false, renderStaticChartSvg = null, citationContext = null, pluginReplyId, fadingCursor = false }: MessageContentOptions = {}) {
+  if (!container) return;
+  const revision = {};
+  enhancementRevision.set(container, revision);
+  const isCurrent = () => enhancementRevision.get(container) === revision;
+  const hasCodeWrapper = !exportMode && container.hasAttribute('data-message-content');
+  const canStreamTail = streaming && typeof content === 'string' && hasCodeWrapper && !fundMode && !pluginReplyId
+    && !container.querySelector('figure.generated-image')
+    && !container.parentElement?.querySelector(':scope > .message-illustrations');
+  if (!canStreamTail) clearMarkdownPrefix(container);
+  const tailPaint = canStreamTail ? prepareMarkdownTail(
+    container, content, JSON.stringify([textOnly, hasImageModel, citationContext]),
+    html => DOMPurify.sanitize(html, SAFE_MARKDOWN),
+  ) : null;
+  const { fragment, expressions } = tailPaint
+    ? { fragment: tailPaint.fragment, expressions: [] }
+    : renderedContent(content, container.ownerDocument);
+  if (textOnly) fragment.querySelectorAll('picture, img, audio, video').forEach(node => node.remove());
+  if (exportMode) restoreTableLineBreaks(fragment);
+  decorateChartBlocks(fragment, { streaming, exportMode, renderStaticSvg: renderStaticChartSvg });
+  if (fundMode) enhanceFundMarkdown(fragment, { streaming, useECharts: true, exportMode, renderStaticChartSvg });
+  decorateMermaidBlocks(fragment, { streaming, exportMode });
+  decorateSvgBlocks(fragment, { streaming, exportMode, previous: container });
+  enhanceReadingBlocks(fragment, { streaming, exportMode: Boolean(exportMode) });
+  decorateImageHandoffBlocks(fragment, { streaming, exportMode: Boolean(exportMode || textOnly), hasImageModel });
+  if (citationContext || exportMode || String(content || '').includes('[[', tailPaint?.offset ?? 0)) {
+    decoratePageCitations(fragment, { ...(citationContext || {}), exportMode: Boolean(exportMode) });
+  }
+  if (hasCodeWrapper) {
+    decorateTableBlocks(fragment, { streaming });
+    decorateCodeBlocks(fragment, { streaming });
+  }
+  if (!streaming && pluginReplyId && typeof content === 'string') {
+    decoratePluginBlockFallbacks(fragment, content, pluginReplyId, { hasCodeWrapper });
+  }
+  if (!exportMode && content && (streaming || fadingCursor)) appendReplyCursor(fragment);
+  if (!exportMode) disposeRenderedPluginBlocks(container);
+  detachMessageIllustrations(container);
+  const previousStages = exportMode ? [] : preserveMountedCharts(container, fragment);
+  if (tailPaint) {
+    normalizeMessageLinks(fragment);
+    // Keep live charts in the editable suffix so their mount ownership stays with the chart reconciler.
+    reconcileMarkdownTail(container, tailPaint, !fragment.querySelector('[data-chart-stage="true"]'));
+  } else syncChildren(container, fragment);
+  restoreMessageIllustrations(container);
+  if (!exportMode) {
+    disposeReplacedCharts(previousStages);
+    if (fundMode) bindFundMarkdownInteractions(container);
+    bindReadingInteractions(container);
+    mountSvgBlocks(container);
+    void mountChartBlocks(container);
+  }
+  if (!streaming && container.hasAttribute('data-message-content')) bindTableCellTooltips(container);
+  if (!tailPaint) normalizeMessageLinks(container);
   const pending: Promise<void>[] = [];
-  if (container.querySelector('[data-unk-math]')) {
+  if (!tailPaint && container.querySelector('[data-unk-math]')) {
     const hydrateMath = (runtime: NonNullable<ReturnType<typeof mathRuntime.current>>) => {
       if (!isCurrent()) return;
       const byToken = new Map(expressions.map(item => [item.token, item]));
@@ -582,7 +603,8 @@ export function paintConversationMessage(article: HTMLElement, message: Rendered
   const galleryChanged = previous?.gallery !== gallery;
   const status = message.status || 'complete';
   const finished = previous?.status === 'streaming' && status === 'complete';
-  const hadCursor = finished && Boolean(article.querySelector('.streaming-cursor'));
+  const bodyContent = status === 'streaming' ? options.bodyContent ?? message.content : message.content;
+  const fadingCursor = finished && allowsMotion(article) && Boolean(article.querySelector('.streaming-cursor'));
   const newSources = Boolean(parts.sources && !cache.has('sources'));
   const newSuggestions = Boolean(parts.tryNext && parts.tryNext !== cache.get('tryNext')?.markup);
   const reserve = new Map();
@@ -607,18 +629,20 @@ export function paintConversationMessage(article: HTMLElement, message: Rendered
   const hasImageModel = Boolean(options.hasImageModel);
   const { pluginReplyId } = options;
   if (galleryChanged) replaceMessageIllustrations(content, gallery ? nodeFromMarkup(article.ownerDocument, gallery) : null);
-  if (galleryChanged || previous?.content !== message.content || previous?.status !== status || previous?.citationKey !== citationKey
+  if (galleryChanged || previous?.content !== bodyContent || previous?.status !== status || previous?.citationKey !== citationKey
     || previous?.hasImageModel !== hasImageModel || previous?.pluginReplyId !== pluginReplyId) {
-    renderMessageContent(content, message.content, status === 'streaming', {
+    renderMessageContent(content, bodyContent, status === 'streaming', {
       textOnly: Boolean(options.textOnly),
       fundMode: Boolean(message.fundMode),
       hasImageModel,
       citationContext,
       pluginReplyId,
+      fadingCursor,
     });
+    syncReplyTextEntrance(content, message);
   } else syncMessageDecorations(article);
-  articlePaints.set(article, { parts: cache, gallery, status, content: message.content, citationKey, hasImageModel, pluginReplyId });
-  if (finished) finishReplyMotion(article, hadCursor);
+  articlePaints.set(article, { parts: cache, gallery, status, content: bodyContent, citationKey, hasImageModel, pluginReplyId });
+  if (finished) finishReplyMotion(article);
   if (!previous || status !== 'complete') return;
 
   if (newSources) {
@@ -642,12 +666,14 @@ export function paintConversationMessage(article: HTMLElement, message: Rendered
 
 export function updateStreamingMessage({
   message,
+  bodyContent,
   frameActions,
   allowImageReference,
   article,
   messagesElement,
   conversationView,
   followToPage,
+  followBottom,
   showSuggestions = false,
   imageLayout,
   hasImageModel = false,
@@ -659,7 +685,7 @@ export function updateStreamingMessage({
     const position = captureViewPosition(conversationView, messagesElement);
     if (articlePaints.has(article)) {
       paintConversationMessage(article, message, { showSuggestions, frameActions, allowImageReference, imageLayout, hasImageModel, citationContext, pluginReplyId });
-      restoreViewPosition(conversationView, messagesElement, position, followToPage);
+      restoreViewPosition(conversationView, messagesElement, position, followToPage, followBottom);
       return true;
     }
     disposeChartsIn(article);
@@ -673,7 +699,7 @@ export function updateStreamingMessage({
       pluginReplyId,
     });
     (hydrateIcons as (root: ParentNode) => void)(rendered);
-    restoreViewPosition(conversationView, messagesElement, position, followToPage);
+    restoreViewPosition(conversationView, messagesElement, position, followToPage, followBottom);
     return true;
   }
   const position = captureViewPosition(conversationView, messagesElement);
@@ -681,15 +707,17 @@ export function updateStreamingMessage({
   const contentElement = article.querySelector<HTMLElement>('[data-message-content]');
   if (!contentElement) return false;
   const painted = articlePaints.get(article);
-  if (!painted || painted.content !== message.content) {
-    renderMessageContent(contentElement, message.content, true, {
+  const visibleContent = bodyContent ?? message.content;
+  if (!painted || painted.content !== visibleContent) {
+    renderMessageContent(contentElement, visibleContent, true, {
       fundMode: Boolean(message.fundMode),
       hasImageModel,
       citationContext,
     });
+    syncReplyTextEntrance(contentElement, message);
   }
-  if (painted) painted.content = message.content;
-  restoreViewPosition(conversationView, messagesElement, position, followToPage);
+  if (painted) painted.content = visibleContent;
+  restoreViewPosition(conversationView, messagesElement, position, followToPage, followBottom);
   return true;
 }
 

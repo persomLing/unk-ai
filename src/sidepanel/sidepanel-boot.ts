@@ -264,6 +264,10 @@ export interface SidepanelTeardown {
   disposeNextExploration(): unknown;
   conversationMotion: Disposable;
   sendMotion: Disposable;
+  pressGlow?: Disposable;
+  magneticPull?: Disposable;
+  menuGlider?: Disposable;
+  segmentedIndicators?: Disposable;
   readingCompanion: Disposable;
   contextUsageRefreshTimer?: TeardownTimer | null;
   welcomeView?: Disposable;
@@ -318,7 +322,7 @@ export interface SidepanelTeardown {
 
 export function disposeSidepanel({
   latestLayoutObserver, messagesElement, disposeChartsIn, disposeNextExploration, conversationMotion,
-  sendMotion, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,
+  sendMotion, pressGlow, magneticPull, menuGlider, segmentedIndicators, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,
   contextUsageTracker, composerAddMenu, promptOptimizer, slashCommands, tabMention, multiTabCompare, fundModeUi,
   videoNotesEntry, videoFrameActions, videoTimestampNavigation, pageCitationNavigator, skillLibraryView,
   skillLibrary, articleSelectionMenu, articleQuoteView, selectionChats, markSelectionChatsDisposed,
@@ -334,6 +338,10 @@ export function disposeSidepanel({
   disposeNextExploration();
   conversationMotion.dispose();
   sendMotion.dispose();
+  pressGlow?.dispose();
+  magneticPull?.dispose();
+  menuGlider?.dispose();
+  segmentedIndicators?.dispose();
   readingCompanion.dispose();
   clearTimeout(contextUsageRefreshTimer!);
   if (typeof welcomeView !== 'undefined') welcomeView.dispose();

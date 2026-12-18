@@ -187,11 +187,38 @@ function cleanText(value: unknown) {
     .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function normalizeStructuredLines(value: string): string {
+  return value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .split('\n')
+    .map(line => line.trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function cleanStructuredText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const formatted = value
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<h([1-6])\b[^>]*>/gi, (_match, level: string) => `\n\n${'#'.repeat(Number(level))} `)
+    .replace(/<\/h[1-6]\s*>/gi, '\n\n')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/li\s*>/gi, '\n')
+    .replace(/<\/t[dh]\s*>\s*<t[dh]\b[^>]*>/gi, ' | ')
+    .replace(/<\/?tr\b[^>]*>/gi, '\n')
+    .replace(/<br\b[^>]*\/?>/gi, '\n')
+    .replace(/<\/?(?:p|div|section|article|main|blockquote|pre|ul|ol|table|thead|tbody|tfoot|dl|dt|dd|hr|figure|figcaption|details|summary)\b[^>]*>/gi, '\n\n')
+    .replace(/<[^>]+>/g, ' ');
+  return normalizeStructuredLines(formatted);
+}
+
 function normalizedSource(item: SearchItem, sourceId: string, capturedAt: string): ToolSource | null {
   const url = publicResearchUrl(item?.url || item?.link || item?.href);
   if (!url) return null;
   const title = cleanText(item.title || item.name).slice(0, 200);
-  const content = cleanText(item.content);
+  const content = cleanStructuredText(item.content);
   const hasBody = content.length >= 80;
   const text = hasBody ? content : cleanText(item.snippet || item.summary || item.description || item.abstract || content || title);
   if (!text) return null;
@@ -502,7 +529,9 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     } else if (!verifiedRedirect && returnedUrl !== source.url) {
       throw error('ERR_RESEARCH_TOOL_SOURCE', '读取返回的来源地址变化，不能改绑原来源。');
     }
-    const text = cleanText(fetched?.content);
+    const text = fromPublicFallback
+      ? (typeof fetched?.content === 'string' ? normalizeStructuredLines(fetched.content) : '')
+      : cleanStructuredText(fetched?.content);
     if (text.length < 80) {
       if (source.userProvided) {
         return userLinkUnavailable('该网页未返回足够的可读取正文（可能是验证拦截页、登录页或依赖浏览器渲染的页面）。');

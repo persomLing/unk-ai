@@ -21,11 +21,32 @@ function textOf(value: string): string {
   return entities(value.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 
+function structuredTextOf(value: string): string {
+  const formatted = value
+    .replace(/<h([1-6])\b[^>]*>/gi, (_match, level: string) => `\n\n${'#'.repeat(Number(level))} `)
+    .replace(/<\/h[1-6]\s*>/gi, '\n\n')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/li\s*>/gi, '\n')
+    .replace(/<\/t[dh]\s*>\s*<t[dh]\b[^>]*>/gi, ' | ')
+    .replace(/<\/?tr\b[^>]*>/gi, '\n')
+    .replace(/<br\b[^>]*\/?>/gi, '\n')
+    .replace(/<\/?(?:p|div|section|article|main|blockquote|pre|ul|ol|table|thead|tbody|tfoot|dl|dt|dd|hr|figure|figcaption|details|summary)\b[^>]*>/gi, '\n\n')
+    .replace(/<[^>]*>/g, ' ');
+  return entities(formatted)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .split('\n')
+    .map(line => line.trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function pageOf(raw: string, type: string): { title: string; content: string } {
   if (type.includes('text/plain')) return { title: '', content: raw.trim() };
   const title = textOf(raw.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] || '').slice(0, 200);
   const inert = raw.replace(/<!--[\s\S]*?-->|<(head|script|style|nav|header|footer|form|aside|noscript|template|svg|canvas|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
-  return { title, content: textOf(inert) };
+  return { title, content: structuredTextOf(inert) };
 }
 
 /** Low-level public fallback: one model-selected query or page per call. It

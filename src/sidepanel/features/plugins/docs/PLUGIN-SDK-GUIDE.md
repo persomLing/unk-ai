@@ -1,9 +1,9 @@
 <!--
 UNK-AI-PLUGIN-SDK-GUIDE
-docVersion: 1.3.0
+docVersion: 1.5.0
 sdkApiVersion: 1
 minHostVersion: 0.20.15
-lastUpdated: 2026-12-15
+lastUpdated: 2026-12-18
 maintenance:
   1. 每次修改 src/types/plugin-sdk.ts、插件宿主能力配额、CSS 主题令牌或 ZIP 校验规则时，请同步更新本文件正文、头部 docVersion，并在文末 CHANGELOG 注释块及版本表格中追加一条变更记录。
   2. 同时同步更新 src/sidepanel/features/plugins/plugin-vite-sdk-guide.ts 中的 version / sdkApiVersion 元数据。
@@ -12,10 +12,10 @@ maintenance:
 
 # UNK AI 工作台插件开发技术文档
 
-- 文档版本：`v1.3.0`
+- 文档版本：`v1.5.0`
 - 插件 SDK 版本：`apiVersion = 1`
 - 适配宿主最低版本：`UNK AI 0.20.15`
-- 最后更新：`2026-12-15`
+- 最后更新：`2026-12-18`
 
 本文档是面向开发者与 AI 编码助手的独立规范。将本文档直接提供给 AI，即可在不读取 UNK AI 完整源码仓库的前提下，按严格契约设计、编写并打包可导入的工作台插件。
 
@@ -275,7 +275,7 @@ export default defineUnkPlugin({
 | 主题强调色 | `--unk-accent`、`--unk-accent-hover`、`--unk-accent-light`、`--unk-accent-soft`、`--unk-accent-glow`、`--unk-accent-fill`、`--unk-accent-fill-hover`、`--unk-accent-line`、`--unk-on-accent` |
 | 功能状态色 | `--unk-warm`、`--unk-warm-soft`、`--unk-warm-line`、`--unk-danger`、`--unk-danger-hover`、`--unk-danger-soft`、`--unk-danger-line`、`--unk-info` |
 | 字体与比例 | `--unk-font`、`--unk-display-font`、`--unk-mono-font`、`--unk-font-size`、`--unk-density` |
-| 圆角、阴影与动效 | `--unk-radius-xs`、`--unk-radius-sm`、`--unk-radius-md`、`--unk-radius-lg`、`--unk-radius-pill`、`--unk-shadow-xs`、`--unk-shadow-sm`、`--unk-shadow-md`、`--unk-transition` |
+| 圆角、阴影与动效 | `--unk-radius-xs`、`--unk-radius-sm`、`--unk-radius-md`、`--unk-radius-lg`、`--unk-radius-pill`、`--unk-shadow-xs`、`--unk-shadow-sm`、`--unk-shadow-md`、`--unk-motion-press`、`--unk-motion-tap`、`--unk-motion-panel`、`--unk-ease-out`、`--unk-transition` |
 
 ### 6.2 编写建议
 
@@ -286,6 +286,16 @@ export default defineUnkPlugin({
   - 等宽信息/版本号：字体使用 `var(--unk-mono-font)`。
 - 窄侧栏（常见 `320px`）优先使用单列网格与 `@container (min-width: ...)`，避免横向滚动溢出。
 - 仅在需要重绘 `<canvas>` 等非 CSS 图形时使用 `ctx.ui.getTheme()` / `ctx.ui.onThemeChange(...)`。
+
+### 6.3 按钮与交互动效强制规范
+
+- **统一动效令牌与曲线**：插件交互过渡统一使用 `var(--unk-transition)`、`var(--unk-motion-press)`（`50ms`）、`var(--unk-motion-tap)`（`85ms`）、`var(--unk-motion-panel)`（`140ms`）与单调减速曲线 `var(--unk-ease-out)`，禁止使用 `transition: all`、布局属性过渡（`width`/`height`/`padding`/`margin`）和慢起步或末尾过冲回弹曲线。
+- **热路径零同步重排与零重渲染**：禁止在悬停/点击热路径读取 `offsetWidth`、`getBoundingClientRect` 后立刻触发同步重排，禁止为常规控件引入 WebGL2、整树 DOM 截图或无休止的 `requestAnimationFrame` 循环。
+- **复用宿主触感与分段/菜单控件**：
+  - `.unk-plugin-root` 下的普通按钮及主按钮（`.button-primary` 或 `[data-variant="primary"]`）自动继承宿主按压缩放与落点内发光；其他自定义强调按钮可加 `data-press-glow` 复用落点内发光。
+  - 分段切换条统一使用容器类 `.unk-segmented`（或 `[data-segmented]`），子 `<button>` 通过 `aria-pressed="true"`、`aria-selected="true"` 或 `.is-active` 标记选中态，宿主会自动附着滑动底块指示器。
+  - 浮动选项菜单容器可加 `data-menu-glider` 复用宿主选项滑行高亮块。
+- **减弱动态兼容**：所有自定义脚本动效（WAAPI / 定时器动画）必须尊重 `ctx.ui.getTheme().reducedMotion` 或 `prefers-reduced-motion: reduce`。
 
 ---
 
@@ -491,6 +501,7 @@ export default defineUnkPlugin({
 
 | 文档版本 | 更新日期 | 适用 SDK | 主要变更 | 开发者与 AI 迁移建议 |
 | --- | --- | --- | --- | --- |
+| `v1.5.0` | `2026-12-18` | `apiVersion: 1` | 新增插件动效令牌（`--unk-motion-press/tap/panel`、`--unk-ease-out`）、主按钮按压缩放/落点内发光继承，以及宿主 `.unk-segmented` / `[data-segmented]` 分段滑块、`data-press-glow`、`data-menu-glider` 复用规范（第 6.3 节）。 | 开发插件时优先复用 `--unk-transition`、`.unk-segmented` 与 `data-menu-glider` / `data-press-glow`，禁止 `transition: all`、布局过渡与热路径同步重排。 |
 | `v1.4.0` | `2026-12-16` | `apiVersion: 1` | 新增兼容声明，按清单控制 `@`/`/compare` 多标签引用、提示词优化及 Skill 组合。旧清单缺省关闭多标签比较和 Skill 组合、开启提示词优化。 | 新插件模板显式设置 `multiTabCompare`、`promptOptimize` 与 `skills`。简介会作为最多 120 字的不可信背景提供给提示词优化模型。 |
 | `v1.3.0` | `2026-12-15` | `apiVersion: 1` | 新增 `packageFormat: 2` 预编译插件包（`manifest.json` + 自包含 `plugin.js` + 可选 `MANUAL.md`）、`plugins/installed.json` 免构建运行时加载器与官方插件市场（`persomLing/unk-ai-plugins`）检索/校验安装协议。 | 面向终端用户发布插件时使用 `unk-ai-plugins` 仓库的 esbuild 脚本打包为 `packageFormat: 2` ZIP 并同步 `registry.json`；本机联调可继续直接导入源码 ZIP。 |
 | `v1.2.0` | `2026-12-15` | `apiVersion: 1` | 新增独立外置插件开发与零侵入主仓库约束、三层测试流程，并在 `parsePluginZip` 与宿主边界测试中禁止插件包或 `src/plugins/<id>/` 包含 `tests/`、`__tests__/` 及 `*.test.*`/`*.spec.*`。 | 在外部独立仓库维护插件源码、测试与需求设计文档，打包 ZIP 时仅输出运行时文件与 `MANUAL.md`。 |
@@ -500,6 +511,10 @@ export default defineUnkPlugin({
 <!--
 ==============================================================================
 [CHANGELOG & AI DIFF NOTES - 供后续版本迭代时给开发者或 AI 快速核对]
+
+[v1.5.0] - 2026-12-18 (Min Host: UNK AI 0.20.17, SDK apiVersion: 1)
+- 新增 --unk-motion-press / --unk-motion-tap / --unk-motion-panel / --unk-ease-out 动效令牌，为 .unk-plugin-root 按钮补充按压缩放，为 .button-primary / [data-variant="primary"] 自动接通宿主按压内发光。
+- 新增宿主公共分段滑块控制（.unk-segmented / [data-segmented]）以及 [data-menu-glider] / [data-press-glow] 复用属性，并在第 6.3 节明确禁止 transition: all、布局过渡、同步重排与 WebGL2 控件渲染。
 
 [v1.3.0] - 2026-12-15 (Min Host: UNK AI 0.20.15, SDK apiVersion: 1)
 - 新增 packageFormat: 2 预编译运行包格式（manifest.json + 单文件 plugin.js + 可选 MANUAL.md），支持扩展目录内免编译加载与官方 GitHub 仓库（persomLing/unk-ai-plugins）在线搜索、SHA-256 校验安装与一键更新。

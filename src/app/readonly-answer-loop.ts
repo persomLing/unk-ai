@@ -12,7 +12,7 @@ import { createReadOnlyToolExecutor, MAX_READ_ONLY_SEARCHES, toolResultJson } fr
 
 const DEFAULT_BUDGET: LoopBudgetPolicy = Object.freeze({ maxToolRounds: 4, maxToolCalls: 6, maxSearches: MAX_READ_ONLY_SEARCHES,
   maxImages: PAGE_VISUAL_LIMIT, toolTimeMs: 45000 });
-const MAX_WEB_CONCURRENCY = 2;
+const MAX_WEB_CONCURRENCY = 4;
 const MAX_BATCH_CALLS = 12;
 const MAX_PROTOCOL_RETRIES = 5;
 const DSML_TAG = /<\/?\s*[|｜]\s*[|｜]?\s*DSML\s*[|｜]\s*[|｜]?\s*[^>]*>/gi;
@@ -126,7 +126,48 @@ function objectValue(value: ToolJson | undefined): value is ToolJsonObject {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function clippedText(text: string) { return text.slice(0, Math.max(160, Math.floor(text.length * 0.6))); }
+const OMIT_MARKER = '\n[... 已省略中间部分 ...]\n';
+
+function safeSliceStart(text: string, end: number): string {
+  if (end <= 0) return '';
+  if (end >= text.length) return text;
+  const code = text.charCodeAt(end - 1);
+  return code >= 0xd800 && code <= 0xdbff ? text.slice(0, end - 1) : text.slice(0, end);
+}
+
+function safeSliceEnd(text: string, length: number): string {
+  if (length <= 0) return '';
+  if (length >= text.length) return text;
+  const start = text.length - length;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff ? text.slice(start + 1) : text.slice(start);
+}
+
+function clippedText(text: string): string {
+  const target = Math.max(160, Math.floor(text.length * 0.6));
+  if (target < 300 || target >= text.length) return safeSliceStart(text, Math.min(target, text.length));
+  const markerStart = text.indexOf(OMIT_MARKER);
+  const headSource = markerStart >= 0 ? text.slice(0, markerStart) : text;
+  const tailSource = markerStart >= 0 ? text.slice(text.lastIndexOf(OMIT_MARKER) + OMIT_MARKER.length) : text;
+  const contentBudget = target - OMIT_MARKER.length;
+  const headBudget = Math.floor(contentBudget * 0.7);
+  const tailBudget = contentBudget - headBudget;
+  let head = safeSliceStart(headSource, Math.min(headBudget, headSource.length));
+  const headBreak = head.lastIndexOf('\n');
+  if (headBreak >= Math.max(80, Math.floor(head.length * 0.85))) head = head.slice(0, headBreak);
+  let tail = safeSliceEnd(tailSource, Math.min(tailBudget, tailSource.length));
+  const tailBreak = tail.indexOf('\n');
+  if (tailBreak >= 0 && tailBreak <= Math.floor(tail.length * 0.15) && tail.length - (tailBreak + 1) >= 40) {
+    tail = tail.slice(tailBreak + 1);
+  }
+  return `${head}${OMIT_MARKER}${tail}`;
+}
+
+function attachBudgetNotice(message: { content: string }, notice: string) {
+  const parsed = JSON.parse(message.content) as Record<string, unknown>;
+  parsed.budgetNotice = notice;
+  message.content = JSON.stringify(parsed);
+}
 
 export function shrinkReadOnlyToolResult(message: { content: string }) {
   const value = JSON.parse(message.content) as ToolExecutionOutcome;
@@ -264,10 +305,6 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
   const executor = createReadOnlyToolExecutor({ tools, context: { ...context, signal: run.signal, runId: run.runId, deadlineAt: run.deadlineAt },
     budget, now, recordDiagnostic });
   const history = structuredClone([...messages]);
-  const budgetMessage = { role: 'system', content: '' };
-  history.splice(history.findLastIndex(message => message.role === 'system') + 1, 0,
-    { role: 'system', content: readOnlyInstructions(instructions) }, budgetMessage);
-  insertReadOnlyReference(history, referenceData);
   const tokenBudget = inputTokenBudget(contextWindow, maxTokens);
   const maxImages = context.supportsVision ? Math.min(PAGE_VISUAL_LIMIT, budget.maxImages) : 0;
   const evidence = createReadOnlyEvidence({ maxImages, initialVisualContextSummary, onSources, onVisualEvidence });
@@ -280,11 +317,18 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
     return round >= budget.maxToolRounds ? [] : availableReadOnlyTools(tools, executor, evidence.remainingImages()).map(readOnlyToolSchema);
   }
 
+  const initialTools = toolsFor(0);
+  const initialBudget = initialTools.length
+    ? readOnlyBudgetNotice({ calls: executor.remainingCalls(), rounds: budget.maxToolRounds,
+      images: evidence.remainingImages(), searches: searchAvailable ? executor.remainingSearches() : undefined })
+    : FINAL_NOTICE;
+  history.splice(history.findLastIndex(message => message.role === 'system') + 1, 0,
+    { role: 'system', content: readOnlyInstructions(instructions) }, { role: 'system', content: initialBudget });
+  insertReadOnlyReference(history, referenceData);
+
   for (let round = 0; round <= budget.maxToolRounds; round++) {
     run.assertCurrent();
     const available = toolsFor(round);
-    budgetMessage.content = available.length ? readOnlyBudgetNotice({ calls: executor.remainingCalls(), rounds: budget.maxToolRounds - round,
-      images: evidence.remainingImages(), searches: searchAvailable ? executor.remainingSearches() : undefined }) : FINAL_NOTICE;
     fitToolContext(history, results, available, tokenBudget);
     evidence.syncSources();
     run.phase('waiting-model');
@@ -292,7 +336,14 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
     for (let attempt = 0; ; attempt++) {
       let attemptContent = '', attemptReasoning = '';
       const attemptTools = attempt > 0 && round > 0 ? [] : available;
-      if (!attemptTools.length) budgetMessage.content = FINAL_NOTICE;
+      if (!attemptTools.length && available.length) {
+        const last = results.at(-1);
+        if (last) {
+          attachBudgetNotice(last, FINAL_NOTICE);
+          fitToolContext(history, results, attemptTools, tokenBudget);
+          evidence.syncSources();
+        }
+      }
       const baseId = `${requestIdPrefix}page-answer-${round}`;
       const requestId = attempt ? `${baseId}-retry-${attempt}` : baseId;
       const stream = (prefix: string, previous: string, full: string, callback?: StreamCallback) => {
@@ -381,6 +432,18 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
       index = end;
     }
     const nextTools = toolsFor(round + 1);
+    const lastTool = batch.at(-1)?.message;
+    if (lastTool) {
+      const nextNotice = nextTools.length
+        ? readOnlyBudgetNotice({
+            calls: executor.remainingCalls(),
+            rounds: budget.maxToolRounds - (round + 1),
+            images: evidence.remainingImages(),
+            searches: searchAvailable ? executor.remainingSearches() : undefined,
+          })
+        : FINAL_NOTICE;
+      attachBudgetNotice(lastTool, nextNotice);
+    }
     fitToolContext(history, results, nextTools, tokenBudget);
     evidence.publish(history, batch, nextTools, tokenBudget);
   }

@@ -63,6 +63,10 @@
   --unk-shadow-xs: var(--shadow-xs);
   --unk-shadow-sm: var(--shadow-sm);
   --unk-shadow-md: var(--shadow-md);
+  --unk-motion-press: var(--motion-press);
+  --unk-motion-tap: var(--motion-tap);
+  --unk-motion-panel: var(--motion-panel);
+  --unk-ease-out: var(--ease-out);
   --unk-transition: var(--control-transition);
 }
 
@@ -89,12 +93,22 @@
   border-radius: var(--unk-radius-sm);
   background: var(--unk-surface);
   color: var(--unk-ink);
+  cursor: pointer;
+  touch-action: manipulation;
   transition: var(--unk-transition);
 }
 :where(.unk-plugin-root button:enabled:hover) {
   background: var(--unk-accent-soft);
   border-color: var(--unk-accent-line);
   color: var(--unk-accent);
+}
+:where(.unk-plugin-root button:enabled:active) {
+  transform: scale(0.97);
+  transition:
+    background-color var(--unk-motion-press) ease,
+    border-color var(--unk-motion-press) ease,
+    color var(--unk-motion-press) ease,
+    transform var(--unk-motion-press) var(--ease-press);
 }
 :where(.unk-plugin-root button:disabled) {
   opacity: .45;
@@ -105,6 +119,7 @@
   background: var(--unk-accent);
   color: var(--unk-on-accent);
   box-shadow: var(--unk-shadow-xs);
+  --press-glow-color: rgba(255, 255, 255, 0.24);
 }
 :where(.unk-plugin-root button:is(.button-primary, [data-variant="primary"]):enabled:hover) {
   border-color: transparent;

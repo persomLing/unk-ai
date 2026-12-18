@@ -21,17 +21,6 @@
   pointer-events: none;
 }
 .thinking-header:has(.thinking-toggle:not([hidden])) .reply-phase-exit { max-width: calc(100% - 34px); }
-.reply-cursor-exit {
-  position: absolute;
-  inset-block-start: 100%;
-  inset-inline-start: 2px;
-  width: 6px;
-  height: 14px;
-  border-radius: 1px;
-  background: var(--teal);
-  pointer-events: none;
-}
-
 .thinking-body { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; }
 .thinking-block.is-open .thinking-body { grid-template-rows: 1fr; opacity: 1; visibility: visible; }
 .thinking-clip { min-height: 0; overflow: clip; }

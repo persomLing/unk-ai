@@ -5,6 +5,7 @@ type ModelSwitcherOptions = { config: Parameters<typeof normalizeProviderConfig>
 import { includes, map } from 'lodash-es';
 import { normalizeProviderConfig } from '../../../utils/profiles.ts';
 import { $, escapeHtml } from '../../core/dom.ts';
+import { syncSlidingIndicator } from '../../core/sliding-indicator.ts';
 import { hydrateIcons, icon } from '../../icons.ts';
 
 const EFFORT_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -18,6 +19,15 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = Object.freeze({
 
 export function activeModel(config: Parameters<typeof normalizeProviderConfig>[0], selectedModelId?: string): ModelProfile | null {
   return selectModelOption(config, selectedModelId);
+}
+
+export function syncEffortIndicator(dropdown: ParentNode | null | undefined, animate = false): void {
+  if (!dropdown) return;
+  syncSlidingIndicator(
+    dropdown.querySelector<HTMLElement>('.dropdown-effort-pills'),
+    dropdown.querySelector<HTMLElement>('.effort-pill.is-active'),
+    { animate },
+  );
 }
 
 export function renderModelSwitcher({
@@ -78,26 +88,50 @@ export function renderModelSwitcher({
     }
   }
   if (dropdown) {
-    const modelItems = map(chatModels, (item) => {
-      const isActive = item.id === active?.id;
-      return `
-        <button type="button" class="dropdown-model-item ${isActive ? 'is-active' : ''}" role="option" aria-selected="${isActive}" data-model-id="${escapeHtml(item.id)}">
-          <div class="dropdown-model-info"><span class="dropdown-model-name">${escapeHtml(item.name)}</span>
-            <div class="dropdown-model-tags">
-              ${item.supportsReasoning ? '<span class="model-tag reasoning">思考</span>' : ''}
-              ${item.supportsVision ? '<span class="model-tag vision">视觉</span>' : ''}
-            </div>
-          </div>${isActive ? `<span class="dropdown-check">${icon('check')}</span>` : ''}
-        </button>`;
-    }).join('') || '<p class="dropdown-model-empty">请在设置中添加对话模型。</p>';
-    const effortHtml = active?.supportsReasoning
-      ? `<div class="dropdown-section"><span class="dropdown-section-title">思考强度</span><div class="dropdown-effort-pills">${
-        map(['default', ...efforts], (item) =>
-          `<button type="button" class="effort-pill ${selectedEffort === item ? 'is-active' : ''}" data-effort="${escapeHtml(item)}">${escapeHtml(EFFORT_LABELS[item] || item)}</button>`).join('')
-      }</div></div>`
-      : '';
-    dropdown.innerHTML = `<div class="dropdown-header"><span>选择模型</span><button type="button" class="dropdown-settings-link" id="dropdown-open-settings" title="管理模型"><i data-icon="settings"></i></button></div><div class="dropdown-model-list">${modelItems}</div>${effortHtml}`;
-    (hydrateIcons as (container: ParentNode) => void)(dropdown);
+    const modelIdsKey = chatModels.map(item => item.id).join(',');
+    const effortsKey = active?.supportsReasoning ? ['default', ...efforts].join(',') : '';
+    const activeId = active?.id ?? '';
+    if (
+      !dropdown.hidden &&
+      dropdown.dataset.renderedModelId === activeId &&
+      dropdown.dataset.renderedModels === modelIdsKey &&
+      dropdown.dataset.renderedEfforts === effortsKey &&
+      active?.supportsReasoning
+    ) {
+      for (const pill of dropdown.querySelectorAll<HTMLElement>('.effort-pill')) {
+        const isSelected = pill.dataset.effort === selectedEffort;
+        pill.classList.toggle('is-active', isSelected);
+        pill.setAttribute('aria-checked', String(isSelected));
+      }
+      syncEffortIndicator(dropdown, true);
+    } else {
+      const modelItems = map(chatModels, (item) => {
+        const isActive = item.id === active?.id;
+        return `
+          <button type="button" class="dropdown-model-item ${isActive ? 'is-active' : ''}" role="option" aria-selected="${isActive}" data-model-id="${escapeHtml(item.id)}">
+            <div class="dropdown-model-info"><span class="dropdown-model-name">${escapeHtml(item.name)}</span>
+              <div class="dropdown-model-tags">
+                ${item.supportsReasoning ? '<span class="model-tag reasoning">思考</span>' : ''}
+                ${item.supportsVision ? '<span class="model-tag vision">视觉</span>' : ''}
+              </div>
+            </div>${isActive ? `<span class="dropdown-check">${icon('check')}</span>` : ''}
+          </button>`;
+      }).join('') || '<p class="dropdown-model-empty">请在设置中添加对话模型。</p>';
+      const effortHtml = active?.supportsReasoning
+        ? `<div class="dropdown-section"><span class="dropdown-section-title">思考强度</span><div class="dropdown-effort-pills" role="radiogroup" aria-label="思考强度">${
+          map(['default', ...efforts], (item) => {
+            const isSelected = selectedEffort === item;
+            return `<button type="button" class="effort-pill ${isSelected ? 'is-active' : ''}" role="radio" aria-checked="${isSelected}" data-effort="${escapeHtml(item)}">${escapeHtml(EFFORT_LABELS[item] || item)}</button>`;
+          }).join('')
+        }</div></div>`
+        : '';
+      dropdown.innerHTML = `<div class="dropdown-header"><span>选择模型</span><button type="button" class="dropdown-settings-link" id="dropdown-open-settings" title="管理模型"><i data-icon="settings"></i></button></div><div class="dropdown-model-list">${modelItems}</div>${effortHtml}`;
+      dropdown.dataset.renderedModelId = activeId;
+      dropdown.dataset.renderedModels = modelIdsKey;
+      dropdown.dataset.renderedEfforts = effortsKey;
+      (hydrateIcons as (container: ParentNode) => void)(dropdown);
+      syncEffortIndicator(dropdown, false);
+    }
   }
   return { model: active, config: normalized };
 }
@@ -109,6 +143,11 @@ export function toggleModelDropdown(force?: boolean): void {
   const show = force !== undefined ? Boolean(force) : dropdown.hidden;
   dropdown.hidden = !show;
   trigger.setAttribute('aria-expanded', String(show));
+  if (show) {
+    dropdown.ownerDocument?.defaultView?.requestAnimationFrame?.(() => {
+      if (!dropdown.hidden) syncEffortIndicator(dropdown, false);
+    });
+  }
 }
 
 export function selectModelOption(config: Parameters<typeof normalizeProviderConfig>[0], modelId?: string): ModelProfile | null {

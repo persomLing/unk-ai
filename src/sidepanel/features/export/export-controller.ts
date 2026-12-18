@@ -2,6 +2,7 @@ import { icon } from '../../icons.ts';
 import { markdownToPlainText } from '../messages/copy-text.ts';
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { createExportSnapshot, selectExportSnapshot, exportSelectionIssue, exportFilename, recommendExportFormat } from './export-model.ts';
+import { syncSlidingIndicator } from '../../core/sliding-indicator.ts';
 
 
 import type { Conversation } from '../../../types/domain.ts';
@@ -99,6 +100,7 @@ export function createExportController({ document = globalThis.document, downloa
   const titleInput = find<HTMLInputElement>('[data-export-title]');
   const titleClear = find<HTMLButtonElement>('[data-export-title-clear]');
   let current: ExportSession | null = null;
+  let lastView: ExportView | null = null;
   let disposed = false;
   let previewVersion = 0;
   let observer: ResizeObserver | undefined;
@@ -169,6 +171,7 @@ export function createExportController({ document = globalThis.document, downloa
     const session = current;
     if (!session) return;
     current = null;
+    lastView = null;
     previewVersion++;
     session.controller.abort(new DOMException('已取消导出', 'AbortError'));
     if (dialog.open) dialog.close();
@@ -212,6 +215,14 @@ export function createExportController({ document = globalThis.document, downloa
     dialog.showModal();
     refresh();
     all.focus();
+    dialog.ownerDocument.defaultView?.requestAnimationFrame?.(() => {
+      if (!dialog.open || !current) return;
+      syncSlidingIndicator(
+        dialog.querySelector<HTMLElement>('.export-tabs'),
+        dialog.querySelector<HTMLElement>(`[data-export-view="${current.view}"]`),
+        { animate: false },
+      );
+    });
   }
   async function preview() {
     const session = current;
@@ -249,6 +260,13 @@ export function createExportController({ document = globalThis.document, downloa
       button.setAttribute('aria-selected', String(selected));
       button.tabIndex = selected ? 0 : -1;
     }
+    const animate = lastView !== null && lastView !== view;
+    lastView = view;
+    syncSlidingIndicator(
+      dialog.querySelector<HTMLElement>('.export-tabs'),
+      dialog.querySelector<HTMLElement>(`[data-export-view="${view}"]`),
+      { animate },
+    );
     find('#export-select-panel').hidden = view !== 'selection';
     find('#export-preview-panel').hidden = view !== 'preview';
     if (view === 'preview') void preview();

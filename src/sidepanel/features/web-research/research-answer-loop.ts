@@ -92,6 +92,49 @@ export function researchContextReserve(options?: InitialResearchOptions) {
   return estimateRequestTokens(initialResearchContext(options)).used - 3 + 64;
 }
 
+const OMIT_MARKER = '\n[... 已省略中间部分 ...]\n';
+
+function safeSliceStart(text: string, end: number): string {
+  if (end <= 0) return '';
+  if (end >= text.length) return text;
+  const code = text.charCodeAt(end - 1);
+  return code >= 0xd800 && code <= 0xdbff ? text.slice(0, end - 1) : text.slice(0, end);
+}
+
+function safeSliceEnd(text: string, length: number): string {
+  if (length <= 0) return '';
+  if (length >= text.length) return text;
+  const start = text.length - length;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff ? text.slice(start + 1) : text.slice(start);
+}
+
+function clippedText(text: string): string {
+  const target = Math.max(160, Math.floor(text.length * 0.6));
+  if (target < 300 || target >= text.length) return safeSliceStart(text, Math.min(target, text.length));
+  const markerStart = text.indexOf(OMIT_MARKER);
+  const headSource = markerStart >= 0 ? text.slice(0, markerStart) : text;
+  const tailSource = markerStart >= 0 ? text.slice(text.lastIndexOf(OMIT_MARKER) + OMIT_MARKER.length) : text;
+  const contentBudget = target - OMIT_MARKER.length;
+  const headBudget = Math.floor(contentBudget * 0.7);
+  const tailBudget = contentBudget - headBudget;
+  let head = safeSliceStart(headSource, Math.min(headBudget, headSource.length));
+  const headBreak = head.lastIndexOf('\n');
+  if (headBreak >= Math.max(80, Math.floor(head.length * 0.85))) head = head.slice(0, headBreak);
+  let tail = safeSliceEnd(tailSource, Math.min(tailBudget, tailSource.length));
+  const tailBreak = tail.indexOf('\n');
+  if (tailBreak >= 0 && tailBreak <= Math.floor(tail.length * 0.15) && tail.length - (tailBreak + 1) >= 40) {
+    tail = tail.slice(tailBreak + 1);
+  }
+  return `${head}${OMIT_MARKER}${tail}`;
+}
+
+function attachBudgetNotice(message: { content: string }, notice: string) {
+  const parsed = JSON.parse(message.content) as Record<string, unknown>;
+  parsed.budgetNotice = notice;
+  message.content = JSON.stringify(parsed);
+}
+
 // Keep every tool call/result pair intact. Only external text is reduced, with
 // explicit truncation; the question, page evidence and native reasoning remain.
 function fitToolContext(messages: TokenMessage[], tools: ToolSchema[], budget: number) {
@@ -107,7 +150,7 @@ function fitToolContext(messages: TokenMessage[], tools: ToolSchema[], budget: n
       }
     }
     if (!largest) throw new Error('工具往返资料超过模型上下文容量，请减少输入或扩大上下文设置。');
-    largest.source.text = largest.source.text.slice(0, Math.max(160, Math.floor(largest.source.text.length * 0.6)));
+    largest.source.text = clippedText(largest.source.text);
     largest.source.truncated = true;
     largest.value.truncated = true;
     largest.message.content = JSON.stringify(largest.value);
@@ -136,23 +179,26 @@ export async function runResearchAnswer({ connection, run, messages, createTools
   try { session = createTools({ connection, signal: toolController.signal, deadlineAt: run.deadlineAt, fetchEnabled, seedUrls: fetchEnabled ? userUrls : [], now }); }
   catch (error) { run.signal.removeEventListener('abort', cancel); throw error; }
   const history = structuredClone(messages);
-  const budgetStatus = { role: 'system', content: '' };
-  const seeded = typeof session.seededSources === 'function' ? session.seededSources() : [];
-  history.splice(history.findLastIndex(message => message.role === 'system') + 1, 0,
-    initialResearchContext({ fetchEnabled, now: now(), seededSources: seeded }).messages[0]!, budgetStatus);
   const budget = inputTokenBudget(contextWindow, maxTokens);
   let content = '', reasoning = '', callsUsed = 0, searchesUsed = 0, remainingToolMs = TOOL_BUDGET_MS;
   const sources = new Map<string, ReadEvidence>();
   const operations = new Set<string>();
   let forceFinal = false;
   let protocolRetries = 0;
+  let lastToolMessage: { role: 'tool'; tool_call_id: string; content: string } | null = null;
+  const availableToolsFor = (usedSearches: number) => session.tools.filter(tool => usedSearches < MAX_SEARCHES || tool.function.name !== 'web_search');
+  const seeded = typeof session.seededSources === 'function' ? session.seededSources() : [];
+  const initialAvailable = availableToolsFor(searchesUsed);
+  const initialExhausted = !initialAvailable.length;
+  history.splice(history.findLastIndex(message => message.role === 'system') + 1, 0,
+    initialResearchContext({ fetchEnabled, now: now(), seededSources: seeded }).messages[0]!,
+    { role: 'system', content: budgetInstructions(callsUsed, searchesUsed, 0, initialExhausted) });
   try {
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
       run.assertCurrent();
-      const available = session.tools.filter(tool => searchesUsed < MAX_SEARCHES || tool.function.name !== 'web_search');
+      const available = availableToolsFor(searchesUsed);
       const exhausted = forceFinal || round === MAX_TOOL_ROUNDS || callsUsed >= MAX_TOOL_CALLS || remainingToolMs <= 0 || !available.length;
       const tools = exhausted ? [] : available;
-      budgetStatus.content = budgetInstructions(callsUsed, searchesUsed, round, exhausted);
       fitToolContext(history, tools, budget);
       for (const message of history) {
         if (message.role !== 'tool') continue;
@@ -173,7 +219,7 @@ export async function runResearchAnswer({ connection, run, messages, createTools
         const retryForceFinal = attempt > 0 && (exhausted || sources.size > 0);
         const attemptTools = retryForceFinal ? [] : tools;
         if (retryForceFinal) {
-          budgetStatus.content = budgetInstructions(callsUsed, searchesUsed, round, true);
+          if (lastToolMessage) attachBudgetNotice(lastToolMessage, budgetInstructions(callsUsed, searchesUsed, round, true));
           fitToolContext(history, attemptTools, budget);
         }
         let attemptContent = '';
@@ -275,7 +321,13 @@ export async function runResearchAnswer({ connection, run, messages, createTools
         run.assertCurrent();
         for (let offset = 0; offset < results.length; offset++) {
           const value = batch[offset]!.budgetReason ? budgetResult(batch[offset]!.budgetReason!, callsUsed, searchesUsed) : results[offset]!;
-          history.push({ role: 'tool', tool_call_id: batch[offset]!.call.id, content: JSON.stringify(value) });
+          const toolMessage: { role: 'tool'; tool_call_id: string; content: string } = {
+            role: 'tool',
+            tool_call_id: batch[offset]!.call.id,
+            content: JSON.stringify(value),
+          };
+          history.push(toolMessage);
+          lastToolMessage = toolMessage;
           for (const source of [...(value.sources || []), ...(value.source ? [value.source] : [])]) {
             const evidence = readEvidenceFor(source);
             if (!evidence) continue;
@@ -287,6 +339,11 @@ export async function runResearchAnswer({ connection, run, messages, createTools
           }
         }
         onSources?.([...sources.values()]);
+      }
+      const nextAvailable = availableToolsFor(searchesUsed);
+      const nextExhausted = forceFinal || round + 1 === MAX_TOOL_ROUNDS || callsUsed >= MAX_TOOL_CALLS || remainingToolMs <= 0 || !nextAvailable.length;
+      if (lastToolMessage) {
+        attachBudgetNotice(lastToolMessage, budgetInstructions(callsUsed, searchesUsed, round + 1, nextExhausted));
       }
     }
     throw new Error('工具循环未返回完整回答。');

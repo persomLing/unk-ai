@@ -10,6 +10,7 @@ import { transitionReplyPhase } from './reply-motion.ts';
 
 function phaseOf(message: ActivityMessage, thinking: Thinking, now: number): Phase | null {
   const progress = replyActivity(message, now);
+  if (progress?.phase === 'answering' && message.content?.trim() && !thinking.visible) return null;
   if (progress && thinking.active && thinking.elapsedSeconds) {
     return { ...(progress as Phase), details: ` · ${formatElapsedSeconds(thinking.elapsedSeconds)}…` };
   }
@@ -29,9 +30,17 @@ function isWorking({ phase }: Pick<Phase, "phase">): boolean {
   return Boolean(phase && phase !== 'answering');
 }
 
+function thinkingPreviewText(reasoning: string | undefined, active: boolean): string {
+  // Keep the preview DOM bounded. CSS clips this tail to the last two visual lines.
+  return active && reasoning
+    ? reasoning.trimEnd().slice(-480).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '').trimStart()
+    : '';
+}
+
 function rowMarkup(message: ActivityMessage, thinking: Thinking, phase: Phase): string {
   const expanded = thinking.visible && thinking.expanded;
   const cursor = thinking.active ? '<span class="thinking-cursor" aria-hidden="true"></span>' : '';
+  const preview = thinkingPreviewText(message.reasoning, thinking.active);
   return `<div class="thinking-block${expanded ? ' is-open' : ''}${isWorking(phase) ? ' is-working' : ''}" data-reply-activity>
     <div class="thinking-header" title="${escapeHtml(phase.label + phase.details)}">
       ${phaseMarkup(phase)}
@@ -39,6 +48,7 @@ function rowMarkup(message: ActivityMessage, thinking: Thinking, phase: Phase): 
         <span class="thinking-chevron">${icon('chevron-down')}</span>
       </button>
     </div>
+    <div class="thinking-preview" aria-hidden="true"${preview ? '' : ' hidden'}><span data-thinking-preview-text>${escapeHtml(preview)}</span></div>
     <div class="thinking-body"${expanded ? '' : ' inert'}><div class="thinking-clip"><div class="thinking-content"><span class="thinking-reason-text" data-thinking-text>${escapeHtml(message.reasoning || '')}</span>${cursor}</div></div></div>
   </div>`;
 }
@@ -60,6 +70,22 @@ function setText(node: Node | null, value: string): void {
   if (node && node.textContent !== value) node.textContent = value;
 }
 
+function updateThinkingText(node: Element | null, value: string): void {
+  const text = node?.firstChild;
+  if (!(text instanceof Text) || text !== node?.lastChild) {
+    setText(node, value);
+    return;
+  }
+  const previous = text.data;
+  if (value === previous) return;
+  if (value.startsWith(previous)) {
+    // Appending at the end preserves selection endpoints inside the existing text.
+    text.appendData(value.slice(previous.length));
+  } else {
+    text.data = value;
+  }
+}
+
 export function updateReplyActivity(article: Element, message: ActivityMessage, now = Date.now()): void {
   setText(article.querySelector('[data-message-elapsed]'), replyElapsedLabel(message, now));
   const activity = article.querySelector('.message-activity')!;
@@ -72,6 +98,8 @@ export function updateReplyActivity(article: Element, message: ActivityMessage, 
   }
   if (!block) {
     activity.insertAdjacentHTML('afterbegin', rowMarkup(message, thinking, phase));
+    // HTML parsing normalizes line endings before the first streaming delta.
+    updateThinkingText(activity.querySelector('[data-thinking-text]'), message.reasoning || '');
     return;
   }
 
@@ -92,7 +120,13 @@ export function updateReplyActivity(article: Element, message: ActivityMessage, 
   button.hidden = !thinking.visible;
   const expanded = thinking.visible && thinking.expanded;
   if (button.getAttribute('aria-expanded') !== String(expanded)) setThinkingExpanded(button, expanded);
-  setText(block.querySelector('[data-thinking-text]'), message.reasoning || '');
+  updateThinkingText(block.querySelector('[data-thinking-text]'), message.reasoning || '');
+  const preview = block.querySelector<HTMLElement>('.thinking-preview')!;
+  const previewText = thinkingPreviewText(message.reasoning, thinking.active);
+  // Activity is updated before the answer body, so no painted paragraph shifts on exit.
+  const hidePreview = !previewText;
+  if (preview.hidden !== hidePreview) preview.hidden = hidePreview;
+  setText(preview.firstElementChild, previewText);
   const cursor = block.querySelector('.thinking-cursor');
   if (thinking.active && !cursor) {
     block.querySelector('.thinking-content')!.insertAdjacentHTML('beforeend', '<span class="thinking-cursor" aria-hidden="true"></span>');
