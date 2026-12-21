@@ -874,7 +874,7 @@ export function createPluginManagerView({
       clearData.className = 'button button-secondary';
       clearData.textContent = '清除插件数据';
       clearData.addEventListener('click', () => {
-        if (globalThis.confirm(`清除「${name}」在本机保存的偏好和所有会话的插件草稿？已保存的对话和图片会保留。`)) {
+        if (globalThis.confirm(`清除「${name}」在本机保存的偏好、所有会话的插件草稿和工作台记录？`)) {
           void change();
         }
       }, { signal });
@@ -1000,7 +1000,7 @@ export function createPluginManagerView({
         const allGranted = value.grants.length === manifest.permissions.length
           && manifest.permissions.every(permission => value.grants.includes(permission));
         if (restoreDefaults) restoreDefaults.disabled = allGranted;
-        if (clearData) clearData.disabled = !usage.usedBytes && !usage.corrupted;
+        if (clearData) clearData.disabled = !usage.usedBytes && !usage.recordBytes && !usage.corrupted;
         meta.textContent = formatPluginPermissionsSummary(value.grants.length, manifest.permissions.length, usage);
         syncDeleteConfirm();
         card.disabled = false;
@@ -1019,7 +1019,7 @@ export function createPluginManagerView({
       try {
         if (mutate) await store.configure(manifest, mutate);
         else await store.scoped(id, signal).clear();
-        report(mutate ? `${name}设置已保存。` : `${name}偏好和草稿已清除，历史对话和成图已保留。`);
+        report(mutate ? `${name}设置已保存。` : `${name}本机偏好、草稿和工作台记录已清除。`);
       } catch (err) {
         report(`操作未完成。${(err as Error).message}`, true);
       } finally {

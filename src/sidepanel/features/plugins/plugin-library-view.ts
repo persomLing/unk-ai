@@ -447,7 +447,7 @@ export function createPluginLibraryView({
       clearBtn.className = 'button';
       clearBtn.dataset.pluginAction = 'clear-cache';
       clearBtn.textContent = '清除缓存';
-      if (!usage.usedBytes && !usage.corrupted) {
+      if (!usage.usedBytes && !usage.recordBytes && !usage.corrupted) {
         clearBtn.disabled = true;
         clearBtn.dataset.staticDisabled = 'true';
       }
@@ -977,7 +977,7 @@ export function createPluginLibraryView({
     }
 
     if (action === 'clear-cache') {
-      if (!globalThis.confirm(`清除「${item.name}」的本机偏好和草稿缓存？（源码和历史对话会保留）`)) return;
+      if (!globalThis.confirm(`清除「${item.name}」的本机偏好、草稿和工作台记录？`)) return;
       void run(operation, async () => {
         await store.scoped(item.id, operation.signal).clear();
         assertCurrent(operation);

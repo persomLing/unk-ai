@@ -149,6 +149,8 @@ my-plugin-repo/
 | `image-generation` | 调用生图模型 | `image.generate`、`image.edit` |
 | `research` | 联网检索公开资料 | `research.search`、`research.fetchSource` |
 | `storage` | 保存本机偏好和会话草稿 | `storage` 下全部读写与草稿接口 |
+| `records` | 保存较大的本机工作台数据 | `records.load`、`records.save` |
+| `document-read` | 解析用户选择的本机文档 | `documents.read` |
 | `download` | 下载文件 | `archive.createZip`、`export.downloadFile` |
 | `save-image` | 将图片附到本工作台的回答 | `image.attachToReply` |
 
@@ -251,6 +253,9 @@ export default defineUnkPlugin({
 ### 5.7 `ctx.storage`（隔离偏好与会话草稿，需 `storage`）
 
 - 底层通过插件专属键 `unkPluginData:<id>` 按键串行与 Web Lock 写入，`5s` 超时，**偏好与所有会话草稿合计上限 `64 KiB`（`65,536` 字节）**。
+- 较大的 Workbench 记录可声明 `records` 权限，调用 `ctx.records.load(signal?)` 取得当前记录和版本标识。用 `ctx.records.save(revision, value, signal?)` 更新，首次写入使用 `null`。宿主在 IndexedDB 事务内核对版本并限制单插件 JSON 记录为 4 MiB。插件中心的清空与卸载会清理该记录。
+- 声明 `document-read` 后可使用 `ctx.documents.read(file, signal?)` 本机解析用户选中的 TXT、PDF 或 DOCX。结果包含正文、截断标记及可见的 PDF 页数。无法提取正文的扫描 PDF 会报错。
+- `ctx.model.describe()` 返回当前模型及服务来源，省略认证和端点路径。获得用户对目的地的授权后可将这两个字段作为 `expectedDestination` 传入模型请求。宿主在发起请求前重新核验。
 - 偏好接口：`get(key)`、`set(key, value)`、`remove(key)`、`clear()`、`usage()`、`listKeys()`；合法键名匹配 `/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/`。
 - 草稿使用 `getDraft()`、`saveDraft(value, { expected }?)` 和 `removeDraft({ expected }?)`，支持用 `{ expected }` 避免覆盖预览后已变化的草稿。新对话建会话前在当前工作台内存中暂存，单份上限为 64 KiB。首轮建会话时，宿主在原有插件存储配额内将草稿转存到对应会话。已有目标草稿或超出配额时，暂存草稿留在当前工作台。退出工作台、切换会话或关闭侧栏会清除未转存的草稿。
 

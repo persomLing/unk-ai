@@ -8,7 +8,7 @@ import { PLUGIN_DATA_LIMIT_BYTES } from './plugin-store.ts';
 import type { createPluginImageSaver } from './plugin-image-save.ts';
 import { canPluginAttachToReply } from './plugin-image-save.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
-import { prepareImageDataUrl } from '../../../utils/attachments.ts';
+import { prepareAttachment, prepareImageDataUrl } from '../../../utils/attachments.ts';
 import { IMAGE_MODEL_REQUIRED, IMAGE_TURN_TIMEOUT_MS } from '../../../utils/image-generation-command.ts';
 import { assertPageTarget, requireBoundPageTarget } from '../../../utils/page-target.ts';
 import { createResearchToolSession } from '../web-research/research-tools.ts';
@@ -43,6 +43,9 @@ export interface PluginPorts {
 }
 
 type ImageRequest = Parameters<PluginActiveContext['image']['generate']>[0];
+function modelOrigin(profile: RequestProfile) {
+  try { return new URL(profile.endpointUrl).origin; } catch { return ''; }
+}
 type PluginHost = {
   context: PluginActiveContext;
   snapshot(): PluginSnapshot;
@@ -256,6 +259,8 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
     const signal = signalFor(30000, input.signal);
     const profile = ports.profileFor();
     if (!profile?.model) throw new Error('请先选择对话模型。');
+    if (input.expectedDestination && (input.expectedDestination.model !== (profile.remoteModel || profile.model)
+      || input.expectedDestination.origin !== modelOrigin(profile))) throw new Error('模型服务已变更，请重新核对发送范围。');
     const { messages, temperature = 0, maxTokens = 1000 } = input;
     if (!Array.isArray(messages) || !messages.length || messages.length > 24 || !Number.isSafeInteger(maxTokens) || maxTokens < 1
       || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) throw new Error('工作台请求参数无效。');
@@ -436,11 +441,17 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
       async get(key) { check('storage'); return storage.get(key); },
       async set(key, value) { check('storage'); await storage.set(key, value); },
       async remove(key) { check('storage'); await storage.remove(key); },
-      async clear() { check('storage'); stagedDraft = undefined; await storage.clear(); },
+      async clear() { check('storage'); stagedDraft = undefined; await storage.clearPreferences(); },
       usage: () => { check('storage'); return storage.usage(); },
       listKeys: () => { check('storage'); return storage.listKeys(); },
     },
     model: {
+      describe() {
+        check('model');
+        const profile = ports.profileFor();
+        if (!profile?.model) return null;
+        return { model: profile.remoteModel || profile.model, origin: modelOrigin(profile) };
+      },
       getCapabilities() {
         check();
         const p = allowed.has('model') ? ports.profileFor() : null;
@@ -449,6 +460,23 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
       },
       completeText: input => textRequest(input),
       streamText: (input, callback) => textRequest(input, callback),
+    },
+    records: {
+      load(external) { check('records'); return storage.loadRecords(signalFor(5000, external)); },
+      save(expected, value, external) { check('records'); return storage.saveRecords(expected, value, signalFor(5000, external)); },
+    },
+    documents: {
+      async read(file, external) {
+        check('document-read');
+        const signal = signalFor(20000, external);
+        if (!(file instanceof File) || !/\.(?:txt|pdf|docx)$/i.test(file.name)) {
+          throw new Error('请选择 TXT、PDF 或 DOCX 文档。');
+        }
+        const item = await awaitWithAbort(prepareAttachment(file, 'document'), signal);
+        signal.throwIfAborted();
+        if (item.type !== 'document' || !item.text.trim()) throw new Error('文档没有可读取的文字。');
+        return { text: item.text, truncated: item.truncated, pages: item.pages, pagesRead: item.pagesRead };
+      },
     },
     image: {
       generate: input => observe('model', () => imageRequest(input)),

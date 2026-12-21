@@ -1,6 +1,7 @@
 import type { PluginManifest, PluginPermission, PluginStorageUsage } from '../../../types/plugin-sdk.ts';
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { validPluginId } from './plugin-context.ts';
+import { createPluginRecordStore, PLUGIN_RECORD_LIMIT } from './plugin-record-store.ts';
 
 export type PluginSettings = {
   version: 1;
@@ -77,6 +78,7 @@ export function readPluginSettings(m: PluginManifest, raw: unknown): PluginSetti
 }
 
 export function createPluginStore(storage: Storage, locks?: Pick<LockManager, 'request'>) {
+  const records = createPluginRecordStore();
   const bound = <T>(pending: Promise<T>, signal?: AbortSignal) =>
     awaitWithTimeout(pending, { timeoutMs: 5000, signal, message: '插件存储超时，请重新核对。' });
   const queues = new Map<string, Promise<unknown>>();
@@ -143,18 +145,26 @@ export function createPluginStore(storage: Storage, locks?: Pick<LockManager, 'r
     if (!validPluginId(id)) throw new Error('插件标识无效。');
     const name = dataKey(id);
     const raw = (await bound(storage.get(name)))[name];
-    return summarizeStoredData(raw);
+    const usage = summarizeStoredData(raw);
+    const recordBytes = await records.bytes(id, AbortSignal.timeout(5000));
+    return recordBytes ? { ...usage, recordBytes, recordMaxBytes: PLUGIN_RECORD_LIMIT } : usage;
   }
   function scoped(id: string, owner: AbortSignal) {
     if (!validPluginId(id)) throw new Error('插件标识无效。');
     const name = dataKey(id);
-    function access(key: string, action: 'read' | 'set' | 'remove' | 'clear', value?: unknown, verifyDraft?: () => void,
+    function clear(includeRecords: boolean) {
+      const signal = AbortSignal.any([owner, AbortSignal.timeout(5000)]);
+      return serial(name, signal, async () => {
+        await storage.remove(name);
+        if (includeRecords) await records.clear(id, signal);
+      });
+    }
+    function access(key: string, action: 'read' | 'set' | 'remove', value?: unknown, verifyDraft?: () => void,
       condition?: { expected: unknown }) {
       if (!verifyDraft && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(key)) throw new Error('插件存储键无效。');
       const signal = AbortSignal.any([owner, AbortSignal.timeout(5000)]);
       return serial(name, signal, async () => {
         verifyDraft?.();
-        if (action === 'clear') { await storage.remove(name); return; }
         const raw = (await storage.get(name))[name];
         signal.throwIfAborted();
         verifyDraft?.();
@@ -179,9 +189,13 @@ export function createPluginStore(storage: Storage, locks?: Pick<LockManager, 'r
       draft: (ownerKey: string, verify: () => void, action: 'read' | 'set' | 'remove', value?: unknown, condition?: { expected: unknown }) =>
         access('draft:' + ownerKey, action, structuredClone(value), verify, structuredClone(condition)),
       get: (key: string) => access(key, 'read'),
+      loadRecords: (signal: AbortSignal) => records.load(id, AbortSignal.any([owner, signal])),
+      saveRecords: (expected: string | null, value: unknown, signal: AbortSignal) =>
+        serial(name, signal, async () => records.save(id, expected, value, AbortSignal.any([owner, signal]))),
       async set(key: string, value: unknown) { await access(key, 'set', structuredClone(value)); },
       async remove(key: string) { await access(key, 'remove'); },
-      async clear() { await access('all', 'clear'); },
+      clearPreferences: () => clear(false),
+      clear: () => clear(true),
       usage: (): Promise<PluginStorageUsage> => {
         const signal = AbortSignal.any([owner, AbortSignal.timeout(5000)]);
         return serial(name, signal, async () => summarizeStoredData((await storage.get(name))[name]));

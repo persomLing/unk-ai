@@ -5,11 +5,11 @@ export type RemovedPlugin = { entry: PluginEntry; removedAt: number };
 
 export function removalPrompt(name: string, bundled: boolean, origin?: 'bundled' | 'runtime' | 'disk-source'): string {
   if (origin === 'runtime') {
-    return '确认卸载「' + name + '」？将清除本机设置与草稿，并从扩展目录移除插件文件，历史对话和成图会保留。';
+    return '确认卸载「' + name + '」？将清除本机设置、草稿和工作台记录，并从扩展目录移除插件文件。';
   }
   return bundled
-    ? '确认删除「' + name + '」？将立即停用并清除设置和草稿。2 天内可恢复插件并按默认权限启用，无法恢复草稿与偏好。源码、历史对话和成图会保留。'
-    : '确认删除未加载插件「' + name + '」？将清除设置与缓存。如果已有目录写权限，还会删除对应的源码目录。';
+    ? '确认删除「' + name + '」？将立即停用并清除设置、草稿和工作台记录。2 天内可按默认权限恢复插件。'
+    : '确认删除未加载插件「' + name + '」？将清除设置、草稿和工作台记录。如果已有目录写权限，还会删除对应的源码目录。';
 }
 
 /** One timer per view. Refresh at the next displayed hour or expiry, with the

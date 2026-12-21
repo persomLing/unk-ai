@@ -78,10 +78,13 @@ export function pluginStatusLabel(status: ManagedPluginStatus): string {
 
 export function formatPluginStorageText(usage: PluginStorageUsage, emptyText = '暂无缓存'): string {
   if (usage.corrupted) return '本机数据版本不兼容，已保留原数据';
-  if (!usage.usedBytes) return emptyText;
+  const records = usage.recordBytes
+    ? `记录 ${Math.max(0.1, usage.recordBytes / 1024).toFixed(1)} / ${Math.round((usage.recordMaxBytes ?? 0) / 1024)} KiB`
+    : '';
+  if (!usage.usedBytes) return records || emptyText;
   const usedKiB = Math.max(0.1, usage.usedBytes / 1024).toFixed(1);
   const maxKiB = Math.round(usage.maxBytes / 1024);
-  return `已用 ${usedKiB} / ${maxKiB} KiB${usage.draftCount > 0 ? ` · ${usage.draftCount} 份草稿` : ''}`;
+  return `已用 ${usedKiB} / ${maxKiB} KiB${usage.draftCount > 0 ? ` · ${usage.draftCount} 份草稿` : ''}${records ? ` · ${records}` : ''}`;
 }
 
 export function formatPluginPermissionsSummary(granted: number, total: number, usage: PluginStorageUsage): string {

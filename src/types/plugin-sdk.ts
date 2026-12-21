@@ -9,6 +9,8 @@ export const PLUGIN_PERMISSIONS = {
   'image-generation': '调用生图模型',
   research: '联网检索公开资料',
   storage: '保存本机偏好和会话草稿',
+  records: '保存较大的本机工作台数据',
+  'document-read': '解析用户选择的本机文档',
   download: '下载文件',
   'save-image': '将图片附到本工作台的回答',
 } as const;
@@ -55,6 +57,7 @@ export type PluginTextInput = {
   imageAssetIds?: readonly string[];
   maxTokens?: number;
   temperature?: number;
+  expectedDestination?: { model: string; origin: string };
   signal?: AbortSignal;
 };
 export type PluginPageFigure = { key: string; label: string };
@@ -74,6 +77,8 @@ export type PluginStorageUsage = {
   readonly maxBytes: number;
   readonly draftCount: number;
   readonly preferenceCount: number;
+  readonly recordBytes?: number;
+  readonly recordMaxBytes?: number;
   readonly corrupted?: boolean;
 };
 export interface PluginActiveContext extends PluginInstalledContext {
@@ -101,6 +106,7 @@ export interface PluginActiveContext extends PluginInstalledContext {
   };
   readonly model: {
     getCapabilities(): { chat: boolean; vision: boolean; image: boolean; contextLength: number };
+    describe(): { model: string; origin: string } | null;
     completeText(input: PluginTextInput): Promise<string>;
     streamText(input: PluginTextInput, onDelta: (chunk: string) => void): Promise<string>;
   };
@@ -138,6 +144,13 @@ export interface PluginActiveContext extends PluginInstalledContext {
     clear(): Promise<void>;
     usage(): Promise<PluginStorageUsage>;
     listKeys(): Promise<string[]>;
+  };
+  readonly records: {
+    load(signal?: AbortSignal): Promise<{ revision: string; value: unknown } | null>;
+    save(expectedRevision: string | null, value: unknown, signal?: AbortSignal): Promise<string>;
+  };
+  readonly documents: {
+    read(file: File, signal?: AbortSignal): Promise<{ text: string; truncated: boolean; pages?: number; pagesRead?: number }>;
   };
   readonly archive: {
     createZip(entries: readonly { path: string; blob: Blob }[], signal?: AbortSignal): Promise<Blob>;
