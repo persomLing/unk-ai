@@ -11,6 +11,7 @@ export const PLUGIN_PERMISSIONS = {
   storage: '保存本机偏好和会话草稿',
   records: '保存较大的本机工作台数据',
   'document-read': '解析用户选择的本机文档',
+  'page-control': '在当前已绑定标签页内观察和执行页面交互',
   download: '下载文件',
   'save-image': '将图片附到本工作台的回答',
 } as const;
@@ -62,6 +63,55 @@ export type PluginTextInput = {
 };
 export type PluginPageFigure = { key: string; label: string };
 export type PluginReadableTab = { key: string; title: string; origin: string };
+export interface PluginDomItem {
+  ref: string;
+  tag: string;
+  role: string;
+  text: string;
+  classes: string;
+  href?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  visible: boolean;
+  rect: { x: number; y: number; w: number; h: number };
+  attrs: Record<string, string>;
+}
+export interface PluginDomContainerSample {
+  selector: string;
+  count: number;
+  sampleClass: string;
+  sampleText: string;
+}
+export interface PluginPageSnapshot {
+  snapshotId: string;
+  tabKey: string;
+  url: string;
+  title: string;
+  text: string;
+  flags: { captcha: boolean; login: boolean; payment: boolean };
+  items: PluginDomItem[];
+  containers: PluginDomContainerSample[];
+  capturedAt: number;
+}
+export interface PluginBrowserTarget {
+  ref?: string;
+  selector?: string;
+  textContains?: string;
+  contextRef?: string;
+  input?: { ref: string; value: string };
+}
+export interface PluginBrowserSession {
+  bindCurrentTab(signal?: AbortSignal, expectedOrigin?: string): Promise<{ tabKey: string; url: string; title: string; origin: string }>;
+  releaseTab(tabKey: string): Promise<void>;
+  captureRegion(tabKey: string, snapshotId: string, ref: string, signal?: AbortSignal): Promise<PluginImage>;
+  focusTab(tabKey: string, signal?: AbortSignal): Promise<void>;
+  observe(tabKey: string, options?: { selector?: string; includeStructure?: boolean; signal?: AbortSignal }): Promise<PluginPageSnapshot>;
+  click(tabKey: string, target: PluginBrowserTarget, signal?: AbortSignal): Promise<{ ok: boolean; url: string; message?: string }>;
+  type(tabKey: string, target: PluginBrowserTarget, text: string, options?: { clear?: boolean; pressEnter?: boolean; signal?: AbortSignal }): Promise<{ ok: boolean; message?: string }>;
+  scroll(tabKey: string, options: { ref?: string; selector?: string; deltaY: number; signal?: AbortSignal }): Promise<{ ok: boolean; scrollTop: number; maxScrollTop: number }>;
+  checkTakeover(tabKey: string, signal?: AbortSignal): Promise<{ tookOver: boolean }>;
+  resetTakeover(tabKey: string, signal?: AbortSignal): Promise<void>;
+}
 export type PluginSource = { sourceId: string; title: string; url: string; text: string; readStatus: string; truncated: boolean; capturedAt: string };
 export type PluginThemeSnapshot = {
   readonly mode: 'light' | 'dark';
@@ -119,6 +169,7 @@ export interface PluginActiveContext extends PluginInstalledContext {
       title: string; url: string; text: string; truncated: boolean;
     }>;
   };
+  readonly tabControl: PluginBrowserSession;
   readonly image: {
     generate(input: ImageInput): Promise<PluginImage>;
     edit(input: ImageInput & { referenceAssetId: string }): Promise<PluginImage>;

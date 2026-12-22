@@ -158,7 +158,7 @@ async function decodeSegment(init: ArrayBuffer, buffer: ArrayBuffer, media: Vide
   } finally { (previous as VideoFrame | null)?.close(); if (decoder.state !== 'closed') decoder.close(); }
 }
 
-function createFrameSampler(durationMs: number, { still = false } = {}): SampleFrame {
+export function createFrameSampler(durationMs: number, { still = false } = {}): SampleFrame {
   const canvas = document.createElement('canvas'), hashCanvas = document.createElement('canvas');
   hashCanvas.width = 132; hashCanvas.height = 96;
   const pixels = hashCanvas.getContext('2d', { willReadFrequently: true });

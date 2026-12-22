@@ -62,13 +62,15 @@ function sameEvidence(request: VideoRequest, result: VideoTranscript) {
     return;
   }
   if (Boolean(request.frameFallback) !== (result.track.kind === 'visual') || (request.frameFallback
-    && (request.frameOffer!.video.cid !== result.video.cid || request.frameOffer!.video.duration !== result.video.duration))) {
+    && (request.frameOffer!.video.duration !== result.video.duration || (result.video.platform === 'youtube'
+      ? request.frameOffer!.video.platform !== 'youtube' || request.frameOffer!.video.videoId !== result.video.videoId
+      : request.frameOffer!.video.cid !== result.video.cid)))) {
     throw videoError('VIDEO_CONTEXT_MISMATCH', '识别资料与本轮原视频不一致，请重新选择来源。');
   }
 }
 
 const ownerKey = ({ conversationId, turnId, userId }: RefShape = {}) => JSON.stringify([conversationId, turnId, userId]);
-const offerKey = (offer: UnavailableVideo) => JSON.stringify([offer.target, offer.video.bvid, offer.video.aid, offer.video.cid,
+const offerKey = (offer: UnavailableVideo) => JSON.stringify([offer.target, offer.video.platform === 'youtube' ? offer.video.videoId : offer.video.bvid, offer.video.aid, offer.video.cid,
   offer.video.part, offer.video.duration, offer.capturedAt]);
 const retryMissing = () => videoError('VIDEO_SCAN_CHECKPOINT_MISSING', '没有可复用的画面资料。请在原无字幕提示中重新确认扫描。');
 
@@ -129,7 +131,7 @@ export function createVideoNotesCommand({ readTranscript, scanVideo, now = Date.
       run.assertCurrent();
       if (scan.status !== 'complete') {
         checkpoint.store(run.ref, fixed.frameOffer!, scan, run.signal);
-        const reason = scan.status === 'interrupted' ? 'B 站页面已离开或连接已中断'
+        const reason = scan.status === 'interrupted' ? '视频页面已离开或连接已中断'
           : scan.status === 'limited' ? '已达到本次扫描的下载上限' : '扫描等待超时';
         const content = `${videoHeading(fixed.frameOffer!)}\n\n${reason}。已扫描到 ${videoTimestamp(scan.scannedMs)}，保留 ${scan!.frames.length} 帧，尚未请求模型。`
           + '\n\n扫描进度仅保留在当前侧栏，关闭侧栏后不能续扫。';
@@ -204,11 +206,14 @@ export function createVideoNotesCommand({ readTranscript, scanVideo, now = Date.
       if (result) sameEvidence(fixed, result);
       else if (fixed.frameFallback) return prepareFrames(fixed, { run, allowPageRead, ...options });
       else if (fixed.explicitTarget) {
+        const youtubeHost = fixed.youtubeHost && allowPageRead() ? fixed.youtubeHost : undefined;
         const raw = await awaitWithAbort(readTranscript!(structuredClone(fixed.target), {
           signal: run.signal, deadlineAt: run.deadlineAt, ...run.ref, explicit: true,
           ...(fixed.parts ? { parts: fixed.parts } : {}),
+          ...(youtubeHost ? { youtubeHost } : {}),
         }), run.signal);
         run.assertCurrent();
+        if (youtubeHost && !allowPageRead()) throw new DOMException('页面读取已关闭。', 'AbortError');
         if (raw?.kind === 'invalid-parts') {
           return {
             request: fixed,

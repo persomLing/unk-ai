@@ -9,7 +9,7 @@ type VideoDraftPlan = { parts: number[]; explicitUrl: boolean; pillHint: string 
   | { ok: true; warning: false; mode: 'single' | 'merge' | 'queue'; explicitParts: boolean; items: DraftItem[] }
 );
 
-import { hasVideoTranscript, parseVideoUrl, videoPageUrl } from './video-request.ts';
+import { hasVideoTranscript, parseVideoUrl, videoPageUrl, videoTarget } from './video-request.ts';
 
 export const VIDEO_MULTI_MERGE_LIMIT = 5;
 export const VIDEO_MULTI_QUEUE_LIMIT = 10;
@@ -18,6 +18,7 @@ const MAX_SAFE_PART = 99999;
 const MAX_EXPAND_PARTS = 50;
 
 const BILIBILI_URL_RE = /https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/(?:BV[a-zA-Z0-9]{10}|av[1-9]\d*)(?:\/?(?:\?[^\s)）\]】"'<>]*)?)?/i;
+const YOUTUBE_URL_RE = /https?:\/\/(?:(?:(?:www|m)\.)?youtube\.com|youtu\.be)\/[^\s)）\]】"'<>，。；！？、]*/i;
 const QUEUE_INTENT_RE = /(?:依次|逐集|逐节|逐个|分集|分别|各自|每集(?:单独|分别|各)?|一集一集|挨个|按顺序(?:整理|总结|生成|分别)?|分别整理|分别总结|单独整理|单独总结)/;
 const NON_EPISODE_UNIT_SUFFIX = String.raw`(?!\s*(?:分钟|分(?!集)|秒|小时|时|字|个|条|点|句|步|行|天|年|月|日|%|％|元|块)|\.\d)`;
 const RANGE_RE = new RegExp(
@@ -57,6 +58,7 @@ function normalizedUrl(raw: unknown) {
 }
 
 function canonicalVideoUrl(parsed: ParsedVideo, part: number) {
+  if (parsed.platform === 'youtube') return videoPageUrl(parsed);
   if (parsed.bvid) return videoPageUrl({ bvid: parsed.bvid, part });
   return `https://www.bilibili.com/video/av${parsed.aid}/?p=${part}`;
 }
@@ -150,6 +152,9 @@ export function isSplitVideoQueueItem(message: Pick<Message, 'content' | 'displa
 export function editableVideoDraft(message: Pick<Message, 'content' | 'displayContent'>, request: VideoRequest | undefined,
   attachments: readonly Attachment[] | undefined) {
   if (!request?.target || request.rejectionReason || hasVideoTranscript(attachments)) return null;
+  if (request.youtubeHost && YOUTUBE_URL_RE.test(message.displayContent || '')) {
+    return { target: structuredClone(request.youtubeHost), illustration: request.illustration };
+  }
   return {
     target: structuredClone(request.target), illustration: request.illustration,
     ...(request.explicitTarget ? { explicitTarget: true as const } : {}),
@@ -162,12 +167,19 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
   splitQueueItem = false }: DraftOptions = {}): VideoDraftPlan {
   const raw = String(text ?? '');
   const trimmed = raw.trim();
-  const urlMatch = raw.match(BILIBILI_URL_RE);
+  const youtubeLinks = [...raw.matchAll(new RegExp(YOUTUBE_URL_RE, 'gi'))];
+  const biliLink = raw.match(BILIBILI_URL_RE);
+  if (youtubeLinks.length > 1 || (youtubeLinks.length && biliLink)) {
+    return { ok: false, warning: true, mode: 'merge', parts: [], explicitUrl: true,
+      fallbackTarget: baseTarget, pillHint: '请保留一个视频链接',
+      rejectionReason: 'YouTube 笔记每次整理一个视频，请分别发送链接。' };
+  }
+  const urlMatch = youtubeLinks[0] || biliLink;
   const explicitUrl = urlMatch ? normalizedUrl(urlMatch[0]) : '';
   const explicitParsed = explicitUrl ? parseVideoUrl(explicitUrl) : null;
   const baseUrl = String(baseTarget?.url || '');
   const baseParsed = baseUrl ? parseVideoUrl(baseUrl) : null;
-  const parsedVideo = explicitParsed || baseParsed;
+  const parsedVideo = explicitUrl ? explicitParsed : baseParsed;
 
   const textWithoutUrl = urlMatch
     ? (raw.slice(0, urlMatch.index) + ' ' + raw.slice(urlMatch.index! + urlMatch[0].length)).trim()
@@ -187,8 +199,27 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
       parts: [],
       explicitUrl: Boolean(explicitUrl),
       fallbackTarget: baseTarget || null,
-      pillHint: '未识别到 B 站视频 · 请粘贴 B 站链接',
-      rejectionReason: '当前未定位到有效的 B 站视频，请打开 B 站视频页或在输入框粘贴 B 站视频链接后再试。',
+      pillHint: '未识别到视频 · 请粘贴 B 站或 YouTube 视频链接',
+      rejectionReason: '请打开 B 站或 YouTube 视频页，或在视频笔记模式下粘贴完整的单个视频链接。',
+    };
+  }
+
+  if (parsedVideo.platform === 'youtube') {
+    const explicit = Boolean(explicitParsed || explicitTarget);
+    const target = explicitParsed ? buildTarget(baseTarget, parsedVideo, 1, false) : baseTarget!;
+    const mode = explicit && illustration === 'frame' ? 'off' : illustration;
+    const scope = explicit ? '指定链接' : '当前视频';
+    const youtubeHost = explicitParsed && !explicitTarget && baseParsed?.platform === 'youtube' && baseTarget
+      ? videoTarget(baseTarget) : undefined;
+    return {
+      ok: true, warning: false, mode: 'single', parts: [1], explicitParts: false, explicitUrl: Boolean(explicitParsed),
+      pillHint: `YouTube · ${scope} · 字幕笔记${mode === 'frame' ? ' · 截帧（临时静音播放，可能留下观看记录）' : explicit && illustration === 'frame' ? ' · 请打开视频页后截帧' : modeSuffix}`,
+      items: [{
+        text: textWithoutUrl || VIDEO_NOTES_DEFAULT_TEXT,
+        displayContent: trimmed || VIDEO_NOTES_DEFAULT_TEXT,
+        pageCommand: { kind: 'video-notes', version: 1, target, illustration: mode,
+          ...(explicit ? { explicitTarget: true } : {}), ...(youtubeHost ? { youtubeHost } : {}) },
+      }],
     };
   }
 

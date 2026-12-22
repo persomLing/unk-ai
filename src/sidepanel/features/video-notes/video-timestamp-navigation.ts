@@ -78,6 +78,10 @@ export function createVideoTimestampNavigation({ root, getConversation, getPlayb
     const page = getPlaybackTarget();
     const matchingPage = page && matchesVideoPage(page.url, source!.video);
     if (action === 'seek' && !matchingPage) {
+      if (source!.video.platform === 'youtube') {
+        onNotice('请先点击笔记标题回到对应的 YouTube 视频，再点击时间码。');
+        return true;
+      }
       onNotice((multi ? '请先打开原视频并切到第 ' : '请先点击笔记标题，回到这个视频的第 ') + source!.video.part + ' 集，再调整播放进度。'); return true;
     }
     const target = { ...(matchingPage ? page : source!.target) };

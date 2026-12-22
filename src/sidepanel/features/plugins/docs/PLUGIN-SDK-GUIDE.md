@@ -144,6 +144,7 @@ my-plugin-repo/
 | --- | --- | --- |
 | `page-read` | 读取当前网页 | `page.readCurrentPage`、`page.listFigures`、`page.captureFigure`、`page.captureViewport` |
 | `tab-read` | 读取所选标签页的主体图 | `page.listReadableTabs`、传入 `tabKey` 的跨标签页 `page.listFigures` / `page.captureFigure` |
+| `page-control` | 在当前已绑定标签页内观察和执行页面交互 | `tabControl.bindCurrentTab`、`observe`、`click`、`type`、`scroll`、`focusTab` |
 | `vision` | 向视觉模型发送选定的图片 | `model.completeText` / `model.streamText` 中传入 `imageAssetIds` |
 | `model` | 使用辅助对话模型 | `model.completeText`、`model.streamText` |
 | `image-generation` | 调用生图模型 | `image.generate`、`image.edit` |
@@ -153,6 +154,8 @@ my-plugin-repo/
 | `document-read` | 解析用户选择的本机文档 | `documents.read` |
 | `download` | 下载文件 | `archive.createZip`、`export.downloadFile` |
 | `save-image` | 将图片附到本工作台的回答 | `image.attachToReply` |
+
+页面控制依赖当前侧栏连接和标签页许可。关闭侧栏、切换到其他活动标签或刷新文档后，重新核对目标。每次观察后使用新快照中的元素引用。已提交的点击超时后需要用户核实结果。
 
 说明：用户可在「设置 → 插件中心」随时停用插件或关闭其中某几项权限；真实可用权限取「清单声明 ∩ 用户当前授权」，无权限调用会抛出中文错误提示。未声明 `storage` / `download` 等权限时 `capabilities` 对应项为 `false`。
 

@@ -44,5 +44,6 @@ export function rewoundCommandHint(record: RewoundCommand | null | undefined, ha
   if (!video) return '视频笔记 · 原视频地址不可用';
   const mode = { off: '', frame: ' · 截帧', generate: ' · 生图' }[request.illustration as 'off' | 'frame' | 'generate'];
   const evidence = request.frameFallback ? (hasTranscript ? '使用已识别画面' : '未保存画面识别资料') : (hasTranscript ? '使用原视频字幕' : '读取原视频字幕');
+  if (video.platform === 'youtube') return `视频笔记 · YouTube${mode} · ${evidence}`;
   return `视频笔记 · P${video.part}${mode || ''} · ${evidence}`;
 }

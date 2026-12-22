@@ -9,6 +9,7 @@ import { createRegenerateAction } from '../history/history-message-actions.ts';
 import { rewoundCommandForDraft } from '../messages/rewound-command.ts';
 import { isReadablePageUrl } from '../page-reading/page-control-state.ts';
 import { needsPageQuestionChoice } from '../page-reading/page-question-choice.ts';
+import { parseVideoUrl } from '../video-notes/video-request.ts';
 import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.ts';
 import { VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
@@ -97,7 +98,8 @@ export function createComposerSubmission({ state, pastedText, summarizePage, get
         });
       }
       if (plan.items[0]?.pageCommand?.illustration === 'frame') {
-        toast('笔记完成后会独立取帧，你可以继续观看。', 'info');
+        toast(parseVideoUrl(plan.items[0].pageCommand.target?.url)?.platform === 'youtube'
+          ? '笔记完成后会在临时静音标签页截帧，可能留下 YouTube 观看记录。' : '笔记完成后会独立取帧，你可以继续观看。', 'info');
       }
       const firstPromise = conversations.sendMessage(plan.items[0]!.text, {
         pageCommand: plan.items[0]!.pageCommand,

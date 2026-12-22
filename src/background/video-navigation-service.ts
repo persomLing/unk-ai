@@ -17,7 +17,7 @@ interface NavigationJob {
 interface NavigationOptions { chrome?: NavigationApi; timeoutMs?: number; ioTimeoutMs?: number; captureTimeoutMs?: number; captureIoTimeoutMs?: number }
 type NavigationError = { code?: string; name?: string; message?: string };
 type NavigationInput = { type?: string; requestId?: string; deadlineAt?: number };
-type PlayerState = { outcome: string; url?: string; bvid?: string; cid?: number; startMs?: number };
+type PlayerState = { outcome: string; url?: string; videoId?: string; bvid?: string; cid?: number; startMs?: number };
 type CaptureResult = ({ ok: true; dataUrl: string; width: number; height: number; currentTime: number; blackFrame: boolean; reason?: never }
   | { ok: false; reason?: string }) & { restored?: boolean };
 
@@ -26,6 +26,8 @@ import { assertPageTarget } from '../utils/page-target.ts';
 import { videoError, videoPageUrl, videoTarget } from '../sidepanel/features/video-notes/video-request.ts';
 import { VIDEO_NAVIGATION_PORT, VIDEO_NAVIGATION_TIMEOUT_MS, VIDEO_CAPTURE_TIMEOUT_MS, videoNavigationToken,
   captureVideoNavigation, matchesVideoPage, validVideoCapture } from '../sidepanel/features/video-notes/video-navigation-request.ts';
+import { isYouTubeFramePage } from '../sidepanel/features/video-notes/video-scan-protocol.ts';
+import { seekYouTubeVideo } from '../sidepanel/features/video-notes/youtube-player.ts';
 import { seekBilibiliVideo, captureBilibiliFrame } from '../sidepanel/features/video-notes/bilibili-player.ts';
 
 const uncertain = () => videoError('VIDEO_NAVIGATION_UNCERTAIN', '无法确认视频定位结果，请先核对播放器位置；不会自动重复定位。');
@@ -94,24 +96,33 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
     }
     job.windowId = tab.windowId;
     const live = { tabId: tab.id, url: tab.url! };
-    const input = { expectedUrl: live.url, bvid: video.bvid, cid: video.cid, part: video.part,
-      duration: video.duration, startMs, deadlineAt: job.deadlineAt };
-    const observed = await wait(job, () => api.scripting.executeScript({
-      target: { tabId: live.tabId, frameIds: [0] }, world: 'MAIN', injectImmediately: true,
-      func: seekBilibiliVideo, args: [{ ...input, inspectOnly: true }],
-    }));
+    const execute = async (documentId?: string) => {
+      const injection = {
+        target: { tabId: live.tabId, ...(documentId ? { documentIds: [documentId] } : { frameIds: [0] }) },
+        world: 'MAIN' as const, injectImmediately: true,
+      };
+      const input = { expectedUrl: live.url, duration: video.duration, startMs: startMs!,
+        deadlineAt: job.deadlineAt, inspectOnly: !documentId };
+      if (video.platform === 'youtube') {
+        return api.scripting.executeScript({ ...injection, func: seekYouTubeVideo, args: [{ ...input, videoId: video.videoId }] });
+      }
+      return api.scripting.executeScript({ ...injection, func: seekBilibiliVideo,
+        args: [{ ...input, bvid: video.bvid, cid: video.cid, part: video.part }] });
+    };
+    const observed = await wait(job, () => execute());
     const frame = observed?.find(entry => entry.frameId === 0);
     assertPlayer(frame?.result as PlayerState | undefined, 'ready');
     const bound = videoTarget({ ...live, url: (frame!.result as PlayerState).url, documentId: frame!.documentId }, { documentRequired: true }) as NavigationTarget & { documentId: string };
     assertPageTarget(live, bound);
-    if ((frame!.result as PlayerState).bvid !== video.bvid || (frame!.result as PlayerState).cid !== video.cid) throw pageChanged();
+    const player = frame!.result as PlayerState;
+    if (video.platform === 'youtube') {
+      assertPageTarget(target, bound);
+      if (player.videoId !== video.videoId) throw pageChanged();
+    } else if (player.bvid !== video.bvid || player.cid !== video.cid) throw pageChanged();
     job.target = bound;
     let result: PlayerState | undefined;
     try {
-      const frames = await effect(job, () => api.scripting.executeScript({
-        target: { tabId: bound.tabId, documentIds: [bound.documentId] }, world: 'MAIN', injectImmediately: true,
-        func: seekBilibiliVideo, args: [input],
-      }));
+      const frames = await effect(job, () => execute(bound.documentId));
       result = frames?.find(entry => entry.frameId === 0 && entry.documentId === bound.documentId)?.result as PlayerState | undefined;
     } catch (error) { if (missingDocument(error as NavigationError)) throw pageChanged(); throw error; }
     assertPlayer(result, 'seeked');
@@ -131,6 +142,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
     job.windowId = tab.windowId;
     const live = { tabId: tab.id, url: tab.url! };
     assertPageTarget({ tabId: target.tabId, url: target.url }, live);
+    if (video.platform !== 'bilibili') throw pageChanged();
     const input = { expectedUrl: live.url, bvid: video.bvid, cid: video.cid, part: video.part,
       duration: video.duration, startMs, deadlineAt: job.deadlineAt };
     const observed = await wait(job, () => api.scripting.executeScript({
@@ -170,11 +182,13 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
   }
   async function open(job: NavigationJob) {
     const { target, video } = job.request;
-    const tabs = await wait(job, () => api.tabs.query({ url: [
+    const tabs = await wait(job, () => api.tabs.query({ url: video.platform === 'youtube' ? [
+      'https://*.youtube.com/*', 'https://youtu.be/*',
+    ] : [
       'https://www.bilibili.com/video/*', 'https://bilibili.com/video/*', 'https://m.bilibili.com/video/*',
     ] }));
     const candidates = (Array.isArray(tabs) ? tabs : []).filter(tab => Number.isInteger(tab.id)
-      && matchesVideoPage(tab.pendingUrl || tab.url, video));
+      && !isYouTubeFramePage(tab.pendingUrl || tab.url || '') && matchesVideoPage(tab.pendingUrl || tab.url, video));
     const existing = candidates.find(tab => tab.id === target.tabId) || candidates.find(tab => tab.active) || candidates[0];
     if (!existing) {
       const opened = await effect(job, () => api.tabs.create({ url: videoPageUrl(video), active: true }));
@@ -213,7 +227,7 @@ export function createVideoNavigationService({ chrome: api = globalThis.chrome,
         const capMs = fixed.action === 'capture' ? captureTimeoutMs : timeoutMs;
         job = { request: fixed, controller: new AbortController(), effects: 0, finished: false, keys: new Set(),
           deadlineAt: Math.min(Date.now() + capMs, Number.isFinite(request.deadlineAt) ? request.deadlineAt! : 0) };
-        acquire(job, fixed.action === 'open' ? 'video:' + fixed.video.bvid + ':' + fixed.video.part : 'tab:' + fixed.target.tabId);
+        acquire(job, fixed.action === 'open' ? 'video:' + videoPageUrl(fixed.video) : 'tab:' + fixed.target.tabId);
         job.timer = setTimeout(() => job!.controller.abort(uncertain()), Math.max(1, job.deadlineAt - Date.now()));
         void awaitWithAbort(fixed.action === 'seek' ? seek(job) : fixed.action === 'capture' ? capture(job) : open(job), job.controller.signal).then(result => {
           check(job!); port.postMessage({ requestId: request.requestId, result });

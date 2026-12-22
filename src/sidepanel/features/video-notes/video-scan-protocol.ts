@@ -1,4 +1,4 @@
-import type { VideoIdentity, VideoTarget, VideoUnavailableReason } from './video-request.ts';
+import type { BiliIdentity, VideoTarget, VideoUnavailableReason } from './video-request.ts';
 import type { VideoNavigationInput, VideoNavigation } from './video-navigation-request.ts';
 
 export type VideoStillInput = Omit<VideoNavigationInput, 'action'> & { runId?: string };
@@ -21,9 +21,19 @@ type DashResponse = { code: number; data?: { is_preview?: boolean; drm_tech_type
 import { videoError } from './video-request.ts';
 import { captureVideoNavigation } from './video-navigation-request.ts';
 
+export type YouTubeFrameMedia = { platform: 'youtube'; videoId: string; url: string; quality: 1; width?: number; height?: number };
+export function isYouTubeFramePage(url: string, videoId?: string): boolean {
+  const match = /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})#unk-ai-frames-[a-f0-9-]{36}$/.exec(url);
+  return Boolean(match && (!videoId || match[1] === videoId));
+}
+
 export const VIDEO_SCAN_PORT = 'unk-ai-video-scan';
 export const VIDEO_DECODER_PORT = 'unk-ai-video-decoder';
 export const VIDEO_STILL_TIMEOUT_MS = 25000;
+// A fresh YouTube player can have a pre-roll. Wait for normal playback, never seek an ad.
+export const YOUTUBE_PLAYER_WAIT_MS = 120000;
+export const stillTimeoutMs = (platform: VideoStillInput['video']['platform']) =>
+  VIDEO_STILL_TIMEOUT_MS + (platform === 'youtube' ? YOUTUBE_PLAYER_WAIT_MS : 0);
 export const FRAME_TIME_TOLERANCE_MS = 350;
 export const FRAME_SCAN = Object.freeze({ stepMs: 1000, maxFrames: 240, maxEdge: 1280, maxImageChars: 224 * 1024,
   maxSegmentBytes: 8 * 1024 * 1024, maxIndexBytes: 256 * 1024, maxDownloadBytes: 192 * 1024 * 1024,
@@ -35,8 +45,8 @@ export const canScanFrames = (reason: unknown): reason is Exclude<VideoUnavailab
 export const isScanCursor = (value: number | undefined, limit: number): value is number => Number.isSafeInteger(value) && value! >= 0 && value! <= limit;
 
 export function captureVideoStillRequest(input: unknown): VideoStillRequest {
-  const { target, video, startMs, conversationId, turnId, messageId } = captureVideoNavigation({ ...input as VideoStillInput, action: 'capture' });
-  if (!target.documentId || !isScanToken((input as VideoStillInput).runId)) throw videoError('VIDEO_SCAN_INVALID', '视频截帧的来源无效。');
+  const { target, video, startMs, conversationId, turnId, messageId } = captureVideoNavigation({ ...input as VideoStillInput, action: 'seek' });
+  if (!target.documentId || target.documentId.startsWith('explicit:') || !isScanToken((input as VideoStillInput).runId)) throw videoError('VIDEO_SCAN_INVALID', '视频截帧的来源无效。');
   return { version: 1, target: target as VideoStillRequest['target'], video, startMs: startMs!, conversationId, turnId, messageId, runId: (input as VideoStillInput).runId! };
 }
 
@@ -84,7 +94,7 @@ function byteRange(value: unknown) {
   return end! >= start! ? { start: start!, end: end! } : null;
 }
 
-export function selectBilibiliDash(response: unknown, video: VideoIdentity, quality?: number) {
+export function selectBilibiliDash(response: unknown, video: BiliIdentity, quality?: number) {
   const data = (response as DashResponse | undefined)?.data;
   if ([-101, -102, -403, 62002, 62004].includes((response as DashResponse | undefined)?.code!) || data?.is_preview || data?.drm_tech_type || data?.dash?.drm_tech_type) {
     throw videoError('VIDEO_SCAN_ACCESS_DENIED', '当前视频仅提供预览、需要访问权限或使用加密流，未扫描画面。');

@@ -7,6 +7,7 @@ import type { PageReadActivity } from './page-read-state.ts';
 import { normalizePageContext } from '../../../utils/reading-context.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
 import { rewoundCommandForDraft, rewoundCommandHint } from '../messages/rewound-command.ts';
+import { parseVideoUrl } from '../video-notes/video-request.ts';
 import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.ts';
 import { hasVideoTranscript } from '../video-notes/video-request.ts';
 import { isReadablePageUrl, pageContextEnabledForNavigation, pageControlState, pageFaviconUrl } from './page-control-state.ts';
@@ -189,7 +190,9 @@ export function createPageControls({ state, input, document, find, pastedText, g
       videoScopeEl.title = videoPlan?.pillHint || '';
     }
     if (input && state.ready) input.placeholder = imageMode ? (state.attachments.some(item => item.type === 'image') ? '描述想怎样修改参考图…' : '描述要生成的图片…')
-      : videoMode ? '留空整理当前集；例：“69-71”合并，“69-71依次总结”排队，或直接粘贴B站链接'
+      : videoDraft && parseVideoUrl(videoDraft.target?.url)?.platform === 'youtube'
+        ? '留空整理当前 YouTube 视频，或补充要求、粘贴视频链接'
+      : videoMode ? '留空整理当前集；例：“69-71”合并，“69-71依次总结”排队，或粘贴 B 站、YouTube 链接'
       : draftSource ? '编辑独立话题…（本轮不携带当前网页）'
       : restoredCommand ? '编辑原视频的笔记要求…'
       : agentSlot?.isMode() ? '描述要在当前页面完成的任务…' : !active || state.disablePageContext ? '输入问题…' : '针对当前页提问…';

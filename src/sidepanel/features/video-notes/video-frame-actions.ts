@@ -37,7 +37,7 @@ function frameActionState(message: Message | null | undefined, conversation: Con
       if (hasVideoTranscript(user.attachments)) return null;
       const recoverable = (message.status === 'complete' && message.videoNotesOutcome === 'scan-interrupted') || message.status === 'error';
       const recovery = recoverable && getRecovery({ conversationId: conversation.id, userId: user.id, turnId: user.turnId }, request.frameOffer);
-      return { hideRetry: true, actions: recovery ? (['partial', 'continue'] as const).filter(action => recovery[action]) : [] };
+      return { hideRetry: true, request, actions: recovery ? (['partial', 'continue'] as const).filter(action => recovery[action]) : [] };
     }
     if (message.status !== 'complete' || message.videoNotesOutcome !== 'unavailable') return null;
     const offer = validateVideoResult(message.videoFrameOffer, request.target);
@@ -60,6 +60,7 @@ function matchesLatestOffer(conversation: Conversation | null | undefined, owner
 
 function scanConsentKey(offer?: UnavailableVideo): string | null {
   const video = offer?.video;
+  if (video?.platform === 'youtube') return `youtube:${video.videoId}`;
   if (video?.bvid) return `bvid:${video.bvid}`;
   return video?.aid ? `aid:${video.aid}` : null;
 }
@@ -95,10 +96,14 @@ export function createVideoFrameActions({ dialog, getConversation, getState, que
     assertScanTarget(target, observed);
   }
 
-  function confirm(action: FrameAction): Promise<FrameConfirmation> {
+  function confirm(action: FrameAction, youtube: boolean): Promise<FrameConfirmation> {
     dialog.querySelector('h2')!.textContent = LABELS[action];
-    dialog.querySelector<HTMLElement>('[data-frame-consent-scan]')!.hidden = action === 'partial';
-    dialog.querySelector<HTMLElement>('[data-frame-consent-resume]')!.hidden = action !== 'continue';
+    const scan = dialog.querySelector<HTMLElement>('[data-frame-consent-scan]')!;
+    scan.hidden = action === 'partial';
+    scan.textContent = youtube
+      ? '在临时静音标签页播放原 YouTube 视频，可能留下观看记录并消耗流量。单次最多扫描 10 分钟。请勿切到临时页，任务结束后会自动关闭。'
+      : '独立下载 B 站视频分片，不暂停或跳转播放器。单次扫描最多下载约 192 MiB，通常需几十秒到数分钟。';
+    dialog.querySelector<HTMLElement>('[data-frame-consent-resume]')!.hidden = youtube || action !== 'continue';
     const remember = dialog.querySelector<HTMLElement>('[data-frame-consent-remember]')!;
     const checkbox = remember.querySelector('input')!;
     remember.hidden = action !== 'scan';
@@ -135,7 +140,7 @@ export function createVideoFrameActions({ dialog, getConversation, getState, que
         assertPageTarget(target, capture(current, assistantId, action).data.request!.target!);
       }
       reportError = true;
-      const choice = key && autoConsentKeys.has(key) ? null : await confirm(action);
+      const choice = key && autoConsentKeys.has(key) ? null : await confirm(action, initial.data.request?.frameOffer?.video.platform === 'youtube');
       if (choice?.confirmed === false || !currentConversation()) return;
       if (target && choice) await verifyActiveTarget(target);
       const current = currentConversation();

@@ -2,7 +2,7 @@ import type { DiagnosticInput } from '../../../utils/diagnostic-schema.ts';
 import { safeDiagnostic, diagnosticFailure } from '../../../utils/diagnostic-observer.ts';
 import type { ModelGateway } from '../../../app/model-gateway.ts';
 import type { Conversation, PageContext, PageTarget, PluginSnapshot, RequestProfile } from '../../../types/domain.ts';
-import type { PluginActiveContext, PluginChatState, PluginEffectScope, PluginManifest, PluginPermission, PluginTextInput, PluginThemeSnapshot } from '../../../types/plugin-sdk.ts';
+import type { PluginActiveContext, PluginBrowserSession, PluginChatState, PluginEffectScope, PluginManifest, PluginPageSnapshot, PluginPermission, PluginTextInput, PluginThemeSnapshot } from '../../../types/plugin-sdk.ts';
 import type { PluginSettings, PluginStore } from './plugin-store.ts';
 import { PLUGIN_DATA_LIMIT_BYTES } from './plugin-store.ts';
 import type { createPluginImageSaver } from './plugin-image-save.ts';
@@ -30,6 +30,7 @@ export interface PluginPorts {
   profileFor(image?: boolean): RequestProfile | null | undefined;
   pageEnabled(): boolean;
   sendPageMessage(message: object): Promise<unknown>;
+  connectPageControl?(): chrome.runtime.Port;
   captureTarget(signal: AbortSignal): Promise<(PageTarget & { id?: number }) | null>;
   readPage(target: PageTarget, deep: boolean, signal: AbortSignal): Promise<PageContext | null>;
   download(input: { filename: string; blob: Blob; signal: AbortSignal }): Promise<unknown>;
@@ -356,6 +357,152 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
     });
   }
   const pageFigures = createPluginPageFigures(ports, scope, check, assets);
+  const boundTabs = new Map<string, { tabId: number; origin: string; url: string; documentId: string; snapshotId?: string }>();
+  async function releaseTab(tabKey: string) {
+    const bound = boundTabs.get(tabKey);
+    boundTabs.delete(tabKey);
+    if (bound) await awaitWithAbort(ports.sendPageMessage({ type: 'PLUGIN_PAGE_RELEASE', tabId: bound.tabId, leaseId: tabKey }),
+      AbortSignal.timeout(1500)).catch(() => {});
+  }
+  let pagePort: chrome.runtime.Port | undefined;
+  let pagePortReady: Promise<void> | undefined;
+  function ensurePagePort() {
+    if (pagePortReady || !ports.connectPageControl) return pagePortReady;
+    const port = ports.connectPageControl();
+    pagePort = port;
+    pagePortReady = new Promise<void>((resolve, reject) => {
+      port.onMessage.addListener((message: { ready?: boolean }) => { if (message?.ready) resolve(); });
+      port.onDisconnect.addListener(() => {
+        if (pagePort === port) {
+          pagePort = undefined;
+          pagePortReady = undefined;
+          boundTabs.clear();
+        }
+        reject(new Error('页面操作连接已断开，请重新绑定。'));
+      });
+    });
+    return pagePortReady;
+  }
+  scope.onDispose(() => {
+    if (pagePort) pagePort.disconnect();
+    else for (const key of boundTabs.keys()) void releaseTab(key);
+    boundTabs.clear();
+  });
+  async function browserSend(message: { type: string; leaseId: string; tabId?: number }, external?: AbortSignal) {
+    check('page-control');
+    const signal = signalFor(15000, external);
+    await awaitWithAbort(ensurePagePort(), signal);
+    signal.throwIfAborted();
+    const requestId = crypto.randomUUID();
+    const cancel = () => {
+      void ports.sendPageMessage({ type: 'PLUGIN_PAGE_CANCEL', leaseId: message.leaseId, requestId }).catch(() => {});
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const reply = await awaitWithAbort(ports.sendPageMessage({ ...message, pluginId: id, requestId }), signal) as Record<string, unknown> | undefined;
+      signal.throwIfAborted();
+      if (reply?.ok !== true) throw new Error(String(reply?.error || reply?.message || '页面操作失败，结果可能不明。'));
+      return reply;
+    } finally { signal.removeEventListener('abort', cancel); }
+  }
+  function requireBoundTab(tabKey: string) {
+    check('page-control');
+    const bound = boundTabs.get(tabKey);
+    if (!bound) throw new Error('目标标签页未绑定或已失效，请重新绑定。');
+    return bound;
+  }
+  function identity(tabKey: string) {
+    const { tabId, url, origin, snapshotId } = requireBoundTab(tabKey);
+    return { leaseId: tabKey, tabId, expectedOrigin: origin, expectedUrl: url, snapshotId };
+  }
+  const tabControl: PluginBrowserSession = {
+    releaseTab,
+    async bindCurrentTab(external, expectedOrigin) {
+      const tabKey = crypto.randomUUID();
+      const request = { type: 'PLUGIN_PAGE_BIND_CURRENT', leaseId: tabKey, expectedOrigin };
+      const reply = await browserSend(request, external);
+      const tabId = Number(reply.tabId);
+      const url = String(reply.url || '');
+      const title = String(reply.title || '');
+      const origin = String(reply.origin || '');
+      const documentId = String(reply.documentId || '');
+      if (!Number.isInteger(tabId) || tabId < 0 || !documentId || !origin) throw new Error('未能确认当前网页文档。');
+      boundTabs.set(tabKey, { tabId, origin, url, documentId });
+      return { tabKey, url, title, origin };
+    },
+    async captureRegion(tabKey, snapshotId, ref, external) {
+      const bound = requireBoundTab(tabKey);
+      if (bound.snapshotId !== snapshotId) throw new Error('简历预览已变化。');
+      const request = { type: 'PLUGIN_PAGE_REGION', ...identity(tabKey), ref };
+      const rect = async () => browserSend(request, external);
+      const region = await rect();
+      const { x, y, w, h, viewportWidth, viewportHeight } = region;
+      if (![x, y, w, h, viewportWidth, viewportHeight].every(value => typeof value === 'number' && Number.isFinite(value))) {
+        throw new Error('无法确认简历预览区域。');
+      }
+      return pageFigures.captureBoundRegion({ tabId: bound.tabId, url: bound.url, documentId: bound.documentId },
+        { x: Number(x), y: Number(y), w: Number(w), h: Number(h), viewportWidth: Number(viewportWidth), viewportHeight: Number(viewportHeight) }, async () => {
+          const current = await rect();
+          if (bound.snapshotId !== snapshotId || ['x', 'y', 'w', 'h', 'viewportWidth', 'viewportHeight'].some(key => current[key] !== region[key])) {
+            throw new Error('简历预览已变化，已舍弃截图。');
+          }
+        }, external);
+    },
+    async focusTab(tabKey, external) {
+      await browserSend({ type: 'PLUGIN_PAGE_FOCUS', ...identity(tabKey) }, external);
+    },
+    async observe(tabKey, options) {
+      const bound = requireBoundTab(tabKey);
+      const message = {
+        type: 'PLUGIN_PAGE_OBSERVE',
+        ...identity(tabKey),
+        selector: options?.selector,
+        includeStructure: options?.includeStructure === true,
+      };
+      const reply = await browserSend(message, options?.signal);
+      check('page-control');
+      if (boundTabs.get(tabKey) !== bound || typeof reply.snapshotId !== 'string' || typeof reply.url !== 'string') {
+        throw new Error('页面来源已失效。');
+      }
+      bound.url = reply.url;
+      bound.snapshotId = reply.snapshotId;
+      const flags = (reply.flags || {}) as { captcha?: boolean; login?: boolean; payment?: boolean };
+      return {
+        snapshotId: reply.snapshotId,
+        tabKey,
+        url: bound.url,
+        title: String(reply.title || ''),
+        text: String(reply.text || ''),
+        flags: { captcha: Boolean(flags.captcha), login: Boolean(flags.login), payment: Boolean(flags.payment) },
+        items: Array.isArray(reply.items) ? reply.items as PluginPageSnapshot['items'] : [],
+        containers: Array.isArray(reply.containers) ? reply.containers as PluginPageSnapshot['containers'] : [],
+        capturedAt: Number(reply.capturedAt) || Date.now(),
+      };
+    },
+    async click(tabKey, target, external) {
+      const request = { type: 'PLUGIN_PAGE_CLICK', ...identity(tabKey), target };
+      const reply = await browserSend(request, external);
+      return { ok: true, url: String(reply.url || request.expectedUrl) };
+    },
+    async type(tabKey, target, textValue, options) {
+      const request = { type: 'PLUGIN_PAGE_TYPE', ...identity(tabKey), target, text: textValue,
+        clear: options?.clear !== false, pressEnter: options?.pressEnter === true };
+      await browserSend(request, options?.signal);
+      return { ok: true };
+    },
+    async scroll(tabKey, options) {
+      const request = { type: 'PLUGIN_PAGE_SCROLL', ...identity(tabKey), ref: options.ref, selector: options.selector, deltaY: options.deltaY };
+      const reply = await browserSend(request, options.signal);
+      return { ok: true, scrollTop: Number(reply.scrollTop) || 0, maxScrollTop: Number(reply.maxScrollTop) || 0 };
+    },
+    async checkTakeover(tabKey, external) {
+      const reply = await browserSend({ type: 'PLUGIN_PAGE_CHECK_TAKEOVER', ...identity(tabKey) }, external);
+      return { tookOver: Boolean(reply.tookOver) };
+    },
+    async resetTakeover(tabKey, external) {
+      await browserSend({ type: 'PLUGIN_PAGE_RESET_TAKEOVER', ...identity(tabKey) }, external);
+    },
+  };
   async function observe<T>(stage: 'scan' | 'capture' | 'export' | 'model' | 'saving', work: () => Promise<T>) {
     const context = { conversationId: getOwner()?.id, requestId: crypto.randomUUID() };
     const start = Date.now();
@@ -540,6 +687,7 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
         }
       },
     },
+    tabControl,
     research: {
       async search(query, signal) { const result = await lookup({ query }, signal); return structuredClone(result.sources || []); },
       async fetchSource(sourceId, signal) {

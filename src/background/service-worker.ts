@@ -14,6 +14,8 @@ import {
 } from '../utils/page-capture.ts';
 import { mergeFramePages } from '../utils/page-merge.ts';
 import { handleAgentMessage, pauseAgentTask } from './agent-service.ts';
+import { connectPluginPageOwner, handlePluginPageMessage, isPluginPageOwner } from './plugin-page-service.ts';
+import { recordRuntimeBuildStamp } from '../sidepanel/features/plugins/plugin-build-check.ts';
 import { handleMcpProxyMessage } from './mcp-proxy.ts';
 import { createBackgroundReplyService } from './background-reply-service.ts';
 import { createNetworkReadingService, withPageDebugger } from './network-reading-service.ts';
@@ -164,6 +166,17 @@ const backgroundReplyService = chrome.runtime.onConnect ? createBackgroundReplyS
 if (chrome.runtime.onConnect && (chrome.tabs as Partial<typeof chrome.tabs>).connect) {
   createVideoScanService({ chrome, decoderFile: videoFrameDecoderBundle.replace(/^\//, '') });
 }
+
+const pluginSidebarUrl = chrome.runtime.getURL('src/sidepanel/index.html');
+chrome.runtime.onConnect?.addListener(port => {
+  if (port.name !== 'unk-plugin-page-control') return;
+  const sender = port.sender;
+  if (sender?.id !== chrome.runtime.id || sender.url !== pluginSidebarUrl || !sender.documentId) {
+    port.disconnect();
+    return;
+  }
+  connectPluginPageOwner(sender.documentId, port);
+});
 
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message?.type !== 'AGENT_TAKEOVER' || sender?.id !== chrome.runtime.id || !sender?.tab?.id) return false;
@@ -686,6 +699,7 @@ async function captureRegion(message: CaptureRequest) {
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   installSelectionMenu();
+  void recordRuntimeBuildStamp();
 });
 
 const CONTEXT_MENU_ACTIONS = Object.freeze({
@@ -772,6 +786,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 chrome.runtime.onStartup.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   installSelectionMenu();
+  void recordRuntimeBuildStamp();
 });
 
 // Installed extensions register their page observer as soon as possible. This
@@ -1654,6 +1669,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           : Number.isFinite(error?.status) ? 'WEB_RESEARCH_HTTP' : 'WEB_RESEARCH_FAILED',
         message: error?.message || '公开网页请求失败。',
       }));
+    return true;
+  }
+  if (typeof message?.type === 'string' && message.type.startsWith('PLUGIN_PAGE_')) {
+    if (sender?.id !== chrome.runtime.id || sender.url !== pluginSidebarUrl || !sender.documentId
+      || !isPluginPageOwner(sender.documentId)) {
+      sendResponse({ ok: false, error: '插件页面操作需要来自当前侧栏的有效许可。' });
+      return false;
+    }
+    handlePluginPageMessage(message, sendResponse, sender.documentId).then((handled) => {
+      if (!handled) sendResponse({ ok: false, error: '未知的插件页面操作消息。' });
+    });
     return true;
   }
   if (typeof message?.type === 'string'

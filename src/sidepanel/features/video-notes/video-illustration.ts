@@ -31,7 +31,7 @@ type VideoIllustrationPorts = {
   repository: Pick<ConversationRepository, 'get' | 'decorate' | 'schedule'>;
   modelGateway: Pick<ModelGateway, 'createRun'>;
   getConfig: () => Parameters<typeof requestProfile>[0];
-  captureFrame: (options: VideoStillInput, control: { signal: AbortSignal }) => Promise<unknown>;
+  captureFrame: (options: VideoStillInput, control: { signal: AbortSignal; session?: AbortSignal }) => Promise<unknown>;
   makeId?(): string;
   isCurrent?: (ref: TurnRef) => boolean;
   persist?: IllustrationPersistence;
@@ -58,7 +58,8 @@ import { createIllustrationPlacement } from '../illustration/illustration-placem
 import { createIllustrationLayout, illustrationDimensions, illustrationGenerationPrompt,
   ILLUSTRATION_LAYOUT_INSTRUCTIONS } from '../illustration/illustration-layout.ts';
 import { citedMultiVideoCues, citedVideoCues } from './video-timestamps.ts';
-import { validateVideoStill, VIDEO_STILL_TIMEOUT_MS } from './video-scan-protocol.ts';
+import { releaseVideoStills } from './video-scan-client.ts';
+import { validateVideoStill, stillTimeoutMs } from './video-scan-protocol.ts';
 
 export const MAX_VIDEO_FRAME_ITEMS = 8;
 const MAX_GENERATE_ITEMS = 3;
@@ -525,7 +526,7 @@ function generationPrompt(description: string) {
 }
 
 export function createVideoIllustration({ repository, modelGateway, getConfig, captureFrame,
-  makeId = () => crypto.randomUUID(), isCurrent = () => true, persist, captureTimeoutMs = VIDEO_STILL_TIMEOUT_MS + 1000,
+  makeId = () => crypto.randomUUID(), isCurrent = () => true, persist, captureTimeoutMs,
   now = Date.now, recordDiagnostic }: VideoIllustrationPorts = {} as VideoIllustrationPorts) {
   if (!repository || !modelGateway || typeof getConfig !== 'function' || typeof captureFrame !== 'function') {
     throw new TypeError('Video illustration requires a repository, gateway, config getter and capture port.');
@@ -855,6 +856,7 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
     finally {
       reviewEffect?.dispose();
       effect?.dispose();
+      releaseVideoStills(job.signal);
       job.finish();
     }
   }
@@ -898,14 +900,14 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
         let frame;
         try {
           const result = await illustrationStage(signal => captureFrame({ version: 1, target: transcript.target, video: transcript.video as VideoMetadata,
-            startMs, conversationId: job.ref.conversationId, messageId: job.ref.assistantId, turnId: job.ref.turnId, runId: job.ref.runId }, { signal }),
-          { signal: job.signal, timeoutMs: captureTimeoutMs, message: '等待视频分片解码超时。' });
+            startMs, conversationId: job.ref.conversationId, messageId: job.ref.assistantId, turnId: job.ref.turnId, runId: job.ref.runId }, { signal, session: job.signal }),
+          { signal: job.signal, timeoutMs: captureTimeoutMs ?? stillTimeoutMs(transcript.video.platform) + 1000, message: '等待视频画面超时。' });
           frame = validateVideoStill(result, startMs);
         } catch (error) {
           if (!job.read()) return null;
           const reason = captureReason(error as FrameError);
           return { skipped: { cueId: cue.id, reason },
-            ...(['uncertain', 'page-changed', 'page-required'].includes(reason) ? { stopCapture: true, sourceWarning: true } : {}) };
+            ...(['uncertain', 'page-changed', 'page-required'].includes(reason) || (transcript.video.platform === 'youtube' && ['blocked', 'timeout'].includes(reason)) ? { stopCapture: true, sourceWarning: true } : {}) };
         }
         if (!job.read()) return null;
         if (!frame) {
@@ -940,7 +942,7 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
         const chosen = frames[review.bestFrame - 1]!;
         return { attachment: { id: item.id, type: 'image', name: item.description.slice(0, 120),
           placement: item.placement, illustrationLayout: item.layout, ...illustrationDimensions(chosen),
-          dataUrl: chosen.dataUrl, videoFrame: { time: Math.floor(chosen.startMs / 1000), cueId: cue.id, verified: true } } };
+          dataUrl: chosen.dataUrl, videoFrame: { time: Math.floor((transcript.video.platform === 'youtube' ? chosen.frameMs : chosen.startMs) / 1000), cueId: cue.id, verified: true } } };
       }
     }
     return { skipped: { cueId: cue.id, reason: 'not-needed' } };

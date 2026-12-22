@@ -13,7 +13,7 @@ type FrameReply = ({ type: 'frame'; requestId: string; result: unknown } | Error
 type ScanOptions = VideoOwnerOptions & { previous?: Partial<VideoScanResult> | null; onProgress?: (progress: VideoScanProgress) => void };
 
 import { videoError } from './video-request.ts';
-import { FRAME_SCAN, VIDEO_SCAN_PORT, VIDEO_STILL_TIMEOUT_MS, validateScanBlock, captureVideoStillRequest,
+import { FRAME_SCAN, VIDEO_SCAN_PORT, stillTimeoutMs, validateScanBlock, captureVideoStillRequest,
   validateVideoStill } from './video-scan-protocol.ts';
 import { createFrameSelection } from './frame-dedup.ts';
 
@@ -68,22 +68,36 @@ export function scanVideoPage(connect: VideoPortConnector<ScanReply> | undefined
   });
 }
 
-export function captureVideoStill(connect: VideoPortConnector<FrameReply> | undefined, input: VideoStillInput, { signal }: Pick<VideoOwnerOptions, 'signal'> = {}): Promise<VideoStill> {
+const disconnectedSessions = new WeakSet<AbortSignal>();
+const stillSessions = new WeakMap<AbortSignal, { port: VideoPort<FrameReply>; release(): void }>();
+
+export function releaseVideoStills(session: AbortSignal) {
+  stillSessions.get(session)?.release();
+}
+
+export function captureVideoStill(connect: VideoPortConnector<FrameReply> | undefined, input: VideoStillInput, { signal, session }: Pick<VideoOwnerOptions, 'signal'> & { session?: AbortSignal } = {}): Promise<VideoStill> {
   signal?.throwIfAborted();
   const request = captureVideoStillRequest(input);
+  const lifetime = request.video.platform === 'youtube' ? session : undefined;
+  lifetime?.throwIfAborted();
+  if (lifetime && disconnectedSessions.has(lifetime)) throw videoError('VIDEO_SCAN_HOST_LOST', '本次 YouTube 取帧已中断。');
   const requestId = 'still-' + crypto.randomUUID();
-  const deadlineAt = Date.now() + VIDEO_STILL_TIMEOUT_MS;
+  const timeoutMs = stillTimeoutMs(request.video.platform);
+  const deadlineAt = Date.now() + timeoutMs;
   if (typeof connect !== 'function') throw videoError('VIDEO_SCAN_UNAVAILABLE', '画面解码不可用，请重新打开扩展侧栏。');
   return new Promise((resolve, reject) => {
     let port: VideoPort<FrameReply> | undefined, timer: ReturnType<typeof setTimeout> | undefined, finished = false;
-    const finish = <Value>(callback: (value: Value) => void, value: Value) => {
+    const finish = <Value>(callback: (value: Value) => void, value: Value, keep = false) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
       port?.onMessage.removeListener(message);
       port?.onDisconnect.removeListener(disconnected);
-      try { port?.disconnect(); } catch {}
+      if (!keep || !lifetime) {
+        if (lifetime) releaseVideoStills(lifetime);
+        else try { port?.disconnect(); } catch {}
+      }
       callback(value);
     };
     const cancel = () => finish(reject, signal!.reason || new DOMException('视频截帧已停止。', 'AbortError'));
@@ -92,17 +106,31 @@ export function captureVideoStill(connect: VideoPortConnector<FrameReply> | unde
       if (response?.requestId !== requestId || finished) return;
       if (response.type === 'error') { finish(reject, videoError(response.code, response.message)); return; }
       const result = response.type === 'frame' && validateVideoStill(response.result, request.startMs);
-      if (result) finish(resolve, result);
+      if (result) finish(resolve, result, true);
       else finish(reject, videoError('VIDEO_SCAN_INVALID', '无法确认返回的画面时间。'));
     };
     try {
-      port = connect({ name: VIDEO_SCAN_PORT });
+      const existing = lifetime && stillSessions.get(lifetime);
+      port = existing?.port ?? connect({ name: VIDEO_SCAN_PORT });
+      if (lifetime && !existing) {
+        const connection = port;
+        const lost = () => { disconnectedSessions.add(lifetime); release(); };
+        const release = () => {
+          stillSessions.delete(lifetime);
+          lifetime.removeEventListener('abort', release);
+          connection.onDisconnect.removeListener(lost);
+          try { connection.disconnect(); } catch {}
+        };
+        stillSessions.set(lifetime, { port, release });
+        lifetime.addEventListener('abort', release, { once: true });
+        connection.onDisconnect.addListener(lost);
+      }
       port.onMessage.addListener(message);
       port.onDisconnect.addListener(disconnected);
       signal?.addEventListener('abort', cancel, { once: true });
       if (signal?.aborted) { cancel(); return; }
-      timer = setTimeout(() => finish(reject, videoError('VIDEO_STILL_TIMEOUT', '等待视频分片解码超时。')), VIDEO_STILL_TIMEOUT_MS + 500);
-      port.postMessage({ ...request, type: 'still', requestId, deadlineAt });
+      timer = setTimeout(() => finish(reject, videoError('VIDEO_STILL_TIMEOUT', '等待视频画面超时。')), timeoutMs + 500);
+      port.postMessage({ ...request, type: 'still', keepAlive: Boolean(lifetime), requestId, deadlineAt });
     } catch (error) { finish(reject, error); }
   });
 }

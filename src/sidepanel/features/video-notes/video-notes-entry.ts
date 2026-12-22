@@ -19,7 +19,7 @@ const NON_GENERATING_MODES = VIDEO_ILLUSTRATION_MODES.filter(mode => mode !== 'g
 export function videoNotesBlockReason({ ready, pageEnabled, target, busy }: EntryState = {}) {
   if (!ready) return '请等待侧栏准备完成。';
   if (!pageEnabled) return '请先选中当前页面。';
-  if (!parseVideoUrl(target?.url)) return '目前支持 B 站普通视频，请打开视频页面。';
+  if (!parseVideoUrl(target?.url)) return '请打开 B 站或 YouTube 视频页面。';
   if (busy) return '请等待当前任务完成或停止后，再整理视频笔记。';
   return '';
 }
@@ -31,11 +31,14 @@ export function createVideoNotesEntry({ button, modeButton, getState, submit, on
   let disposed = false, pending: object | null = null, mode: VideoIllustrationMode = 'off';
   function syncMode(state: EntryState) {
     if (mode === 'generate' && !state.imageGenerationAvailable) mode = 'off';
+    const youtube = parseVideoUrl(state.target?.url)?.platform === 'youtube';
     if (!modeButton || disposed) return;
+    modeButton.disabled = false;
     modeButton.textContent = MODE_LABELS[mode];
     modeButton.setAttribute('aria-pressed', String(mode !== 'off'));
     modeButton.setAttribute('aria-label', `视频配图方式：${MODE_NAMES[mode]}`);
     modeButton.title = `视频配图方式：${MODE_NAMES[mode]}（点击切换）${mode === 'frame' ? '。按原视频时间点独立取帧，视觉模型审阅通过后插入笔记' : ''}`
+      + (youtube ? '。YouTube 截帧会临时静音播放，可能留下观看记录' : '')
       + (!state.imageGenerationAvailable ? '。配置生图模型后可选生图' : '');
   }
   function sync() {
@@ -58,6 +61,7 @@ export function createVideoNotesEntry({ button, modeButton, getState, submit, on
       onNotice(IMAGE_MODEL_REQUIRED, 'error');
       return;
     }
+    syncMode(state);
     const operation = {};
     pending = operation;
     try {

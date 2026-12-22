@@ -31,6 +31,7 @@ import type { PluginSourceDirectory } from './plugin-source-directory.ts';
 import type { PluginSettings, PluginStore } from './plugin-store.ts';
 import { dataKey, settingsKey } from './plugin-store.ts';
 import { createRemovalList, removalPrompt } from './plugin-removal.ts';
+import { createPluginUpdateGuide } from './plugin-update-guide.ts';
 
 export interface PluginSdkGuideSource {
   readonly title: string;
@@ -58,6 +59,8 @@ interface Options {
   sdkGuide?: PluginSdkGuideSource;
   copyText?: (text: string) => Promise<void>;
   downloadText?: (filename: string, content: string) => void;
+  refreshEntries?: () => Promise<readonly PluginEntry[]>;
+  checkBuiltUpdate?: (signal: AbortSignal) => Promise<boolean>;
   onReloadExtension?: () => void;
   now?: () => number;
 }
@@ -96,9 +99,12 @@ export function createPluginManagerView({
   sdkGuide,
   copyText = defaultCopyText,
   downloadText,
-  onReloadExtension = () => {},
+  refreshEntries,
+  checkBuiltUpdate,
+  onReloadExtension,
   now = Date.now,
 }: Options) {
+  const hasReloadHandler = typeof onReloadExtension === 'function';
   const slot = root.querySelector<HTMLElement>('[data-plugin-slot="settings.section"]')!;
   const feedback = root.querySelector<HTMLElement>('[data-plugin-feedback]')!;
   const document = root.ownerDocument;
@@ -106,7 +112,10 @@ export function createPluginManagerView({
   const { signal } = lifetime;
   const triggerDownload = downloadText ?? ((filename: string, content: string) => defaultDownloadText(document, filename, content));
 
-  const bundledSettingsByKey = new Map(entries.map(entry => [settingsKey(entry.manifest.id), entry.manifest.id]));
+  let currentEntries: readonly PluginEntry[] = entries;
+  const loadedRuntimeVersions = new Map(entries.filter(entry => entry.origin === 'runtime')
+    .map(entry => [entry.manifest.id, entry.manifest.version]));
+  let bundledSettingsByKey = new Map(currentEntries.map(entry => [settingsKey(entry.manifest.id), entry.manifest.id]));
   const removedIds = new Set<string>();
   const expandedIds = new Set<string>();
   const refreshers = new Map<string, () => void>();
@@ -118,6 +127,7 @@ export function createPluginManagerView({
   let manualToken = 0;
   let cachedSdkGuideText: string | null = null;
   let needsReload = false;
+  let builtUpdateAvailable = false;
   let busy = false;
   let pendingAction: PendingPluginInstall | null = null;
   let knownIds = new Set<string>();
@@ -132,7 +142,7 @@ export function createPluginManagerView({
 
   const toolbar = document.createElement('div');
   toolbar.className = 'plugin-manager-toolbar';
-  toolbar.hidden = !sourceDir && !runtimeDir;
+  toolbar.hidden = !sourceDir && !runtimeDir && !hasReloadHandler && !refreshEntries;
 
   const tabsWrap = document.createElement('div');
   tabsWrap.className = 'plugin-manager-tabs';
@@ -152,12 +162,11 @@ export function createPluginManagerView({
   const toolbarActions = document.createElement('div');
   toolbarActions.className = 'plugin-manager-toolbar-actions';
 
-  const reloadBtn = document.createElement('button');
-  reloadBtn.type = 'button';
-  reloadBtn.className = 'button button-secondary';
-  reloadBtn.dataset.pluginAction = 'reload';
-  reloadBtn.textContent = '重新加载扩展';
-  reloadBtn.hidden = true;
+  const refreshReloadBtn = document.createElement('button');
+  refreshReloadBtn.type = 'button';
+  refreshReloadBtn.className = 'button button-secondary';
+  refreshReloadBtn.dataset.pluginAction = 'refresh-reload';
+  refreshReloadBtn.textContent = hasReloadHandler ? '刷新并重载' : '刷新插件';
 
   const importBtn = document.createElement('button');
   importBtn.type = 'button';
@@ -179,9 +188,10 @@ export function createPluginManagerView({
   manualInput.hidden = true;
   manualInput.setAttribute('aria-label', '选择操作手册文件');
 
-  toolbarActions.append(reloadBtn, importBtn, zipInput, manualInput);
+  toolbarActions.append(refreshReloadBtn, importBtn, zipInput, manualInput);
   toolbar.append(tabsWrap, toolbarActions);
 
+  const updateGuide = createPluginUpdateGuide(document, { hasReloadHandler });
   const authBar = document.createElement('div');
   authBar.className = 'plugin-manager-auth-bar';
   authBar.hidden = true;
@@ -258,7 +268,7 @@ export function createPluginManagerView({
   const discoverHost = document.createElement('div');
   discoverHost.hidden = true;
 
-  mainPane.append(toolbar, authBar, list, sdkGuideCard, discoverHost);
+  mainPane.append(toolbar, updateGuide.element, authBar, list, sdkGuideCard, discoverHost);
 
   const manualPreview = document.createElement('section');
   manualPreview.className = 'manual-preview plugin-manager-manual-preview';
@@ -331,6 +341,10 @@ export function createPluginManagerView({
     authText.textContent = '';
     authBtn.textContent = '';
     authBar.hidden = true;
+    const currentKind = updateGuide.getKind();
+    if (currentKind === 'pending-auth-compiled' || currentKind === 'pending-auth-source') {
+      updateGuide.setState({ kind: needsReload ? 'runtime-update' : builtUpdateAvailable ? 'built-update' : 'ready' });
+    }
   }
 
   function showPendingAuth(pending: PendingPluginInstall): void {
@@ -338,18 +352,36 @@ export function createPluginManagerView({
     if (pending.kind === 'install-compiled') {
       authText.textContent = pendingRuntimeInstallPrompt(pending.parsed.manifest.name);
       authBtn.textContent = '授权扩展目录并安装';
+      updateGuide.setState({
+        kind: 'pending-auth-compiled',
+        detail: pendingRuntimeInstallPrompt(pending.parsed.manifest.name),
+      });
     } else {
       authText.textContent = pendingInstallPrompt(pending.parsed.manifest.name);
       authBtn.textContent = '授权目录并完成导入';
+      updateGuide.setState({
+        kind: 'pending-auth-source',
+        detail: pendingInstallPrompt(pending.parsed.manifest.name),
+      });
     }
     authBar.hidden = false;
   }
 
   function syncToolbar(): void {
+    const canRefreshOrReload = Boolean(refreshEntries || checkBuiltUpdate || hasReloadHandler);
     importBtn.disabled = busy || (!sourceDir && !runtimeDir);
     importBtn.hidden = activeTab !== 'installed';
-    reloadBtn.hidden = !needsReload;
-    reloadBtn.disabled = busy;
+    refreshReloadBtn.hidden = activeTab !== 'installed' || !canRefreshOrReload;
+    refreshReloadBtn.disabled = busy;
+    if (!busy) {
+      if ((needsReload || builtUpdateAvailable) && hasReloadHandler) {
+        refreshReloadBtn.textContent = '立即重载生效';
+        refreshReloadBtn.className = 'button button-primary';
+      } else {
+        refreshReloadBtn.textContent = hasReloadHandler ? '刷新并重载' : '刷新插件';
+        refreshReloadBtn.className = 'button button-secondary';
+      }
+    }
     authBtn.disabled = busy;
     installedTabBtn.classList.toggle('is-active', activeTab === 'installed');
     discoverTabBtn.classList.toggle('is-active', activeTab === 'discover');
@@ -358,6 +390,8 @@ export function createPluginManagerView({
     list.hidden = activeTab !== 'installed';
     sdkGuideCard.hidden = activeTab !== 'installed' || !sdkGuide;
     discoverHost.hidden = activeTab !== 'discover' || !registry;
+    updateGuide.setHidden(activeTab !== 'installed');
+    updateGuide.setBusy(busy);
     discoverView?.setBusy(busy);
     for (const button of list.querySelectorAll<HTMLButtonElement>('.plugin-removed-actions button')) button.disabled = busy;
   }
@@ -473,6 +507,7 @@ export function createPluginManagerView({
     expandedIds.add(result.manifest.id);
     confirmDeleteId = null;
     await renderAll();
+    updateGuide.setState({ kind: 'installed-source', detail: installedPluginNotice(result) });
     report(installedPluginNotice(result));
   }
 
@@ -493,6 +528,7 @@ export function createPluginManagerView({
     confirmDeleteId = null;
     await renderAll();
     discoverView?.syncInstalled();
+    updateGuide.setState({ kind: 'installed-compiled', detail: installedCompiledPluginNotice(result) });
     report(installedCompiledPluginNotice(result));
   }
 
@@ -587,6 +623,10 @@ export function createPluginManagerView({
     expandedIds.delete(target.id);
     await renderAll();
     discoverView?.syncInstalled();
+    if (result.needsReload) {
+      needsReload = true;
+      updateGuide.setState({ kind: 'uninstalled-runtime', detail: result.message });
+    }
     report(result.message);
   }
 
@@ -656,6 +696,7 @@ export function createPluginManagerView({
     id: string;
     name: string;
     version: string;
+    pendingVersion?: string;
     description: string;
     slashCommand?: string;
     status: ManagedPluginStatus;
@@ -666,7 +707,7 @@ export function createPluginManagerView({
     manifest?: PluginManifest;
     manualInfo: { manualSource?: ManualSourceInfo; hasBuiltManual: boolean };
   }): { card: HTMLFieldSetElement; controller: CardController } {
-    const { id, name, version, description, slashCommand, status, bundled, origin, onDisk, error, manifest, manualInfo } = options;
+    const { id, name, version, pendingVersion, description, slashCommand, status, bundled, origin, onDisk, error, manifest, manualInfo } = options;
     const isExpanded = expandedIds.has(id);
 
     const card = document.createElement('fieldset');
@@ -696,6 +737,13 @@ export function createPluginManagerView({
       verBadge.className = 'plugin-manager-version';
       verBadge.textContent = verLabel;
       titleGroup.append(verBadge);
+    }
+    if (pendingVersion) {
+      const pendingBadge = document.createElement('span');
+      pendingBadge.className = 'plugin-manager-version plugin-manager-pending-version';
+      const pendingLabel = formatVersionBadge(pendingVersion);
+      pendingBadge.textContent = origin === 'runtime' ? `磁盘 ${pendingLabel} · 待重载` : `源码 ${pendingLabel}`;
+      titleGroup.append(pendingBadge);
     }
     if (slashCommand) {
       const cmdBadge = document.createElement('small');
@@ -1038,19 +1086,16 @@ export function createPluginManagerView({
     return { card, controller: { refresh } };
   }
 
-  async function renderAll(): Promise<void> {
+  async function renderAll() {
     if (signal.aborted) return;
     const token = ++renderToken;
-    refreshers.clear();
-    itemManualMap.clear();
-    installedVersions.clear();
     const assertCurrentRender = () => {
       if (signal.aborted || token !== renderToken) throw new DOMException('Render superseded', 'AbortError');
     };
     let catalog;
     try {
       catalog = await loadPluginCatalog({
-        entries,
+        entries: currentEntries,
         store,
         sourceDir,
         runtimeDir,
@@ -1060,11 +1105,15 @@ export function createPluginManagerView({
         now,
         assertActive: assertCurrentRender,
       });
+      assertCurrentRender();
     } catch (error) {
       if (isAbortError(error)) return;
       throw error;
     }
 
+    refreshers.clear();
+    itemManualMap.clear();
+    installedVersions.clear();
     for (const hidden of catalog.hiddenBundledEntries) removedIds.add(hidden.manifest.id);
     knownIds = catalog.knownIds;
     knownCommands = catalog.knownCommands;
@@ -1079,10 +1128,13 @@ export function createPluginManagerView({
         name: item.name,
         origin: item.origin,
       });
+      const loadedRuntimeVersion = item.origin === 'runtime' ? loadedRuntimeVersions.get(item.id) : undefined;
+      const replacedRuntime = loadedRuntimeVersion !== undefined && loadedRuntimeVersion !== item.version;
       const { card, controller } = buildCard({
         id: item.id,
         name: item.name,
-        version: item.version,
+        version: loadedRuntimeVersion ?? item.version,
+        pendingVersion: replacedRuntime ? item.version : item.pendingVersion,
         description: item.description,
         slashCommand: item.slashCommand,
         status: item.status,
@@ -1122,6 +1174,75 @@ export function createPluginManagerView({
     removals.render(catalog.restorableBundledEntries);
     discoverView?.syncInstalled();
     syncToolbar();
+    return catalog;
+  }
+
+  async function refreshPlugins(): Promise<void> {
+    if (busy || signal.aborted) return;
+    if ((needsReload || builtUpdateAvailable) && hasReloadHandler) {
+      onReloadExtension?.();
+      return;
+    }
+    busy = true;
+    refreshReloadBtn.textContent = '检查中…';
+    syncToolbar();
+    try {
+      const [nextEntries, builtUpdate] = await Promise.all([
+        refreshEntries?.() ?? currentEntries,
+        checkBuiltUpdate?.(signal) ?? false,
+      ]);
+      if (signal.aborted) return;
+      const previousRuntime = new Map(currentEntries.filter(entry => entry.origin === 'runtime')
+        .map(entry => [entry.manifest.id, entry.manifest.version]));
+      const runtimeChanged = nextEntries.some(entry => entry.origin === 'runtime'
+        && previousRuntime.get(entry.manifest.id) !== entry.manifest.version);
+      if (runtimeChanged) needsReload = true;
+      builtUpdateAvailable = builtUpdate;
+      currentEntries = nextEntries;
+      bundledSettingsByKey = new Map(currentEntries.map(entry => [settingsKey(entry.manifest.id), entry.manifest.id]));
+      const catalog = await renderAll();
+      if (!catalog || signal.aborted) return;
+      const anySourceUpdate = catalog.items.some(item => item.origin === 'bundled' ? item.pendingVersion
+        : item.origin === 'disk-source' && item.status === 'pending-reload');
+      const anyRuntimeUpdate = catalog.items.some(item => item.origin === 'runtime'
+        && (item.pendingVersion || item.status === 'pending-reload'));
+      const countMessage = `已刷新插件列表（共 ${catalog.items.length} 个）。`;
+      if (builtUpdateAvailable) {
+        const detail = `${countMessage}检测到新的构建，正在重新加载扩展以切换至新代码…`;
+        updateGuide.setState({ kind: 'built-update', detail });
+        report(`${countMessage}检测到新的构建。点击「重新加载扩展」让新代码生效。`);
+        if (hasReloadHandler) {
+          onReloadExtension?.();
+          return;
+        }
+      } else if (needsReload || anyRuntimeUpdate) {
+        const detail = `${countMessage}检测到待重载的插件更新，正在重新加载扩展…`;
+        updateGuide.setState({ kind: 'runtime-update', detail });
+        report(`${countMessage}点击「重新加载扩展」可使更新生效。`);
+        if (hasReloadHandler) {
+          onReloadExtension?.();
+          return;
+        }
+      } else if (anySourceUpdate) {
+        const detail = `${countMessage}检测到源码版本变化，请先运行 npm run build 完成构建，再点击「刷新并重载」。`;
+        updateGuide.setState({ kind: 'source-update', detail });
+        report(`${countMessage}检测到源码版本变化。请构建后点击「重新加载扩展」。`);
+      } else if (catalog.items.some(item => item.origin === 'bundled')) {
+        const detail = `${countMessage}未检测到待重载的新构建；如果刚改过源码请先重新构建，再点击「刷新并重载」。若仍想强制切换请点下方「强制重载扩展」。`;
+        updateGuide.setState({ kind: 'ready', expanded: false, detail });
+        report(`${countMessage}当前已是最新加载版本（源码修改后需先构建再点「刷新并重载」）。`);
+      } else {
+        updateGuide.setState({ kind: 'ready', expanded: false, detail: `${countMessage}当前插件均为已加载版本。` });
+        report(countMessage);
+      }
+    } catch (err) {
+      if (!signal.aborted && !isAbortError(err)) {
+        report((err as Error).message || '刷新插件列表失败。', true);
+      }
+    } finally {
+      busy = false;
+      syncToolbar();
+    }
   }
 
   slot.addEventListener('click', event => {
@@ -1164,7 +1285,8 @@ export function createPluginManagerView({
       })();
       return;
     }
-    if (action === 'reload') { onReloadExtension(); return; }
+    if (action === 'refresh' || action === 'refresh-reload') { void refreshPlugins(); return; }
+    if (action === 'reload') { onReloadExtension?.(); return; }
     if (busy) return;
 
     if (action === 'open-manual') {
@@ -1341,6 +1463,16 @@ export function createPluginManagerView({
     }
     if (needsFullRender) {
       void renderAll();
+  if (checkBuiltUpdate) {
+    void checkBuiltUpdate(signal).then(hasUpdate => {
+      if (!hasUpdate || signal.aborted) return;
+      builtUpdateAvailable = true;
+      if (updateGuide.getKind() === 'ready') {
+        updateGuide.setState({ kind: 'built-update' });
+      }
+      syncToolbar();
+    }).catch(() => {});
+  }
       return;
     }
     const pending = new Set<() => void>();
@@ -1353,6 +1485,16 @@ export function createPluginManagerView({
   changes.addListener(changed);
 
   void renderAll();
+  if (checkBuiltUpdate) {
+    void checkBuiltUpdate(signal).then(hasUpdate => {
+      if (!hasUpdate || signal.aborted) return;
+      builtUpdateAvailable = true;
+      if (updateGuide.getKind() === 'ready') {
+        updateGuide.setState({ kind: 'built-update' });
+      }
+      syncToolbar();
+    }).catch(() => {});
+  }
 
   return {
     dispose() {

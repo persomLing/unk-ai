@@ -320,6 +320,7 @@ import { createPageSummaryCommand } from './features/page-reading/page-summary-c
 import { saveConversationManually } from './features/storage/manual-conversation-save.ts';
 import './features/skills/skills.css';
 import './features/skills/conversation-skill.css';
+import './features/plugins/plugin-update-guide.css';
 import { createModelGateway } from '../app/model-gateway.ts';
 import { capturePageTarget } from './features/page-reading/page-target-capture.ts';
 import { createPageReadState } from './features/page-reading/page-read-state.ts';
@@ -3621,7 +3622,7 @@ const slashCommands = createSlashCommandPalette({
       ...(pluginPanel?.commands() ?? []),
       { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
       { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
-      { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: '合并≤5集、依次排队≤10集，支持贴链接', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', '视频', '笔记'] },
+      { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: 'YouTube 与 B 站视频笔记、截帧配图和画面识别', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', 'youtube', '视频', '笔记'] },
       { id: 'img', group: '通用指令', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
       { id: 'new', group: '通用指令', command: '/new', label: '新建对话', description: '开启一段新的空白对话', icon: 'edit', keywords: ['chat', 'xin', '新对话'] },
     ];
@@ -4448,6 +4449,7 @@ const startupController = new AbortController();
       // A workbench click is the binding point. Capture the current document
       // after the background tab lookup instead of rejecting an unchanged tab
       // against a possibly older SPA document remembered by the sidebar.
+      connectPageControl: () => chrome.runtime.connect({ name: 'unk-plugin-page-control' }),
       captureTarget: signal => capturePageTarget({ ...conversationBrowser, signal }),
       sendPageMessage: conversationBrowser.sendMessage,
       readPage: (target, deep, signal) => readCurrentPageForRequest('', { target, deep, signal }),
@@ -4485,7 +4487,11 @@ const startupController = new AbortController();
     scope: () => state.conversation?.id || '',
     onError: error => toast((error as Error)?.message || '功能加载失败，请重试。', 'error'),
     async load() {
-      const { createPluginLibraryView } = await import('./features/plugins/plugin-library-view.ts');
+      const [{ createPluginLibraryView }, { detectBuiltExtensionUpdate }] = await Promise.all([
+        import('./features/plugins/plugin-library-view.ts'),
+        import('./features/plugins/plugin-build-check.ts'),
+      ]);
+      const loadedSidepanelModule = document.querySelector('script[type="module"][src]')?.getAttribute('src') ?? null;
       return () => createPluginLibraryView({
         root: $<HTMLDialogElement>('#plugins-dialog')!,
         entries: allPluginEntries,
@@ -4496,6 +4502,8 @@ const startupController = new AbortController();
         hostVersion,
         manualStore: localManualStore,
         panel: pluginPanel,
+        refreshEntries: async () => mergePluginEntries(pluginEntries, await loadRuntimePluginEntries({ hostVersion })),
+        checkBuiltUpdate: signal => detectBuiltExtensionUpdate({ page: 'sidepanel', loadedModule: loadedSidepanelModule, signal }),
         onTogglePlugin: id => { void pluginPanel?.toggle(id); },
         onReloadExtension: () => { chrome.runtime?.reload?.(); },
         onNotice: (message, kind) => toast(message, kind),

@@ -1,4 +1,4 @@
-import type { VideoCue, VideoIdentity, VideoMetadata, VideoTrack, VideoUnavailableReason } from './video-request.ts';
+import type { VideoCue, BiliIdentity, VideoMetadata, VideoTrack, VideoUnavailableReason } from './video-request.ts';
 
 type VideoPart = { page: number; cid: number; duration: number; part?: string };
 type TrackRow = { lan?: string; lan_doc?: string; subtitle_url?: string; ai_type?: unknown; id_str?: string; id?: string | number };
@@ -32,9 +32,9 @@ export function biliApiData(response: unknown): BiliData {
   return (response as BiliResponse).data!;
 }
 
-export function biliVideoMetadata(response: unknown, url: unknown): VideoMetadata {
+export function biliVideoMetadata(response: unknown, url: unknown): VideoMetadata & BiliIdentity {
   const parsed = parseVideoUrl(url), data = biliApiData(response);
-  if (!parsed || (parsed.bvid && data.bvid !== parsed.bvid) || (parsed.aid && data.aid !== parsed.aid)
+  if (parsed?.platform !== 'bilibili' || (parsed.bvid && data.bvid !== parsed.bvid) || (parsed.aid && data.aid !== parsed.aid)
     || !/^BV[a-zA-Z0-9]{10}$/.test(data.bvid || '') || !Array.isArray(data.pages)) throw fail();
   const parts = data.pages.filter(page => page?.page === parsed.part);
   if (parts.length !== 1) throw videoError('VIDEO_PART_MISSING', '找不到当前视频分 P，请等待页面加载完成后重试。');
@@ -69,7 +69,7 @@ export function biliSubtitleUrl(value: unknown) {
   } catch { throw videoError('VIDEO_SUBTITLE_URL_DENIED', '字幕地址不在支持的 B 站字幕来源中，已停止读取。'); }
 }
 
-export function biliSubtitleTrack(response: unknown, video: VideoIdentity): SubtitleTrack | null {
+export function biliSubtitleTrack(response: unknown, video: BiliIdentity): SubtitleTrack | null {
   const data = biliApiData(response);
   if (data.cid !== video.cid || data.aid !== video.aid || data.bvid !== video.bvid) {
     throw videoError('PAGE_CHANGED', '播放器与原视频分 P 不一致，请重新读取。');
@@ -94,7 +94,7 @@ export function biliSubtitleTrack(response: unknown, video: VideoIdentity): Subt
   return tracks[0] || null;
 }
 
-export function biliSubtitleBody(response: unknown, video: VideoIdentity): SubtitleResult {
+export function biliSubtitleBody(response: unknown, video: BiliIdentity): SubtitleResult {
   if (!response || !Array.isArray((response as SubtitleResponse).body)) throw fail('字幕文件没有有效正文，尚未生成笔记。');
   const cues = normalizeVideoCues((response as SubtitleResponse).body!.map(cue => ({
     startMs: typeof cue?.from === 'number' ? cue.from * 1000 : NaN,

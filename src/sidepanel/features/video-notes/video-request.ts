@@ -3,13 +3,16 @@ import type { ContextProviderInput } from '../../../types/slots.ts';
 
 export type VideoIllustrationMode = 'off' | 'frame' | 'generate';
 export type VideoUnavailableReason = 'no-subtitles' | 'empty-subtitles' | 'non-speech';
-export type VideoTrackKind = 'manual' | 'auto' | 'visual';
+export type VideoTrackKind = 'manual' | 'auto' | 'visual' | 'transcript';
 export type VideoTarget = PageTarget & { tabId: number; url: string };
 export type BoundVideoTarget = VideoTarget & { documentId: string };
-export type ParsedVideo = { platform: 'bilibili'; bvid: string; aid: number | null; part: number };
-export type VideoIdentity = { platform: 'bilibili'; bvid: string; aid: number; cid: number; part: number; duration: number };
+type YouTubeReference = { platform: 'youtube'; videoId: string; part: 1; bvid?: never; aid?: never; cid?: never };
+type BiliReference = { platform: 'bilibili'; bvid: string; aid: number | null; part: number };
+export type ParsedVideo = BiliReference | YouTubeReference;
+export type BiliIdentity = BiliReference & { aid: number; cid: number; duration: number };
+export type VideoIdentity = BiliIdentity | (YouTubeReference & { duration: number });
 export type VideoMetadata = VideoIdentity & { title: string; partCount?: number; partTitle?: string };
-export type BundleMetadata = Omit<VideoMetadata, 'cid'> & { parts: number[] };
+export type BundleMetadata = Omit<VideoMetadata & BiliIdentity, 'cid'> & { parts: number[] };
 export type VideoCue = { id: string; startMs: number; endMs: number; text: string };
 export type VideoTrack = { id: string; language: string; label: string; kind: VideoTrackKind };
 export type VisualCoverage = {
@@ -32,7 +35,7 @@ export type VideoResult = ReadyVideo | UnavailableVideo;
 export type MissingVideoEpisode = { part: number; title?: string; reason: VideoUnavailableReason };
 export type VideoBundle = Omit<VideoResultBase, 'video'> & { kind: 'multi-ready'; video: BundleMetadata; episodes: ReadyVideo[]; missingEpisodes?: MissingVideoEpisode[] };
 export type InvalidVideoParts = { version: 1; kind: 'invalid-parts'; invalidParts: number[]; partCount: number;
-  video: Pick<VideoMetadata, 'platform' | 'bvid' | 'aid' | 'title'>; target: VideoTarget; capturedAt: string };
+  video: Pick<VideoMetadata & BiliIdentity, 'platform' | 'bvid' | 'aid' | 'title'>; target: VideoTarget; capturedAt: string };
 export type UnavailableVideoBundle = { version: 1; kind: 'multi-unavailable'; target: VideoTarget;
   video: Omit<BundleMetadata, 'duration'>; missingEpisodes: MissingVideoEpisode[]; capturedAt: string };
 export type VideoReadingResult = VideoResult | VideoBundle | InvalidVideoParts | UnavailableVideoBundle;
@@ -42,6 +45,7 @@ type VideoRequestInput = PageCommandRequest & {
   frameFallback?: boolean;
   frameOffer?: unknown;
   parts?: number[];
+  youtubeHost?: VideoTarget;
 };
 export type VideoRequest = VideoRequestInput & {
   kind: 'video-notes';
@@ -60,8 +64,8 @@ export type VideoPort<Response> = {
 export type VideoPortConnector<Response> = (options: { name: string }) => VideoPort<Response>;
 export type VideoReply<Result> = { requestId?: string; error?: string; message?: string; result?: Result };
 export type VideoOwnerOptions = { signal?: AbortSignal; deadlineAt?: number; runId?: string; conversationId?: string; turnId?: string };
-type PageReference = Pick<ParsedVideo, 'part'> & Partial<Pick<ParsedVideo, 'bvid' | 'aid'>>;
-type CaptionVideo = { title?: string; partTitle?: string; part: number; partCount?: number; parts?: number[] };
+type PageReference = YouTubeReference | { platform?: 'bilibili'; part: number; bvid?: string; aid?: number | null };
+type CaptionVideo = { platform?: VideoIdentity['platform']; title?: string; partTitle?: string; part: number; partCount?: number; parts?: number[] };
 
 import { assertPageTarget, pageTargetFields } from '../../../utils/page-target.ts';
 
@@ -83,8 +87,17 @@ export function parseVideoUrl(value: unknown): ParsedVideo | null {
   try {
     if (typeof value !== 'string' || value.length > 4096) return null;
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port
-      || !['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return null;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    if (['www.youtube.com', 'youtube.com', 'm.youtube.com', 'youtu.be'].includes(url.hostname)) {
+      const short = url.hostname === 'youtu.be';
+      const ids = url.searchParams.getAll('v');
+      const path = short ? /^\/([\w-]{11})\/?$/ : /^\/(?:shorts|live|embed)\/([\w-]{11})\/?$/;
+      const videoId = !short && url.pathname === '/watch' && ids.length === 1
+        ? ids[0] : !ids.length && url.pathname.match(path)?.[1];
+      if (!videoId || !/^[\w-]{11}$/.test(videoId)) return null;
+      return { platform: 'youtube', videoId, part: 1 };
+    }
+    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return null;
     const match = url.pathname.match(/^\/video\/(BV[a-zA-Z0-9]{10}|av[1-9]\d*)\/?$/);
     const part = url.searchParams.get('p') ?? '1';
     if (!match || url.searchParams.getAll('p').length > 1 || !/^[1-9]\d{0,4}$/.test(part)) return null;
@@ -101,7 +114,7 @@ export function videoTarget(value: Parameters<typeof pageTargetFields>[0], { doc
   const fields = pageTargetFields(value);
   if (!Number.isInteger(fields.tabId) || fields.tabId! < 0 || !parseVideoUrl(fields.expectedUrl)
     || (documentRequired && !fields.documentId) || (fields.documentId && fields.documentId.length > 160)) {
-    throw videoError('VIDEO_TARGET_INVALID', '请选中 B 站普通视频页面后，再使用视频笔记。');
+    throw videoError('VIDEO_TARGET_INVALID', '请选中 B 站或 YouTube 视频页面后，再使用视频笔记。');
   }
   return { tabId: fields.tabId!, url: fields.expectedUrl!,
     ...(fields.documentId ? { documentId: fields.documentId } : {}) };
@@ -120,6 +133,15 @@ export function captureVideoRequest(value: VideoRequestInput | null | undefined)
     return { kind: 'video-notes', version: 1, ...(target ? { target } : {}), ...(explicitTarget ? { explicitTarget: true } : {}), illustration, rejectionReason };
   }
   const target = videoTarget(value.target);
+  if (parseVideoUrl(target.url)?.platform === 'youtube' && (value.parts !== undefined || (explicitTarget && (value.frameFallback || illustration === 'frame')))) {
+    throw videoError('VIDEO_REQUEST_INVALID', '请打开单个 YouTube 视频页面后再使用截帧或画面识别。');
+  }
+  if (value.youtubeHost) {
+    const host = videoTarget(value.youtubeHost);
+    if (!explicitTarget || host.tabId !== target.tabId || parseVideoUrl(host.url)?.platform !== 'youtube'
+      || parseVideoUrl(target.url)?.platform !== 'youtube') throw invalid();
+    return { kind: 'video-notes', version: 1, target, explicitTarget, youtubeHost: host, illustration };
+  }
   if (value.frameFallback === true) {
     if (value.parts !== undefined) throw invalid();
     const frameOffer = validateVideoResult(value.frameOffer, target);
@@ -153,20 +175,30 @@ export function normalizeVideoCues(values: unknown, duration: number): VideoCue[
   return cues;
 }
 
+export function validatedVideoIdentity(video: VideoIdentity, parsed: ParsedVideo): VideoIdentity | null {
+  if (!video || !Number.isFinite(video.duration) || video.duration <= 0
+    || !Number.isSafeInteger(Math.round(video.duration * 1000)) || video.part !== parsed.part) return null;
+  if (video.platform === 'youtube') {
+    if (parsed.platform !== 'youtube' || video.videoId !== parsed.videoId) return null;
+    return { ...parsed, duration: video.duration };
+  }
+  if (parsed.platform !== 'bilibili' || video.platform !== 'bilibili' || !/^BV[a-zA-Z0-9]{10}$/.test(video.bvid || '')
+    || !integer(video.aid) || !integer(video.cid)
+    || (parsed.bvid && parsed.bvid !== video.bvid) || (parsed.aid && parsed.aid !== video.aid)) return null;
+  return { platform: 'bilibili', bvid: video.bvid, aid: video.aid, cid: video.cid, part: video.part, duration: video.duration };
+}
+
 export function validateVideoResult(value: unknown, expectedTarget?: PageTarget | null): VideoResult {
   if (!value || (value as VideoResult).version !== 1 || !['ready', 'unavailable'].includes((value as VideoResult).kind)) throw invalid();
   const target = videoTarget((value as VideoResult).target, { documentRequired: true });
   if (expectedTarget) assertPageTarget(expectedTarget, target);
   const parsed = parseVideoUrl(target.url)!, video = (value as VideoResult).video;
-  if (!video || video.platform !== 'bilibili' || !/^BV[a-zA-Z0-9]{10}$/.test(video.bvid || '')
-    || !integer(video.aid) || !integer(video.cid) || video.part !== parsed.part
+  const identity = validatedVideoIdentity(video, parsed);
+  if (!identity || (identity.platform === 'youtube' && (video.partCount !== undefined || video.partTitle !== undefined))
     || (video.partCount !== undefined && (!integer(video.partCount) || video.partCount < video.part || video.partCount > 99999))
-    || (parsed.bvid && parsed.bvid !== video.bvid) || (parsed.aid && parsed.aid !== video.aid)
-    || !Number.isFinite(video.duration) || video.duration <= 0 || !Number.isSafeInteger(Math.round(video.duration * 1000))
     || !field(video.title, 512) || !Number.isFinite(Date.parse((value as VideoResult).capturedAt))) throw invalid();
   const result: VideoResultBase & { kind: VideoResult['kind'] } = { version: 1, kind: (value as VideoResult).kind, target,
-    video: { platform: 'bilibili', bvid: video.bvid, aid: video.aid, cid: video.cid,
-      part: video.part, title: field(video.title, 512), duration: video.duration,
+    video: { ...identity, title: field(video.title, 512),
       ...(video.partCount !== undefined ? { partCount: video.partCount } : {}),
       ...(field(video.partTitle, 256) ? { partTitle: field(video.partTitle, 256) } : {}) },
     capturedAt: (value as VideoResult).capturedAt };
@@ -176,7 +208,7 @@ export function validateVideoResult(value: unknown, expectedTarget?: PageTarget 
   }
   const track = (value as ReadyVideo).track;
   if (!track || !field(track.id, 120) || !/^(?:[a-z]{2,3})(?:-[a-z0-9]{2,8})*$/i.test(track.language || '')
-    || !['manual', 'auto', 'visual'].includes(track.kind)) throw invalid();
+    || (!['manual', 'auto', 'visual'].includes(track.kind) && !(identity.platform === 'youtube' && track.kind === 'transcript'))) throw invalid();
   if (track.kind === 'visual' && (!Array.isArray((value as ReadyVideo).cues) || (value as ReadyVideo).cues.length > 240
     || (value as ReadyVideo).cues.some(cue => typeof cue?.text !== 'string' || cue.text.length > 680))) throw invalid();
   const cues = normalizeVideoCues((value as ReadyVideo).cues, video.duration);
@@ -237,7 +269,7 @@ export function validateVideoBundleResult(value: unknown, expectedTarget?: PageT
     || !Number.isFinite(Date.parse(value.capturedAt))) throw invalid();
   const parts = video.parts.map(Number);
   const parsed = parseVideoUrl(target.url)!;
-  if ((parsed.bvid && parsed.bvid !== video.bvid) || (parsed.aid && parsed.aid !== video.aid)
+  if (parsed.platform !== 'bilibili' || (parsed.bvid && parsed.bvid !== video.bvid) || (parsed.aid && parsed.aid !== video.aid)
     || !parts.includes(parsed.part) || !parts.includes(video.part)
     || parts.some(p => !integer(p) || p > 99999) || new Set(parts).size !== parts.length) throw invalid();
   for (let i = 1; i < parts.length; i++) if (parts[i]! <= parts[i - 1]!) throw invalid();
@@ -302,8 +334,10 @@ export function selectedVideoTranscript(attachments: ContextProviderInput['attac
 export function createVideoAttachment(value: unknown): VideoAttachment {
   const transcript = validateVideoResult(value);
   if (transcript.kind !== 'ready') throw invalid();
+  const key = transcript.video.platform === 'youtube' ? 'youtube:' + transcript.video.videoId
+    : transcript.video.bvid + ':' + transcript.video.cid;
   return { type: 'video-transcript',
-    id: 'video:' + transcript.video.bvid + ':' + transcript.video.cid + ':' + transcript.track.id + ':' + transcript.capturedAt,
+    id: 'video:' + key + ':' + transcript.track.id + ':' + transcript.capturedAt,
     name: videoCaptionTitle(transcript.video, transcript.track.kind),
     size: new TextEncoder().encode(JSON.stringify(transcript)).byteLength, videoTranscript: transcript };
 }
@@ -325,12 +359,14 @@ export function videoCaptionTitle(video: CaptionVideo, kind?: VideoTrackKind | '
     return field(video.title, 512) + ' · ' + formatPartsShort(video.parts)
       + (video.partCount ? '/' + video.partCount : '') + ' 字幕';
   }
+  if (video.platform === 'youtube') return videoDisplayTitle(video) + (kind === 'visual' ? ' · YouTube 画面识别' : ' · YouTube 字幕');
   return videoDisplayTitle(video) + ' · P' + video.part
     + (video.partCount ? '/' + video.partCount : '') + (kind === 'visual' ? ' 画面识别' : ' 字幕');
 }
 
 /** Shareable fallback; only the original video/P and subtitle time are encoded. */
 export function videoPageUrl(video: PageReference) {
+  if (video.platform === 'youtube') return 'https://www.youtube.com/watch?v=' + video.videoId;
   const id = video.bvid || (integer(video.aid!) ? 'av' + video.aid : '');
   return 'https://www.bilibili.com/video/' + id + '/?p=' + video.part;
 }

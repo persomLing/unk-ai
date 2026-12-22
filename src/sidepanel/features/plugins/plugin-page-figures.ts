@@ -5,7 +5,7 @@ import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { assertPageTarget, requireBoundPageTarget } from '../../../utils/page-target.ts';
 import { PAGE_VISUAL_MAX_BYTES, visualRasterBytes } from '../../../utils/page-visual-context.ts';
 import { targetablePageFigures } from '../../../utils/visual-intent.ts';
-import { rasterBlob } from './plugin-assets.ts';
+import { encodeCanvas, rasterBlob } from './plugin-assets.ts';
 import type { createPluginAssets } from './plugin-assets.ts';
 
 type Target = { tabId: number; url: string; documentId: string };
@@ -17,7 +17,7 @@ const changed = () => Object.assign(new Error('网页或图片列表已变化，
 
 /** Only the host can resolve a key back to its exact tab, document and figure. */
 export function createPluginPageFigures(ports: Pick<PluginPorts, 'sendPageMessage' | 'captureTarget' | 'pageEnabled'>,
-  scope: PluginEffectScope, check: (permission: PluginPermission) => void, assets: ReturnType<typeof createPluginAssets>): PagePort {
+  scope: PluginEffectScope, check: (permission: PluginPermission) => void, assets: ReturnType<typeof createPluginAssets>): PagePort & { captureBoundRegion(target: Target, region: { x: number; y: number; w: number; h: number; viewportWidth: number; viewportHeight: number }, verify: () => Promise<void>, signal?: AbortSignal): Promise<Awaited<ReturnType<PagePort['captureViewport']>>> } {
   const tabs = new Map<string, { tabId: number; url: string; documentId?: string }>();
   const figures = new Map<string, Figure>();
   const listings = new Map<string, symbol>();
@@ -65,6 +65,7 @@ export function createPluginPageFigures(ports: Pick<PluginPorts, 'sendPageMessag
     { type, expectedScope, figureId, errorMessage }: {
       type: string; expectedScope: 'figure' | 'viewport'; figureId?: string; errorMessage: string;
     },
+    crop?: (blob: Blob, signal: AbortSignal) => Promise<Blob>,
   ) {
     await verify();
     const captureToken = crypto.randomUUID();
@@ -82,7 +83,8 @@ export function createPluginPageFigures(ports: Pick<PluginPorts, 'sendPageMessag
       }
       await verify();
       guard();
-      const result = await assets.put(rasterBlob(image.dataUrl), signal);
+      const blob = rasterBlob(image.dataUrl);
+      const result = await assets.put(crop ? await crop(blob, signal) : blob, signal);
       try { await verify(); guard(); return result; }
       catch (error) { assets.release(result.assetId); throw error; }
     } finally { signal.removeEventListener('abort', cancel); }
@@ -144,6 +146,37 @@ export function createPluginPageFigures(ports: Pick<PluginPorts, 'sendPageMessag
         expectedScope: 'figure',
         figureId,
         errorMessage: '未取得选中的主体图，请重新选择或上传实拍图。',
+      });
+    },
+    async captureBoundRegion(target, region, verify, external) {
+      const op = operation(external, false, 20000);
+      return captureBoundImage(target, verify, op, {
+        type: 'CAPTURE_PAGE_VISUAL_CONTEXT',
+        expectedScope: 'viewport',
+        errorMessage: '未取得已绑定页面的截图。',
+      }, async (blob, signal) => {
+        const bitmap = await awaitWithAbort(createImageBitmap(blob).then(image => {
+          if (signal.aborted) image.close();
+          signal.throwIfAborted();
+          return image;
+        }), signal);
+        try {
+          const sx = bitmap.width / region.viewportWidth;
+          const sy = bitmap.height / region.viewportHeight;
+          if (Math.abs(sx - sy) > 0.04) throw changed();
+          const left = Math.ceil(Math.max(0, region.x) * sx);
+          const top = Math.ceil(Math.max(0, region.y) * sy);
+          const right = Math.floor(Math.min(region.viewportWidth, region.x + region.w) * sx);
+          const bottom = Math.floor(Math.min(region.viewportHeight, region.y + region.h) * sy);
+          if (right <= left || bottom <= top) throw changed();
+          const canvas = document.createElement('canvas');
+          canvas.width = right - left;
+          canvas.height = bottom - top;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw changed();
+          ctx.drawImage(bitmap, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+          return encodeCanvas(canvas, signal, { mime: 'image/jpeg', quality: 0.88 });
+        } finally { bitmap.close(); }
       });
     },
     async captureViewport(external) {

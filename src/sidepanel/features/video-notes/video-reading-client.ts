@@ -1,12 +1,12 @@
-import type { VideoOwnerOptions, VideoPort, VideoPortConnector, VideoReadingResult, VideoReply } from './video-request.ts';
+import type { VideoOwnerOptions, VideoPort, VideoPortConnector, VideoReadingResult, VideoReply, VideoTarget } from './video-request.ts';
 
 type Response = VideoReply<VideoReadingResult> | null | undefined;
-type ReadingOptions = VideoOwnerOptions & { explicit?: boolean; parts?: number[] | null };
+type ReadingOptions = VideoOwnerOptions & { explicit?: boolean; youtubeHost?: VideoTarget; parts?: number[] | null };
 
 import { VIDEO_READING_PORT, VIDEO_LIMITS, videoError, videoTarget } from './video-request.ts';
 
 /** The port is the cancellation lease; closing the sidepanel also disconnects it. */
-export function readVideoTranscript(connect: VideoPortConnector<Response> | undefined, target: Parameters<typeof videoTarget>[0], { signal, deadlineAt, runId, conversationId, turnId, explicit = false, parts = null }: ReadingOptions = {}): Promise<VideoReadingResult | undefined> {
+export function readVideoTranscript(connect: VideoPortConnector<Response> | undefined, target: Parameters<typeof videoTarget>[0], { signal, deadlineAt, runId, conversationId, turnId, explicit = false, youtubeHost, parts = null }: ReadingOptions = {}): Promise<VideoReadingResult | undefined> {
   signal?.throwIfAborted();
   if (typeof connect !== 'function') throw videoError('VIDEO_READER_UNAVAILABLE', '视频字幕读取不可用，请重新打开扩展侧栏。');
   const requestId = 'video-' + crypto.randomUUID();
@@ -47,6 +47,7 @@ export function readVideoTranscript(connect: VideoPortConnector<Response> | unde
         target: fixedTarget,
         deadlineAt,
         ...(explicit ? { explicit: true } : {}),
+        ...(youtubeHost ? { youtubeHost } : {}),
         ...(Array.isArray(parts) && parts.length ? { parts } : {}),
       });
     } catch (error) { finish(reject, error); }

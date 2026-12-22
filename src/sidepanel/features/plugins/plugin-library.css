@@ -35,7 +35,13 @@
 .plugins-content { display: flex; flex-direction: column; min-height: 0; padding: 0 20px 18px; overflow: auto; overscroll-behavior: contain; }
 .plugins-main { display: flex; flex-direction: column; min-width: 0; }
 
-.plugins-toolbar { justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.plugins-toolbar { order: 0; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.plugins-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.plugins-main > .plugin-update-guide { order: 1; margin: 0 0 10px; }
+.plugins-main > .plugins-feedback-bar { order: 2; }
+.plugins-main > .plugins-empty,
+.plugins-main > .plugins-layout,
+.plugins-main > .plugins-discover-host { order: 3; }
 .plugins-dialog.is-empty .plugins-toolbar { justify-content: center; margin: 4px 0 6px; }
 .plugins-dialog.is-empty .plugins-toolbar .button { padding-inline: 20px; }
 

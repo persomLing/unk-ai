@@ -34,6 +34,7 @@ export interface ManagedPluginRecord {
   id: string;
   name: string;
   version: string;
+  pendingVersion?: string;
   description: string;
   slashCommand?: string;
   permissions: readonly PluginPermission[];
@@ -207,6 +208,8 @@ export async function loadPluginCatalog(options: {
     const isRuntime = entry.origin === 'runtime';
     const diskEntry = isRuntime ? undefined : diskMap.get(manifest.id);
     const runtimeRecord = isRuntime ? runtimeDiskMap.get(manifest.id) : undefined;
+    const diskVersion = isRuntime ? runtimeRecord?.manifest.version
+      : diskEntry?.hasPluginEntry && !diskEntry.error ? diskEntry.manifest?.version : undefined;
     const settings = settingsMap.get(manifest.id);
     const [usage, manualInfo] = await Promise.all([
       inspectUsage ? store.inspect(manifest.id) : Promise.resolve(undefined),
@@ -225,6 +228,7 @@ export async function loadPluginCatalog(options: {
       id: manifest.id,
       name: manifest.name,
       version: runtimeRecord?.manifest.version ?? manifest.version,
+      ...(diskVersion && diskVersion !== manifest.version ? { pendingVersion: diskVersion } : {}),
       description: runtimeRecord?.manifest.description ?? manifest.description,
       slashCommand: runtimeRecord?.manifest.slashCommand ?? manifest.slashCommand,
       permissions: manifest.permissions,
