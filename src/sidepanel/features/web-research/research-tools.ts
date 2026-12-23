@@ -55,7 +55,7 @@ type ReadToolResult = {
 };
 export type ResearchToolResult = SearchToolResult | ReadToolResult;
 export type ValidatedToolArguments = { name: ToolName; value: string; fingerprint: string };
-type UnavailableRead = { httpStatus: number; redirectBlocked: boolean };
+type UnavailableRead = { httpStatus?: number; redirectBlocked?: boolean };
 type CallOptions = { signal?: AbortSignal; deadlineAt?: number };
 type Operation = { signal: AbortSignal; deadlineAt?: number };
 type ResearchToolSchema = { type: 'function'; function: { name: ToolName; description: string; strict: true; parameters: ToolParameterSchema } };
@@ -66,6 +66,7 @@ type SearchRequestResult = { result: SearchPayload; fromPublicFallback: boolean 
 type FetchRequestResult = { result: Omit<FetchPayload, 'contentType' | 'pageStatus'> & { pageStatus?: number | null };
   fromPublicFallback: boolean };
 
+import { WEB_SEARCH_TIMEOUT_MS } from '../../../app/model-timeouts.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { PUBLIC_RESEARCH_REDIRECT_ERROR } from '../../../utils/public-research-request.ts';
 import { publicResearchUrl } from '../../../utils/public-research-url.ts';
@@ -81,7 +82,6 @@ const MAX_SOURCE_COUNT = 3 * MAX_SEARCH_RESULTS + 3;
 const MAX_BODY_CHARS = PUBLIC_RESEARCH_TEXT_CHARS;
 // Six full sources, worst-case JSON escaping and bounded metadata.
 const MAX_RESULT_CHARS = MAX_SEARCH_RESULTS * (MAX_BODY_CHARS * 6 + 32768) + 4096;
-const TOOL_TIMEOUT_MS = 12000;
 const SEARCH_RETRY_DELAY_MS = 250;
 const TEMPORARY_SEARCH_STATUS = [502, 503, 504];
 function temporarySearchFailure(failure: unknown): failure is ResearchFailure {
@@ -101,10 +101,10 @@ function freeze<T>(value: T): T {
 }
 
 export const RESEARCH_TOOL_CONTRACTS = freeze({
-  web_search: { readOnly: true, scope: 'public-web-current-turn', timeoutMs: TOOL_TIMEOUT_MS,
+  web_search: { readOnly: true, scope: 'public-web-current-turn', timeoutMs: WEB_SEARCH_TIMEOUT_MS,
     maxResultChars: MAX_RESULT_CHARS, maxQueryChars: MAX_QUERY_CHARS,
     cancellation: 'stop-waiting-and-abort-request; already-dispatched remote work may continue', retrySafe: true },
-  read_webpage: { readOnly: true, scope: 'sources-returned-by-this-turn-search', timeoutMs: TOOL_TIMEOUT_MS,
+  read_webpage: { readOnly: true, scope: 'sources-returned-by-this-turn-search', timeoutMs: 12_000,
     maxResultChars: MAX_RESULT_CHARS, maxBodyChars: MAX_BODY_CHARS,
     cancellation: 'stop-waiting-and-abort-request; already-dispatched remote work may continue', retrySafe: true },
 });
@@ -238,8 +238,9 @@ function readOutput(source: ToolSource, reused: boolean, unavailable?: Unavailab
       ...(Number.isInteger(unavailable.httpStatus) ? { httpStatus: unavailable.httpStatus } : {}) } : {}) };
   if (unavailable) {
     result.notice += unavailable.redirectBlocked
-      ? ' 本次重定向无法核验，未取得新正文。请在浏览器打开链接并引用最终网页。'
-      : ' 本次来源正文读取服务暂不可用，此次读取未取得新正文；下方只保留本轮已经取得的资料，读取范围以 readStatus 和 truncated 为准。不要重复读取这个失败来源；可核对其他已返回来源，证据不足时明确说明未读正文和无法核实的部分。';
+      ? ' 返回地址或重定向无法核验，未采纳该响应。请在浏览器打开链接并引用最终网页。'
+      : ' 本次未取得新正文。';
+    result.notice += ' 只保留本轮已有资料，读取范围以 readStatus 和 truncated 为准。不要重复读取这个失败来源。可核对其他来源，证据不足时明确说明未读正文和无法核实的部分。';
   } else if (source.resolvedUrl) result.notice += ' resolvedUrl 是实际读取的正文地址，url 是本轮原始来源地址。';
   // JSON escaping counts against the wire budget too, including cached bodies.
   while (JSON.stringify(result).length > MAX_RESULT_CHARS && result.source.text.length) {
@@ -333,7 +334,8 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     const abort = () => child.abort(operation.signal.reason);
     operation.signal.addEventListener('abort', abort, { once: true });
     const expiresAt = operation.deadlineAt;
-    const timeoutMs = Math.max(1, Math.min(TOOL_TIMEOUT_MS, expiresAt === undefined ? Infinity : expiresAt - now()));
+    const tool = RESEARCH_TOOL_CONTRACTS[purpose === 'web-search' ? 'web_search' : 'read_webpage'];
+    const timeoutMs = Math.max(1, Math.min(tool.timeoutMs, expiresAt === undefined ? Infinity : expiresAt - now()));
     const timer = setTimeout(() => child.abort(new DOMException('检索工具请求超时。', 'TimeoutError')), timeoutMs);
     try {
       assertLive();
@@ -487,6 +489,17 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         source: sourceOutput(unavailable),
       };
     };
+    const sourceUnavailable = (failure: UnavailableRead): ReadToolResult => {
+      // A parallel search can acquire newer evidence while this read waits.
+      const latest = byId.get(sourceId) || source;
+      const unavailable: ToolSource = latest.readStatus === 'body' && !latest.truncated
+        ? latest : { ...latest, readError: 'upstream-unavailable' };
+      const result = readOutput(unavailable, false, failure);
+      byUrl.set(source.url, unavailable);
+      byId.set(sourceId, unavailable);
+      publishSource(result.source);
+      return result;
+    };
     let fetched, fromPublicFallback;
     try { ({ result: fetched, fromPublicFallback } = await request('web-fetch', { url: source.url }, operation)); }
     catch (failure) {
@@ -503,20 +516,18 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       // Preserve evidence for an individual unavailable source without
       // degrading permission, cancellation, or deadline errors.
       if (!redirectBlocked && ![500, 502, 503, 504].includes((failure as ResearchFailure)?.status)) throw failure;
-      // A parallel search can acquire newer evidence while this read waits.
-      const latest = byId.get(sourceId) || source;
-      const unavailable: ToolSource = latest.readStatus === 'body' && !latest.truncated
-        ? latest : { ...latest, readError: 'upstream-unavailable' };
-      const result = readOutput(unavailable, false, { httpStatus: (failure as ResearchFailure).status, redirectBlocked });
-      byUrl.set(source.url, unavailable); byId.set(sourceId, unavailable);
-      publishSource(result.source);
-      return result;
+      return sourceUnavailable({ httpStatus: (failure as ResearchFailure).status, redirectBlocked });
     }
     operation.signal.throwIfAborted();
     assertLive();
     if (fetched?.ok === false || (Number(fetched?.pageStatus) >= 400)) {
       if (source.userProvided) {
         return userLinkUnavailable('该网页返回了错误状态或拒绝访问，未取得正文。', Number(fetched?.pageStatus) || null);
+      }
+      // A target page error inside a successful gateway response is local to this source.
+      const status = fetched.pageStatus;
+      if (fetched.ok !== false && status != null && Number.isInteger(status) && status >= 400 && status <= 599) {
+        return sourceUnavailable({ httpStatus: status });
       }
       throw error('ERR_RESEARCH_TOOL_SOURCE', '来源正文读取失败，不能视为已读取。');
     }
@@ -527,7 +538,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         return userLinkUnavailable('该链接跳转到了其他域名或不受支持的地址，基于安全限制未跟随读取。');
       }
     } else if (!verifiedRedirect && returnedUrl !== source.url) {
-      throw error('ERR_RESEARCH_TOOL_SOURCE', '读取返回的来源地址变化，不能改绑原来源。');
+      return sourceUnavailable({ redirectBlocked: true });
     }
     const text = fromPublicFallback
       ? (typeof fetched?.content === 'string' ? normalizeStructuredLines(fetched.content) : '')

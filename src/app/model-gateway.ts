@@ -154,7 +154,7 @@ import {
 } from '../utils/llm-client.ts';
 import { requestTokenUsage, reconcileActualTokenUsage, estimateTextTokens } from '../utils/token-usage.ts';
 import { IMAGE_PROMPT_LIMIT, IMAGE_TURN_TIMEOUT_MS, imageReferenceData } from '../utils/image-generation-command.ts';
-import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS } from './model-timeouts.ts';
+import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, WEB_SEARCH_TIMEOUT_MS } from './model-timeouts.ts';
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
@@ -163,7 +163,7 @@ export const MODEL_PURPOSES = Object.freeze([
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
   answer: ANSWER_TIMEOUT_MS, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
-  'research-decision': 8000, 'web-search': 25000, 'web-fetch': 25000, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
+  'research-decision': 8000, 'web-search': WEB_SEARCH_TIMEOUT_MS, 'web-fetch': 25000, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
   'video-summary': 60000, 'video-frame-transcript': 45000, 'image-generation': IMAGE_TURN_TIMEOUT_MS, 'illustration-plan': 15000,
   'prompt-optimize': 15000, 'prompt-draft': 30000, 'plugin-assist': 30000,
 });
