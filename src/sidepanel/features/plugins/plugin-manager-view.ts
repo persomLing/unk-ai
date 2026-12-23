@@ -19,7 +19,7 @@ import {
   pendingRuntimeInstallPrompt,
   pluginStatusLabel,
 } from './plugin-management-service.ts';
-import type { InstalledVersionSnapshot } from './plugin-discover-view.ts';
+import type { InstalledVersionSnapshot, PluginInstallProgress } from './plugin-discover-view.ts';
 import { createPluginDiscoverView } from './plugin-discover-view.ts';
 import type { ParsedPluginPackage } from './plugin-package.ts';
 import { parsePluginZip } from './plugin-package.ts';
@@ -62,6 +62,8 @@ interface Options {
   refreshEntries?: () => Promise<readonly PluginEntry[]>;
   checkBuiltUpdate?: (signal: AbortSignal) => Promise<boolean>;
   onReloadExtension?: () => void;
+  initialTab?: 'installed' | 'discover';
+  autoReloadDelayMs?: number;
   now?: () => number;
 }
 
@@ -102,6 +104,8 @@ export function createPluginManagerView({
   refreshEntries,
   checkBuiltUpdate,
   onReloadExtension,
+  initialTab = 'installed',
+  autoReloadDelayMs = 900,
   now = Date.now,
 }: Options) {
   const hasReloadHandler = typeof onReloadExtension === 'function';
@@ -132,7 +136,8 @@ export function createPluginManagerView({
   let pendingAction: PendingPluginInstall | null = null;
   let knownIds = new Set<string>();
   let knownCommands = new Set<string>();
-  let activeTab: 'installed' | 'discover' = 'installed';
+  let activeTab: 'installed' | 'discover' = registry && initialTab === 'discover' ? 'discover' : 'installed';
+  let autoReloadTimer: ReturnType<typeof setTimeout> | null = null;
   const installedVersions = new Map<string, InstalledVersionSnapshot>();
   let itemManualMap = new Map<string, { manualSource?: ManualSourceInfo; hasBuiltManual: boolean; version: string; name: string; origin: ManagedPluginOrigin }>();
 
@@ -406,7 +411,7 @@ export function createPluginManagerView({
         ...(registry.setSource ? { onChangeSource: next => registry.setSource!(next) } : {}),
         getInstalledVersion: id => installedVersions.get(id),
         fetchCatalog: reqSignal => registry.fetchCatalog(reqSignal),
-        onInstall: (entry, isUpdate) => installFromRegistry(entry, isUpdate),
+        onInstall: (entry, isUpdate, onProgress) => installFromRegistry(entry, isUpdate, onProgress),
         onPreviewManual: entry => openRegistryManual(entry),
       })
     : null;
@@ -511,10 +516,21 @@ export function createPluginManagerView({
     report(installedPluginNotice(result));
   }
 
+  function scheduleAutoReload(): void {
+    if (!hasReloadHandler || signal.aborted) return;
+    if (autoReloadTimer !== null) clearTimeout(autoReloadTimer);
+    autoReloadTimer = setTimeout(() => {
+      autoReloadTimer = null;
+      if (!signal.aborted) onReloadExtension?.();
+    }, Math.max(0, autoReloadDelayMs));
+  }
+
   async function executeCompiledInstall(
     pending: Extract<PendingPluginInstall, { kind: 'install-compiled' }>,
+    onProgress?: (progress: PluginInstallProgress) => void,
   ): Promise<void> {
     if (!runtimeDir) return;
+    onProgress?.({ stage: 'installing', percent: 95 });
     const result = await runtimeDir.installCompiledPlugin(pending.parsed, {
       allowOverwrite: pending.allowOverwrite,
       source: pending.source,
@@ -528,18 +544,38 @@ export function createPluginManagerView({
     confirmDeleteId = null;
     await renderAll();
     discoverView?.syncInstalled();
-    updateGuide.setState({ kind: 'installed-compiled', detail: installedCompiledPluginNotice(result) });
-    report(installedCompiledPluginNotice(result));
+    const shouldAutoReload = Boolean(result.upgraded && hasReloadHandler);
+    const noticeText = shouldAutoReload
+      ? `已更新「${result.manifest.name}」至 v${result.manifest.version}，即将自动重载 UNK 生效…`
+      : installedCompiledPluginNotice(result);
+    updateGuide.setState({ kind: 'installed-compiled', detail: noticeText });
+    report(noticeText);
+    if (shouldAutoReload) {
+      onProgress?.({ stage: 'reloading', percent: 100, message: '更新完成，即将自动重载 UNK…' });
+      scheduleAutoReload();
+    }
   }
 
-  async function installFromRegistry(entry: RegistryPluginEntry, isUpdate: boolean): Promise<void> {
+  async function installFromRegistry(
+    entry: RegistryPluginEntry,
+    isUpdate: boolean,
+    onProgress?: (progress: PluginInstallProgress) => void,
+  ): Promise<void> {
     if (!registry || busy || signal.aborted) return;
     clearPendingAuth();
     busy = true;
     syncToolbar();
     try {
-      const zipFile = await registry.downloadPackage(entry, signal);
+      const zipFile = await registry.downloadPackage(entry, signal, download => {
+        onProgress?.({
+          stage: 'downloading',
+          percent: Math.min(85, Math.round(download.percent * 0.85)),
+          loadedBytes: download.loaded,
+          totalBytes: download.total,
+        });
+      });
       if (signal.aborted) return;
+      onProgress?.({ stage: 'verifying', percent: 90 });
       const otherCommands = [...knownCommands].filter(cmd => cmd !== entry.slashCommand);
       const parsed = await parsePluginZip(zipFile, {
         existingCommands: otherCommands,
@@ -563,7 +599,7 @@ export function createPluginManagerView({
       };
       const granted = await ensureRuntimeAccess(pending);
       if (!granted) return;
-      await executeCompiledInstall(pending);
+      await executeCompiledInstall(pending, onProgress);
     } catch (err) {
       if (!signal.aborted && !isAbortError(err)) {
         report((err as Error).message || '在线安装插件失败。', true);
@@ -775,7 +811,7 @@ export function createPluginManagerView({
     if (bundled && manifest) {
       enableSwitch = document.createElement('button');
       enableSwitch.type = 'button';
-      enableSwitch.className = 'button button-secondary plugin-manager-switch';
+      enableSwitch.className = 'plugin-manager-switch';
       enableSwitch.setAttribute('role', 'switch');
       enableSwitch.setAttribute('aria-label', `启用${name}`);
       head.append(enableSwitch);
@@ -1485,6 +1521,9 @@ export function createPluginManagerView({
   changes.addListener(changed);
 
   void renderAll();
+  if (activeTab === 'discover') {
+    discoverView?.activate();
+  }
   if (checkBuiltUpdate) {
     void checkBuiltUpdate(signal).then(hasUpdate => {
       if (!hasUpdate || signal.aborted) return;
@@ -1497,7 +1536,15 @@ export function createPluginManagerView({
   }
 
   return {
+    setActiveTab(tab: 'installed' | 'discover') {
+      if (signal.aborted) return;
+      setActiveTab(tab);
+    },
     dispose() {
+      if (autoReloadTimer !== null) {
+        clearTimeout(autoReloadTimer);
+        autoReloadTimer = null;
+      }
       discoverView?.dispose();
       lifetime.abort();
       removals.clear();

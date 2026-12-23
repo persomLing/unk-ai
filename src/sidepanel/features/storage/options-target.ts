@@ -1,4 +1,4 @@
-export type OptionsNavigationTarget = '' | 'storage' | 'model' | 'account' | 'api' | 'plugins' | 'fund' | 'topics';
+export type OptionsNavigationTarget = '' | 'storage' | 'model' | 'account' | 'api' | 'plugins' | 'plugins-discover' | 'fund' | 'topics';
 
 interface OptionsTab {
   id?: number;
@@ -30,6 +30,7 @@ const TARGET_PATHS: Record<OptionsNavigationTarget, string> = {
   account: 'src/options/index.html?mode=account#account-section',
   api: 'src/options/index.html?mode=api#connection-section',
   plugins: 'src/options/index.html#plugins-section',
+  'plugins-discover': 'src/options/index.html?pluginTab=discover#plugins-section',
   fund: 'src/options/index.html#fund-section',
   topics: 'src/options/index.html#topics-section',
 };
@@ -41,6 +42,7 @@ const TARGET_SECTIONS: Record<OptionsNavigationTarget, string> = {
   account: 'account-section',
   api: 'connection-section',
   plugins: 'plugins-section',
+  'plugins-discover': 'plugins-section',
   fund: 'fund-section',
   topics: 'topics-section',
 };
@@ -87,7 +89,11 @@ export async function openOptionsTarget(
         }
         if (sectionId && tabs.sendMessage) {
           void Promise.resolve(
-            tabs.sendMessage(existing.id, { type: 'UNK_FOCUS_OPTIONS_SECTION', sectionId }),
+            tabs.sendMessage(existing.id, {
+              type: 'UNK_FOCUS_OPTIONS_SECTION',
+              sectionId,
+              ...(target === 'plugins-discover' ? { pluginTab: 'discover' } : {}),
+            }),
           ).catch(() => {});
         }
         return;

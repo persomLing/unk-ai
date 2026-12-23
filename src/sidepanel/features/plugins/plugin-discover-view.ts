@@ -10,6 +10,14 @@ export interface InstalledVersionSnapshot {
   origin: 'bundled' | 'runtime' | 'disk-source';
 }
 
+export interface PluginInstallProgress {
+  stage: 'downloading' | 'verifying' | 'installing' | 'reloading';
+  percent: number;
+  loadedBytes?: number;
+  totalBytes?: number;
+  message?: string;
+}
+
 export interface PluginDiscoverViewOptions {
   root: HTMLElement;
   repository: string;
@@ -19,8 +27,59 @@ export interface PluginDiscoverViewOptions {
   onChangeSource?: (source: MirrorSource) => Promise<void>;
   getInstalledVersion(id: string): InstalledVersionSnapshot | undefined;
   fetchCatalog(signal?: AbortSignal): Promise<{ repository?: string; updatedAt: string; plugins: readonly RegistryPluginEntry[] }>;
-  onInstall(entry: RegistryPluginEntry, isUpdate: boolean): Promise<void>;
+  onInstall(
+    entry: RegistryPluginEntry,
+    isUpdate: boolean,
+    onProgress?: (progress: PluginInstallProgress) => void,
+  ): Promise<void>;
   onPreviewManual(entry: RegistryPluginEntry): Promise<void>;
+}
+
+interface ProgressNodes {
+  button: HTMLButtonElement;
+  label: HTMLElement;
+  meta: HTMLElement;
+  track: HTMLElement;
+  fill: HTMLElement;
+  isUpdate: boolean;
+}
+
+function formatByteCount(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${Math.max(0.1, bytes / 1024).toFixed(1)} KiB`;
+}
+
+function progressButtonLabel(progress: PluginInstallProgress | null, isUpdate: boolean): string {
+  if (!progress) return isUpdate ? '更新中...' : '安装中...';
+  switch (progress.stage) {
+    case 'downloading': return `下载中 ${progress.percent}%`;
+    case 'verifying': return '校验中...';
+    case 'installing': return '写入中...';
+    case 'reloading': return '即将重载...';
+  }
+}
+
+function progressStageLabel(progress: PluginInstallProgress): string {
+  if (progress.message) return progress.message;
+  switch (progress.stage) {
+    case 'downloading': return '正在下载插件包…';
+    case 'verifying': return '正在校验插件包…';
+    case 'installing': return '正在写入扩展目录…';
+    case 'reloading': return '更新完成，即将自动重载 UNK…';
+  }
+}
+
+function progressMetaText(progress: PluginInstallProgress): string {
+  const pct = `${Math.max(0, Math.min(100, Math.round(progress.percent)))}%`;
+  if (
+    progress.stage === 'downloading'
+    && typeof progress.loadedBytes === 'number'
+    && typeof progress.totalBytes === 'number'
+    && progress.totalBytes > 0
+  ) {
+    return `${formatByteCount(progress.loadedBytes)} / ${formatByteCount(progress.totalBytes)} · ${pct}`;
+  }
+  return pct;
 }
 
 /** Shared discover/search pane for browsing and installing plugins from Gitee or GitHub registry. */
@@ -97,7 +156,21 @@ export function createPluginDiscoverView({
   let loading = false;
   let activeFetch: AbortController | null = null;
   let busyPluginId: string | null = null;
+  let activeProgress: PluginInstallProgress | null = null;
+  let activeProgressNodes: ProgressNodes | null = null;
   let globalBusy = false;
+
+  function applyProgressToNodes(nodes: ProgressNodes, progress: PluginInstallProgress): void {
+    const clamped = Math.max(0, Math.min(100, Math.round(progress.percent)));
+    nodes.button.textContent = progressButtonLabel(progress, nodes.isUpdate);
+    nodes.label.textContent = progressStageLabel(progress);
+    nodes.meta.textContent = progressMetaText(progress);
+    nodes.track.setAttribute('aria-valuenow', String(clamped));
+    if (nodes.fill.style) {
+      nodes.fill.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
+    }
+    nodes.fill.dataset.percent = String(clamped);
+  }
 
   function setStatus(text: string, isError = false): void {
     statusLine.hidden = !text;
@@ -107,6 +180,7 @@ export function createPluginDiscoverView({
 
   function render(): void {
     list.replaceChildren();
+    activeProgressNodes = null;
     refreshBtn.disabled = loading || globalBusy || Boolean(busyPluginId);
     if (sourceSelect) {
       sourceSelect.disabled = loading || globalBusy || Boolean(busyPluginId);
@@ -195,7 +269,7 @@ export function createPluginDiscoverView({
         installBtn.textContent = `需 UNK AI v${item.minHostVersion}+`;
         installBtn.disabled = true;
       } else if (busyPluginId === item.id) {
-        installBtn.textContent = hasUpdate ? '更新中...' : '安装中...';
+        installBtn.textContent = progressButtonLabel(activeProgress, hasUpdate);
         installBtn.disabled = true;
       } else if (upToDate) {
         installBtn.textContent = installed?.origin === 'bundled' ? '已在源码中内置' : `已安装 v${installed!.version}`;
@@ -214,9 +288,28 @@ export function createPluginDiscoverView({
       installBtn.addEventListener('click', () => {
         if (busyPluginId || globalBusy) return;
         busyPluginId = item.id;
+        activeProgress = {
+          stage: 'downloading',
+          percent: 0,
+          loadedBytes: 0,
+          totalBytes: item.size,
+        };
         render();
-        void onInstall(item, hasUpdate).finally(() => {
-          busyPluginId = null;
+        const reportProgress = (progress: PluginInstallProgress) => {
+          if (signal.aborted || busyPluginId !== item.id) return;
+          activeProgress = progress;
+          if (activeProgressNodes) {
+            applyProgressToNodes(activeProgressNodes, progress);
+          } else {
+            render();
+          }
+        };
+        void onInstall(item, hasUpdate, reportProgress).finally(() => {
+          if (busyPluginId === item.id) {
+            busyPluginId = null;
+            activeProgress = null;
+            activeProgressNodes = null;
+          }
           if (!signal.aborted) render();
         });
       }, { signal });
@@ -241,7 +334,41 @@ export function createPluginDiscoverView({
       compatTag.textContent = `兼容 UNK AI v${item.minHostVersion}+`;
       infoRow.append(compatTag);
 
-      card.append(head, summary, infoRow);
+      card.append(head);
+
+      if (busyPluginId === item.id && activeProgress) {
+        const progressBox = doc.createElement('div');
+        progressBox.className = 'plugin-discover-progress';
+        progressBox.dataset.pluginProgress = item.id;
+        const progressHead = doc.createElement('div');
+        progressHead.className = 'plugin-discover-progress-head';
+        const progressLabel = doc.createElement('span');
+        progressLabel.className = 'plugin-discover-progress-label';
+        const progressMeta = doc.createElement('span');
+        progressMeta.className = 'plugin-discover-progress-meta';
+        progressHead.append(progressLabel, progressMeta);
+        const progressTrack = doc.createElement('div');
+        progressTrack.className = 'plugin-discover-progress-track';
+        progressTrack.setAttribute('role', 'progressbar');
+        progressTrack.setAttribute('aria-valuemin', '0');
+        progressTrack.setAttribute('aria-valuemax', '100');
+        const progressFill = doc.createElement('div');
+        progressFill.className = 'plugin-discover-progress-fill';
+        progressTrack.append(progressFill);
+        progressBox.append(progressHead, progressTrack);
+        card.append(progressBox);
+        activeProgressNodes = {
+          button: installBtn,
+          label: progressLabel,
+          meta: progressMeta,
+          track: progressTrack,
+          fill: progressFill,
+          isUpdate: hasUpdate,
+        };
+        applyProgressToNodes(activeProgressNodes, activeProgress);
+      }
+
+      card.append(summary, infoRow);
 
       if (item.permissions.length) {
         const permEl = doc.createElement('p');

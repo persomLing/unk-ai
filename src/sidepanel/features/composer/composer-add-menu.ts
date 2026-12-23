@@ -13,6 +13,7 @@ interface AddMenuOptions {
   onApplySkill: (record: SkillRecord) => unknown;
   onOpenSkills: (options?: { recordId?: string }) => unknown;
   onOpenPlugins?: () => unknown;
+  onOpenPluginUpdate?: (id: string) => unknown;
   onTogglePlugin?: (id: string) => void;
   onNotice?: (text: string, level: 'info' | 'error') => unknown;
 }
@@ -24,7 +25,7 @@ import { icon } from '../../icons.ts';
 
 /** A composer menu owns selection only; file, Agent and send actions keep their existing owners. */
 export function createComposerAddMenu({ root, trigger, store, getContextKey = () => '',
-  getSkillBlockReason = () => '', getSelectedSkillId = () => '', onApplySkill, onOpenSkills, onOpenPlugins, onTogglePlugin,
+  getSkillBlockReason = () => '', getSelectedSkillId = () => '', onApplySkill, onOpenSkills, onOpenPlugins, onOpenPluginUpdate, onTogglePlugin,
   onNotice = () => {} }: AddMenuOptions) {
   const document = root.ownerDocument;
   const list = root.querySelector<HTMLElement>('[data-menu-skills]')!;
@@ -111,6 +112,12 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
     const button = (event.target as Element).closest('button');
     if (!button || !root.contains(button) || button.disabled) return;
     if (!session || !current(session)) { close(); return; }
+    if (button.dataset.pluginUpdate && onOpenPluginUpdate) {
+      const id = button.dataset.pluginUpdate;
+      close();
+      onOpenPluginUpdate(id);
+      return;
+    }
     // Switching workbenches replaces the entry buttons. Close while this
     // selection still belongs to the current menu session.
     if (button.dataset.pluginEntry && onTogglePlugin) {

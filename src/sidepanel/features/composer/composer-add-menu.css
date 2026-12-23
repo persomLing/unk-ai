@@ -13,8 +13,8 @@
   font: inherit; font-size: 12px; line-height: 1.5; transition: var(--control-transition);
 }
 .composer-add-menu button:hover:not(:disabled), .composer-add-menu button:focus-visible { background: var(--surface-alt); color: var(--ink); }
-.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):hover:not(:disabled),
-.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):focus-visible:not(:disabled) { background: transparent; color: var(--ink); }
+.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):hover:not(:disabled),
+.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):focus-visible:not(:disabled) { background: transparent; color: var(--ink); }
 .composer-add-menu button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
 .composer-add-menu button:disabled, .composer-add-menu button[aria-disabled="true"] { opacity: .45; cursor: default; }
 .composer-add-menu button > .icon, .add-menu-skill-icon { width: 17px; height: 17px; flex: 0 0 17px; }
@@ -37,6 +37,18 @@
   font-size: 10px; color: var(--muted); white-space: nowrap;
 }
 .composer-add-menu .add-menu-mode[aria-pressed="true"] { color: var(--teal); border-color: var(--teal); }
+.add-menu-plugin-row { display: flex; align-items: center; gap: 6px; }
+.add-menu-plugin-row > [data-plugin-entry] { flex: 1 1 auto; width: auto; }
+.composer-add-menu .add-menu-plugin-update {
+  flex: 0 0 auto; width: auto; min-height: 24px; padding: 3px 9px;
+  border: 1px solid var(--teal); border-radius: 999px;
+  background: var(--teal-soft); color: var(--teal);
+  font-size: 10.5px; font-weight: 600; line-height: 1.3; white-space: nowrap;
+}
+.composer-add-menu .add-menu-plugin-update:hover:not(:disabled),
+.composer-add-menu .add-menu-plugin-update:focus-visible {
+  background: var(--teal); color: #fff;
+}
 [data-menu-skills] { color: var(--muted); font-size: 11px; }
 #attach-button .icon { transition: transform 180ms var(--ease-out); }
 #attach-button[aria-expanded="true"] .icon { transform: rotate(45deg); }

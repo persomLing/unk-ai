@@ -26,6 +26,7 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
   const document = menu.ownerDocument;
   const byKey = new Map(entries.map(entry => [settingsKey(entry.manifest.id), entry]));
   const removedIds = new Set<string>();
+  let availableUpdates = new Map<string, string>();
   let generation = 0, disposed = false, restoring = false;
   let capture: (() => PluginSnapshot) | undefined;
   let adoptNewDraft: ReturnType<typeof createPluginHostContext>['adoptDraft'] | undefined;
@@ -114,8 +115,36 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
       detail.textContent = item.slashCommand || item.description;
       button.title = item.description;
       button.append(name, detail);
-      menu.append(button);
+      const nextVersion = availableUpdates.get(item.id);
+      if (nextVersion) {
+        const row = document.createElement('div');
+        row.className = 'add-menu-plugin-row';
+        const updateBtn = document.createElement('button');
+        updateBtn.type = 'button';
+        updateBtn.className = 'add-menu-plugin-update';
+        updateBtn.dataset.pluginUpdate = item.id;
+        updateBtn.setAttribute('role', 'menuitem');
+        updateBtn.textContent = `有更新 v${nextVersion}`;
+        updateBtn.title = `${item.name}有新版本 v${nextVersion}，点击前往插件中心更新`;
+        updateBtn.setAttribute('aria-label', `${item.name}有新版本 v${nextVersion}，前往插件中心更新`);
+        row.append(button, updateBtn);
+        menu.append(row);
+      } else {
+        menu.append(button);
+      }
     }
+  }
+
+  function setAvailableUpdates(updates: ReadonlyMap<string, string>): void {
+    if (disposed) return;
+    if (
+      updates.size === availableUpdates.size
+      && [...updates.entries()].every(([id, ver]) => availableUpdates.get(id) === ver)
+    ) {
+      return;
+    }
+    availableUpdates = new Map(updates);
+    renderMenu();
   }
 
   function settingsChanged(items: Record<string, chrome.storage.StorageChange>, area: string) {
@@ -202,7 +231,7 @@ export function createPluginPanel({ entries, ports, changes, getConversation, re
   }
 
   return {
-    toggle, showConversation, syncMessages, markRemoved, restoreRemoved,
+    toggle, showConversation, syncMessages, markRemoved, restoreRemoved, setAvailableUpdates,
     isRemoved: (id: string) => removedIds.has(id),
     notifyChatState() { if (!disposed && runtime.ready()) notifyState?.(); },
     current: runtime.current,

@@ -19,6 +19,9 @@ export async function installPluginSettings(document: Document) {
   const moduleSelector = 'script[type="module"][src]';
   const loadedModule = document.querySelector(moduleSelector)?.getAttribute('src');
   const entries = await loadEntries();
+  const initialTab = new URLSearchParams(document.defaultView?.location?.search ?? '').get('pluginTab') === 'discover'
+    ? 'discover'
+    : 'installed';
   return createPluginManagerView({
     root: document.querySelector<HTMLElement>('#plugins-section')!,
     entries,
@@ -30,6 +33,7 @@ export async function installPluginSettings(document: Document) {
     hostVersion,
     manualStore: createLocalManualStore(),
     sdkGuide: PLUGIN_SDK_GUIDE,
+    initialTab,
     refreshEntries: loadEntries,
     checkBuiltUpdate: signal => detectBuiltExtensionUpdate({ page: 'options', loadedModule: loadedModule ?? null, signal }),
     onReloadExtension: () => { chrome.runtime?.reload?.(); },

@@ -308,6 +308,7 @@ import {
   loadRuntimePluginEntries,
   mergePluginEntries,
   createDefaultPluginRegistryClient,
+  checkAvailablePluginUpdates,
   createPluginPanel,
   createPluginImageSaver,
   pluginEntries,
@@ -2941,6 +2942,7 @@ composerAddMenu = createComposerAddMenu({
   getSelectedSkillId: () => state.attachments.find(item => item.type === 'skill')?.skill?.id || state.conversationSkill?.id || '',
   onApplySkill: applySkill, onOpenSkills: options => { void skillLibraryView.open(options); },
   onOpenPlugins: () => { void pluginLibraryView?.open(); },
+  onOpenPluginUpdate: () => openOptionsAt('plugins-discover'),
   onTogglePlugin: id => { void pluginPanel?.toggle(id); },
   onNotice: (message, kind) => toast(message, kind),
 });
@@ -4482,6 +4484,17 @@ const startupController = new AbortController();
         || state.compressing || agentSlot?.isBusy() || agentTaskRestart.isPending() || application.runner.active()),
     },
   });
+  void checkAvailablePluginUpdates({
+    entries: allPluginEntries,
+    registry: pluginRegistry,
+    hostVersion,
+    storage: chrome.storage.local,
+    signal: startupController.signal,
+  }).then(updates => {
+    if (!startupController.signal.aborted && updates.size) {
+      pluginPanel?.setAvailableUpdates(updates);
+    }
+  }).catch(() => {});
   pluginLibraryView = createDeferredView<Parameters<ReturnType<typeof createPluginLibraryView>['open']>>({
     claim: claimDialogOpen,
     scope: () => state.conversation?.id || '',

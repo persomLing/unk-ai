@@ -18,7 +18,7 @@ import {
   pendingRuntimeInstallPrompt,
   pluginStatusLabel,
 } from './plugin-management-service.ts';
-import type { InstalledVersionSnapshot } from './plugin-discover-view.ts';
+import type { InstalledVersionSnapshot, PluginInstallProgress } from './plugin-discover-view.ts';
 import { createPluginDiscoverView } from './plugin-discover-view.ts';
 import { registryCompatibilityMatches } from './plugin-registry.ts';
 import type { ParsedPluginPackage } from './plugin-package.ts';
@@ -59,12 +59,13 @@ export interface PluginLibraryViewOptions {
   refreshEntries?: () => Promise<readonly PluginEntry[]>;
   checkBuiltUpdate?: (signal: AbortSignal) => Promise<boolean>;
   onNotice?: (message: string, kind: string) => void;
+  autoReloadDelayMs?: number;
   now?: () => number;
 }
 
 /** Sidepanel modal with default-collapsed plugin cards, transparent `src/plugins` binding, and safe local manual preview. */
 export function createPluginLibraryView({
-  root, entries, store, sourceDir, runtimeDir, registry, hostVersion, manualStore = createLocalManualStore(), panel, onTogglePlugin, onReloadExtension, refreshEntries, checkBuiltUpdate, onNotice = () => {}, now = Date.now,
+  root, entries, store, sourceDir, runtimeDir, registry, hostVersion, manualStore = createLocalManualStore(), panel, onTogglePlugin, onReloadExtension, refreshEntries, checkBuiltUpdate, onNotice = () => {}, autoReloadDelayMs = 900, now = Date.now,
 }: PluginLibraryViewOptions) {
   if (!root || !store || !sourceDir || !panel) throw new TypeError('插件管理器缺少必要依赖。');
   const document = root.ownerDocument;
@@ -182,6 +183,7 @@ export function createPluginLibraryView({
   let session: ViewSession | null = null;
   let fileChoiceSession: ViewSession | null = null;
   let manualChoiceSession: { operation: ViewSession; pluginId: string } | null = null;
+  let autoReloadTimer: ReturnType<typeof setTimeout> | null = null;
   let busy = false, needsReload = false, builtUpdateAvailable = false;
   let activeTab: 'installed' | 'discover' = 'installed';
   let expandedId: string | null = null;
@@ -283,12 +285,20 @@ export function createPluginLibraryView({
         ...(registry.setSource ? { onChangeSource: next => registry.setSource!(next) } : {}),
         getInstalledVersion: id => installedVersions.get(id),
         fetchCatalog: reqSignal => registry.fetchCatalog(reqSignal),
-        onInstall: (entry, isUpdate) => {
+        onInstall: (entry, isUpdate, onProgress) => {
           const op = session;
           if (!op || !current(op)) return Promise.resolve();
           return run(op, async () => {
-            const zipFile = await registry.downloadPackage(entry, op.signal);
+            const zipFile = await registry.downloadPackage(entry, op.signal, download => {
+              onProgress?.({
+                stage: 'downloading',
+                percent: Math.min(85, Math.round(download.percent * 0.85)),
+                loadedBytes: download.loaded,
+                totalBytes: download.total,
+              });
+            });
             assertCurrent(op);
+            onProgress?.({ stage: 'verifying', percent: 90 });
             const otherCommands = [...knownCommands].filter(cmd => cmd !== entry.slashCommand);
             const parsed = await parsePluginZip(zipFile, {
               existingCommands: otherCommands,
@@ -312,7 +322,7 @@ export function createPluginLibraryView({
             };
             const granted = await acquireRuntimeWriteOrStagePending(op, pending);
             if (!granted) return;
-            await executeCompiledInstall(op, pending);
+            await executeCompiledInstall(op, pending, onProgress);
           });
         },
         onPreviewManual: entry => {
@@ -768,11 +778,22 @@ export function createPluginLibraryView({
     notice(installedPluginNotice(result), 'info');
   }
 
+  function scheduleAutoReload(): void {
+    if (disposed) return;
+    if (autoReloadTimer !== null) clearTimeout(autoReloadTimer);
+    autoReloadTimer = setTimeout(() => {
+      autoReloadTimer = null;
+      if (!disposed) onReloadExtension();
+    }, Math.max(0, autoReloadDelayMs));
+  }
+
   async function executeCompiledInstall(
     operation: ViewSession,
     pending: Extract<PendingPluginInstall, { kind: 'install-compiled' }>,
+    onProgress?: (progress: PluginInstallProgress) => void,
   ): Promise<void> {
     if (!runtimeDir) return;
+    onProgress?.({ stage: 'installing', percent: 95 });
     const result = await runtimeDir.installCompiledPlugin(pending.parsed, {
       allowOverwrite: pending.allowOverwrite,
       source: pending.source,
@@ -784,8 +805,16 @@ export function createPluginLibraryView({
     needsReload = true;
     expandedId = result.manifest.id;
     await loadSnapshot(operation);
-    updateGuide.setState({ kind: 'installed-compiled', detail: installedCompiledPluginNotice(result) });
-    notice(installedCompiledPluginNotice(result), 'info');
+    const shouldAutoReload = Boolean(result.upgraded);
+    const noticeText = shouldAutoReload
+      ? `已更新「${result.manifest.name}」至 v${result.manifest.version}，即将自动重载 UNK 生效…`
+      : installedCompiledPluginNotice(result);
+    updateGuide.setState({ kind: 'installed-compiled', detail: noticeText });
+    notice(noticeText, 'info');
+    if (shouldAutoReload) {
+      onProgress?.({ stage: 'reloading', percent: 100, message: '更新完成，即将自动重载 UNK…' });
+      scheduleAutoReload();
+    }
   }
 
   async function openRegistryManual(operation: ViewSession, entry: RegistryPluginEntry): Promise<void> {
@@ -1183,6 +1212,10 @@ export function createPluginLibraryView({
     close,
     dispose() {
       if (disposed) return;
+      if (autoReloadTimer !== null) {
+        clearTimeout(autoReloadTimer);
+        autoReloadTimer = null;
+      }
       close();
       disposed = true;
       discoverView?.dispose();

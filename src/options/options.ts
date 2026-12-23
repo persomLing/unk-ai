@@ -232,13 +232,19 @@ const navigation = installSettingsNavigation(document, {
   },
 });
 
+let pluginManager: Awaited<ReturnType<typeof installPluginSettings>> | undefined;
+let pendingPluginTab: 'discover' | undefined;
+
 function onRuntimeMessage(message: unknown) {
   if (disposed || !message || typeof message !== 'object') return;
-  const payload = message as { type?: unknown; sectionId?: unknown };
+  const payload = message as { type?: unknown; sectionId?: unknown; pluginTab?: unknown };
   if (payload.type !== 'UNK_FOCUS_OPTIONS_SECTION' || typeof payload.sectionId !== 'string') return;
   navigation.show(payload.sectionId);
   if (payload.sectionId === 'storage-section') {
     spotlightStorageControl();
+  } else if (payload.sectionId === 'plugins-section' && payload.pluginTab === 'discover') {
+    if (pluginManager) pluginManager.setActiveTab('discover');
+    else pendingPluginTab = 'discover';
   }
 }
 chrome.runtime?.onMessage?.addListener(onRuntimeMessage);
@@ -308,7 +314,11 @@ const disposeSuggestionSettings = installSuggestionSettings({ toggle: document.q
   feedback: document.querySelector<HTMLElement>('#next-exploration-status')!, storage: chrome.storage.local, changes: chrome.storage.onChanged });
 const disposeUpdateSettings = installUpdateSettings({ root: document.querySelector<HTMLElement>('#update-section')!, runtime: chrome.runtime });
 const fundSettings = installFundSettings(document);
-const pluginManager = await installPluginSettings(document);
+pluginManager = await installPluginSettings(document);
+if (pendingPluginTab) {
+  pluginManager.setActiveTab(pendingPluginTab);
+  pendingPluginTab = undefined;
+}
 let appearancePreferences = normalizeAppearance({
   version: 1,
   font: document.documentElement.dataset.font,

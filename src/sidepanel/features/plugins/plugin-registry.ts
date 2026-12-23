@@ -70,21 +70,44 @@ export function registryCompatibilityMatches(entry: Pick<RegistryPluginEntry, 'c
   } catch { return false; }
 }
 
+export interface PluginDownloadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+}
+
 export interface PluginRegistryClient {
   readonly repository: string;
   getSource?: () => MirrorSource;
   getRepository?: (source?: MirrorSource) => string;
   setSource?: (source: MirrorSource) => Promise<void>;
   fetchCatalog(signal?: AbortSignal): Promise<PluginRegistryDocument>;
-  downloadPackage(entry: RegistryPluginEntry, signal?: AbortSignal): Promise<{ name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }>;
+  downloadPackage(
+    entry: RegistryPluginEntry,
+    signal?: AbortSignal,
+    onProgress?: (progress: PluginDownloadProgress) => void,
+  ): Promise<{ name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }>;
   fetchManual(entry: RegistryPluginEntry, signal?: AbortSignal): Promise<string | null>;
 }
 
-async function readBoundedBytes(response: Response, limit: number, signal: AbortSignal, errorMessage: string): Promise<Uint8Array<ArrayBuffer>> {
+async function readBoundedBytes(
+  response: Response,
+  limit: number,
+  signal: AbortSignal,
+  errorMessage: string,
+  onProgress?: (progress: PluginDownloadProgress) => void,
+): Promise<Uint8Array<ArrayBuffer>> {
   const declared = Number(response.headers.get('Content-Length'));
   if (!response.body || (Number.isFinite(declared) && declared > limit)) {
     throw new Error(errorMessage);
   }
+  const expectedTotal = Number.isFinite(declared) && declared > 0 ? declared : limit;
+  const emitProgress = (loaded: number) => {
+    if (!onProgress) return;
+    const percent = expectedTotal > 0 ? Math.min(100, Math.round((loaded / expectedTotal) * 100)) : 0;
+    onProgress({ loaded, total: expectedTotal, percent });
+  };
+  emitProgress(0);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -95,6 +118,7 @@ async function readBoundedBytes(response: Response, limit: number, signal: Abort
       total += value.byteLength;
       if (total > limit) throw new Error(errorMessage);
       chunks.push(value);
+      emitProgress(total);
     }
   } finally {
     void reader.cancel().catch(() => {});
@@ -314,7 +338,15 @@ export async function fetchPluginRegistry({
 
 export async function downloadRegistryPluginZip(
   entry: RegistryPluginEntry,
-  { fetchImpl = fetch, signal }: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+  {
+    fetchImpl = fetch,
+    signal,
+    onProgress,
+  }: {
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+    onProgress?: (progress: PluginDownloadProgress) => void;
+  } = {},
 ): Promise<{ name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }> {
   const requestSignal = AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]);
   const isGitee = isTrustedGiteeHost(new URL(entry.downloadUrl).hostname);
@@ -330,7 +362,13 @@ export async function downloadRegistryPluginZip(
   if (!response.ok || !trusted) {
     throw new Error(`下载插件「${entry.name}」失败（HTTP ${response.status} 或来源不受信任）。`);
   }
-  const bytes = await readBoundedBytes(response, entry.size, requestSignal, `插件「${entry.name}」压缩包大小超出声明限制。`);
+  const bytes = await readBoundedBytes(
+    response,
+    entry.size,
+    requestSignal,
+    `插件「${entry.name}」压缩包大小超出声明限制。`,
+    onProgress,
+  );
   const digest = await sha256Hex(bytes);
   if (bytes.byteLength !== entry.size || digest !== entry.sha256) {
     throw new Error(`插件「${entry.name}」SHA-256 校验失败，已中止安装。`);
@@ -408,7 +446,11 @@ export function createDefaultPluginRegistryClient({
       const explicitUrl = registryUrl && activeSource === source ? registryUrl : undefined;
       return fetchPluginRegistry({ url: explicitUrl, source: activeSource, fetchImpl, signal });
     },
-    downloadPackage: (entry: RegistryPluginEntry, signal?: AbortSignal) => downloadRegistryPluginZip(entry, { fetchImpl, signal }),
+    downloadPackage: (
+      entry: RegistryPluginEntry,
+      signal?: AbortSignal,
+      onProgress?: (progress: PluginDownloadProgress) => void,
+    ) => downloadRegistryPluginZip(entry, { fetchImpl, signal, onProgress }),
     fetchManual: (entry: RegistryPluginEntry, signal?: AbortSignal) => fetchRegistryPluginManual(entry, { fetchImpl, signal }),
   };
   return Object.freeze(client);
