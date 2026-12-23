@@ -1,4 +1,4 @@
-import type { CanvasDocument, CanvasSurface, DecodedImage } from './canvas-surface.ts';
+import type { CanvasDocument, CanvasSurface, DecodedImage, DrawingContext } from './canvas-surface.ts';
 
 declare const document: CanvasDocument;
 declare const Image: new () => DecodedImage;
@@ -33,6 +33,11 @@ interface CanvasOptions {
   captureHeight?: number;
   quality?: number;
   maxBytes?: number;
+  afterDraw?: (context: DrawingContext, info: {
+    crop: { x: number; y: number; width: number; height: number };
+    outputWidth: number;
+    outputHeight: number;
+  }) => void;
 }
 
 import { resizeStitchPlanForPixelLimit } from "./page-capture.ts";
@@ -132,6 +137,13 @@ export async function cropImageDataUrl(dataUrl: string, rect: CropRect | null | 
     canvas.width,
     canvas.height,
   );
+  if (typeof options.afterDraw === "function") {
+    options.afterDraw(context, {
+      crop: { x: normalized.x, y: normalized.y, width: normalized.width, height: normalized.height },
+      outputWidth: canvas.width,
+      outputHeight: canvas.height,
+    });
+  }
   return encodeCanvas(canvas, "image/jpeg", 0.86, options);
 }
 

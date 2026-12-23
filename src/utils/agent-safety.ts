@@ -260,6 +260,14 @@ export function assessAgentAction({
     return classified.level === 'confirm' ? classified : strictConfirm(settings) || classified;
   }
 
+  if (action === AGENT_ACTIONS.hover) {
+    if (!target) return { level: 'blocked', reason: '目标元素不在当前快照中。' };
+    if (target.uploadOnly === true) return { level: 'blocked', reason: '这个文件输入目标仅允许专用参考图片上传。' };
+    const classified = classifyElement(target, { currentUrl });
+    if (classified.level === 'blocked') return classified;
+    return strictConfirm(settings) || { level: 'normal', reason: '' };
+  }
+
   if (action === AGENT_ACTIONS.press) {
     if (target) {
       const classified = classifyElement(target, { currentUrl });

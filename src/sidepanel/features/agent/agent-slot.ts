@@ -28,7 +28,7 @@ import { normalizeAgentReferenceImages, assertAgentReferenceTarget, assertAgentV
 import { assertPageTarget, requireBoundPageTarget } from '../../../utils/page-target.ts';
 import { estimateMessagesTokens } from '../../../utils/context.ts';
 import { mergeRegionReadings, summarizeRegionReadings, regionReadingSources } from '../../../utils/agent-region-data.ts';
-import { agentReadingSources, boundedPageReadings, observationFeedback, assessChapterCompletion } from '../../../utils/agent-evidence.ts';
+import { agentReadingSources, boundedPageReadings, computeObservationDiff, observationFeedback, assessChapterCompletion } from '../../../utils/agent-evidence.ts';
 import { createAgentDiagnosticReporter, agentDiagnosticError } from '../../../utils/agent-diagnostics.ts';
 import { agentDiagnosticFingerprint } from '../../../utils/agent-diagnostic-fields.ts';
 import { agentTargetKey, verifyAgentAction, verifyAgentState, needsAgentPlan, agentRecoveryProfile,
@@ -72,7 +72,7 @@ type Metric = { phase: MetricPhase; durationMs: number; step: number } & Partial
 type PageReading = ReturnType<typeof boundedPageReadings>[number] & { documentId?: string; rows?: never };
 type RegionReading = ReturnType<typeof mergeRegionReadings>[number];
 type ProgressCheckpoint = ReturnType<typeof taskProgressCheckpoint>;
-type Observation = AgentObservation & { url: string; snapshotId: string; title?: string;
+type Observation = AgentObservation & { url: string; snapshotId: string; title?: string; ariaTree?: string; alerts?: string[];
   flags?: { captcha?: boolean; passwordField?: boolean; login?: boolean; uploadRequiresHandoff?: boolean }; frames?: number };
 type Reply = Partial<Observation> & {
   ok?: boolean; error?: string; message?: string; origin?: string; text?: string; dataUrl?: string; capturedAt?: string;
@@ -134,7 +134,7 @@ type AgentState = {
   mode: boolean; task: AgentTask | null; running: boolean; cancelled: boolean; resumeRequested: boolean;
   controller: AbortController | null; pendingInteraction: ((value: InteractionChoice) => void) | null;
   turn: AgentTurn | null; watchdog: ReturnType<typeof setInterval> | null; loopNudged: boolean; interruption: Promise<unknown>;
-  owner: Owner | null; loopOwner: Owner | null; lastObservationUrl?: string;
+  owner: Owner | null; loopOwner: Owner | null; lastObservationUrl?: string; lastObservation?: Observation | null;
 };
 type WaitOptions = { phase?: Phase; timeoutMs?: number; message?: string };
 type AgentTurnPort = (turn: AgentTurnUpdate, options?: { signal?: AbortSignal }) => unknown;
@@ -262,6 +262,7 @@ export function createAgentSlot({
     interruption: Promise.resolve(),
     owner: null,
     loopOwner: null,
+    lastObservation: null,
   };
 
   const modelProfiles = new WeakMap<AgentTask, { profile: AgentProfile; epoch: number }>();
@@ -977,6 +978,7 @@ export function createAgentSlot({
     state.resumeRequested = false;
     state.controller?.abort();
     state.controller = null;
+    state.lastObservation = null;
     task.visualEvidence = null;
     if (state.pendingInteraction) state.pendingInteraction(null);
     addStep('warning', handoff ? '需要你接管' : '任务已暂停', reason || '');
@@ -1099,6 +1101,7 @@ export function createAgentSlot({
     state.owner?.modelRun?.dispose();
     state.controller?.abort();
     state.controller = null;
+    state.lastObservation = null;
     task.visualObserver?.dispose();
     task.visualEvidence = null;
     state.running = false;
@@ -1347,10 +1350,13 @@ export function createAgentSlot({
     const regionData = compactAgentRegionData(task.regionReadings?.length ? summarizeRegionReadings(task.regionReadings) : null,
       { executionRequired: task.planningRequired === true });
     const decisionId = `step-${task.step}:decision-${++owner.decisionCount!}`;
+    const observationDiff = state.lastObservation && state.lastObservation !== observation
+      ? computeObservationDiff(state.lastObservation, observation) : null;
     let messages = buildAgentMessages({
       goal: state.task!.goal,
       page: observation as NonNullable<Parameters<typeof buildAgentMessages>[0]>['page'],
       elements: observation.elements,
+      observationDiff,
       recent: state.task!.recent,
       facts: state.task!.facts,
       pageReadings: compact.readings,
@@ -1620,6 +1626,7 @@ export function createAgentSlot({
           await finishTask((error as Error).message || '模型没有返回可执行动作。', 'failed', task, 'model-failure');
           break;
         }
+        state.lastObservation = observation;
         if (state.task !== task || state.owner !== owner || task.status !== 'running') return;
         if (!action) {
           if (state.task !== task || state.owner !== owner || task.status !== 'running') return;
@@ -1872,9 +1879,9 @@ export function createAgentSlot({
           action: action.action, targetKey: agentTargetKey(action, observation), ok: !actionFailed, uncertain,
           errorCode: result.error, failureStage: result.diagnostics?.failureStage || 'execute',
           executionStatus: result.diagnostics?.executionStatus,
-          // Harmless navigation/focus attempts may be abandoned once actual reading answers the task.
+          // Harmless navigation/focus/hover attempts may be abandoned once actual reading answers the task.
           // Stateful controls and confirmed submissions still require their own result evidence.
-          requiresVerification: !(action.action === AGENT_ACTIONS.click && assessment.level === 'normal'
+          requiresVerification: !((action.action === AGENT_ACTIONS.click || action.action === AGENT_ACTIONS.hover) && assessment.level === 'normal'
             && !['checked', 'pressed', 'expanded'].some(key => key in (findElement(observation.elements, action.args.elementId)?.state || {}))),
         });
         if (uncertain) {
@@ -2001,6 +2008,7 @@ export function createAgentSlot({
     state.task = task;
     state.owner = owner;
     state.turn = null;
+    state.lastObservation = null;
     state.cancelled = false;
     state.resumeRequested = false;
     state.mode = true;

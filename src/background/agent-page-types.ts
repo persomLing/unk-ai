@@ -32,6 +32,8 @@ export interface ScanObservation extends Partial<PageGeometry> {
   pageHeight?: number;
   scroll?: AgentElement['scroll'];
   content?: { heading?: string; text?: string };
+  ariaTree?: string;
+  alerts?: string[];
   elements?: (ElementMetadata & { id: string })[];
   flags?: Flags;
   metrics?: PageMetrics;
@@ -105,6 +107,10 @@ interface PageScanner {
   showOverlay(input: { taskId: string; goal: string; label: string; epoch?: number }): InjectedResult;
   removeOverlay(taskId: string, epoch?: number): InjectedResult;
   cancelTask?(taskId: string, epoch: number): void;
+  prepareCdpType?(snapshot: string, elementId: string, expected: Pick<ActionGuard, 'taskId' | 'epoch' | 'frameOrigin' | 'signature'>):
+    InjectedResult & { x?: number; y?: number; isContentEditable?: boolean; hadValue?: boolean };
+  verifyCdpType?(snapshot: string, elementId: string, expectedText: string, expected: Pick<ActionGuard, 'taskId' | 'epoch' | 'frameOrigin' | 'signature'>):
+    InjectedResult & { matched?: boolean; actualChars?: number };
 }
 
 export type AgentPageGlobal = typeof globalThis & {

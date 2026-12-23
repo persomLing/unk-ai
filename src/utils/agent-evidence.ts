@@ -29,6 +29,8 @@ interface EvidenceElement {
   href?: string;
   name?: string;
   text?: string;
+  tag?: string;
+  frameId?: number;
   navigation?: { kind?: string };
   id?: string;
   stableKey?: string;
@@ -36,18 +38,31 @@ interface EvidenceElement {
   role?: string;
   disabled?: boolean;
   state?: unknown;
+  select?: { selected?: { value?: string; text?: string }[] };
+  fileInput?: { selectedFileCount?: number };
   layout?: { region?: string };
 }
 
 interface Observation {
   summary?: string;
   elements: EvidenceElement[];
+  alerts?: string[];
+  documentId?: string;
   scroll?: ScrollPosition;
   scrollY?: number;
   pageHeight?: number;
   url?: string;
   title?: string;
   content?: unknown;
+}
+
+export interface ObservationDiff {
+  unchanged?: boolean;
+  added?: { id: string; role: string; name: string; region?: string }[];
+  removed?: string[];
+  changed?: { id: string; name: string; changes: string[] }[];
+  newAlerts?: string[];
+  scrollY?: { from: number; to: number };
 }
 
 interface ObservationAction {
@@ -259,5 +274,105 @@ export function observationFeedback(before: Observation | null | undefined, afte
     message: changed
       ? '动作后已取得新的页面观察，观察内容有变化；业务结果仍需依据页面证据确认。'
       : '动作后观察与之前一致，尚未确认可见变化。请读取正文或换一种方法，避免重复提交同一动作。',
+  };
+}
+
+function diffKey(element: EvidenceElement): string {
+  if (element.stableKey) return element.stableKey;
+  return `${element.frameId ?? 0}|${element.role || ''}|${element.tag || ''}|${clean(element.name || element.text, 80)}`;
+}
+
+function diffStateFingerprint(element: EvidenceElement): string {
+  return JSON.stringify({
+    name: clean(element.name || element.text, 120),
+    disabled: Boolean(element.disabled),
+    state: element.state || null,
+    selected: element.select?.selected?.map(item => item.text || item.value || '') || null,
+    files: element.fileInput?.selectedFileCount ?? null,
+  });
+}
+
+/**
+ * Bounded structural delta between two observations of the same document.
+ * Untrusted page feedback to help the decision model notice menus, toasts and state toggles.
+ */
+export function computeObservationDiff(before: Observation | null | undefined, after: Observation | null | undefined): ObservationDiff | null {
+  if (!before || !after || !Array.isArray(before.elements) || !Array.isArray(after.elements)) return null;
+  if (!before.url || before.url !== after.url) return null;
+  if (before.documentId && after.documentId && before.documentId !== after.documentId) return null;
+
+  const beforeMap = new Map<string, EvidenceElement>();
+  for (const element of before.elements) beforeMap.set(diffKey(element), element);
+  const afterMap = new Map<string, EvidenceElement>();
+  for (const element of after.elements) afterMap.set(diffKey(element), element);
+
+  const added: NonNullable<ObservationDiff['added']> = [];
+  const changed: NonNullable<ObservationDiff['changed']> = [];
+  for (const [key, element] of afterMap) {
+    const prior = beforeMap.get(key);
+    if (!prior) {
+      if (added.length < 12) {
+        const entry: NonNullable<ObservationDiff['added']>[number] = {
+          id: String(element.id || ''),
+          role: clean(element.role || element.tag, 30),
+          name: clean(element.name || element.text, 100),
+        };
+        if (element.layout?.region) entry.region = clean(element.layout.region, 30);
+        added.push(entry);
+      }
+      continue;
+    }
+    if (changed.length < 10 && diffStateFingerprint(prior) !== diffStateFingerprint(element)) {
+      const changes: string[] = [];
+      if (Boolean(prior.disabled) !== Boolean(element.disabled)) {
+        changes.push(`disabled:${Boolean(prior.disabled)}->${Boolean(element.disabled)}`);
+      }
+      if (JSON.stringify(prior.state || null) !== JSON.stringify(element.state || null)) {
+        changes.push(`state:${JSON.stringify(element.state || {})}`);
+      }
+      const prevSel = JSON.stringify(prior.select?.selected || null);
+      const nextSel = JSON.stringify(element.select?.selected || null);
+      if (prevSel !== nextSel) {
+        changes.push(`selected:${(element.select?.selected || []).map(item => item.text || item.value).join(',')}`);
+      }
+      if ((prior.fileInput?.selectedFileCount ?? null) !== (element.fileInput?.selectedFileCount ?? null)) {
+        changes.push(`files:${element.fileInput?.selectedFileCount ?? 0}`);
+      }
+      const prevName = clean(prior.name || prior.text, 80);
+      const nextName = clean(element.name || element.text, 80);
+      if (prevName !== nextName) changes.push(`name:${nextName}`);
+      if (changes.length) {
+        changed.push({ id: String(element.id || ''), name: nextName || prevName, changes: changes.slice(0, 4) });
+      }
+    }
+  }
+
+  const removed: string[] = [];
+  for (const [key, prior] of beforeMap) {
+    if (!afterMap.has(key) && removed.length < 10) {
+      const label = `${clean(prior.role || prior.tag, 24)} ${clean(prior.name || prior.text, 80)}`.trim();
+      if (label) removed.push(label);
+    }
+  }
+
+  const beforeAlerts = new Set((Array.isArray(before.alerts) ? before.alerts : []).map(item => clean(item, 200)));
+  const newAlerts = (Array.isArray(after.alerts) ? after.alerts : [])
+    .map(item => clean(item, 200))
+    .filter(item => item && !beforeAlerts.has(item))
+    .slice(0, 6);
+
+  const beforeScrollY = Number(before.scrollY) || 0;
+  const afterScrollY = Number(after.scrollY) || 0;
+  const scrollChanged = beforeScrollY !== afterScrollY ? { from: beforeScrollY, to: afterScrollY } : undefined;
+
+  if (!added.length && !removed.length && !changed.length && !newAlerts.length && !scrollChanged) {
+    return { unchanged: true };
+  }
+  return {
+    ...(added.length ? { added } : {}),
+    ...(removed.length ? { removed } : {}),
+    ...(changed.length ? { changed } : {}),
+    ...(newAlerts.length ? { newAlerts } : {}),
+    ...(scrollChanged ? { scrollY: scrollChanged } : {}),
   };
 }

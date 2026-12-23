@@ -10,7 +10,14 @@ export interface DecodedImage {
 export interface DrawingContext {
   drawImage(source: DecodedImage | CanvasSurface, ...dimensions: number[]): void;
   fillStyle?: string;
+  strokeStyle?: string;
+  lineWidth?: number;
+  font?: string;
+  textBaseline?: string;
   fillRect?(x: number, y: number, width: number, height: number): void;
+  strokeRect?(x: number, y: number, width: number, height: number): void;
+  fillText?(text: string, x: number, y: number): void;
+  measureText?(text: string): { width: number };
   save?(): void;
   restore?(): void;
 }

@@ -38,7 +38,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
 (function (root: AgentScannerWindow) {
   "use strict";
 
-  if (root.__unkAiAgentScanner?.version === 12) return;
+  if (root.__unkAiAgentScanner?.version === 13) return;
   root.__unkAiAgentScanner?.removeOverlay?.();
   root.__unkAiAgentSnapshots?.clear();
 
@@ -65,8 +65,12 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   const MAX_ELEMENTS = 80;
   const MAX_SCROLL_CONTAINERS = 8;
   const MAX_READABLE_REGIONS = 6;
+  const MAX_POINTER_CLICKABLES = 20;
+  const MAX_ARIA_TREE = 3600;
+  const MAX_ALERTS = 6;
   const MAX_CANDIDATES = 6000;
   const readableNodes = new WeakMap<Element, AgentScannerRegion>();
+  const pointerClickableNodes = new WeakSet<Element>();
   let observationCache: AgentScannerObservation | null = null;
   const nodeKeys = new WeakMap<Element, string>();
   const documentKey = Math.random().toString(36).slice(2, 10);
@@ -292,6 +296,26 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       || Boolean(element.isContentEditable) || Boolean(element.getAttribute?.('role'));
   }
 
+  function isPointerClickable(element: AgentScannerNode): boolean {
+    if (!element?.tagName || interactive(element) || excludedTextNode(element)) return false;
+    if (!/^(DIV|SPAN|LI|ARTICLE|SECTION|P|IMG|SVG|H[1-6]|LABEL)$/.test(element.tagName)) return false;
+    const style = safeStyle(element);
+    if (style?.cursor !== 'pointer' || style?.pointerEvents === 'none') return false;
+    if (element.closest?.('#' + OVERLAY_ID)) return false;
+    const parent = parentOf(element);
+    if (parent && (interactive(parent) || safeStyle(parent)?.cursor === 'pointer')) return false;
+    try {
+      if (element.querySelector?.(INTERACTIVE_SELECTOR)) return false;
+    } catch { /* Ignore selector failures on minimal DOM adapters. */ }
+    const rect = visibleRect(element);
+    if (!rect) return false;
+    const width = rect.right - rect.left;
+    const height = rect.bottom - rect.top;
+    if (width < 12 || width > 600 || height < 12 || height > 160) return false;
+    const label = accessibleName(element) || readOnlyText(element, 121);
+    return label.length >= 1 && label.length <= 120;
+  }
+
   function navigationKind(href: string) {
     try {
       const target = new URL(href), current = new URL(root.location.href);
@@ -420,12 +444,17 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       const value = text(candidate);
       if (value) return value;
     }
+    try {
+      const ariaName = root.__unkAiAriaSnapshot?.ariaIdentityOf?.(element)?.name;
+      if (ariaName) return text(ariaName);
+    } catch { /* Ignore optional aria-snapshot failures. */ }
     return "";
   }
 
   function roleOf(element: AgentScannerNode): string {
     const explicit = text(element.getAttribute?.("role"), 40).toLowerCase();
     if (explicit) return explicit;
+    if (pointerClickableNodes.has(element)) return "button";
     const tag = element.tagName.toLowerCase();
     if (tag === "a") return "link";
     if (tag === "button" || tag === "summary") return "button";
@@ -516,17 +545,38 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     };
   }
 
+  function isAlertNode(node: AgentScannerNode): boolean {
+    if (!node?.tagName || node.id === OVERLAY_ID || node.closest?.('#' + OVERLAY_ID)) return false;
+    const role = text(node.getAttribute?.('role'), 30).toLowerCase();
+    const live = text(node.getAttribute?.('aria-live'), 20).toLowerCase();
+    return role === 'alert' || role === 'status' || live === 'assertive' || live === 'polite';
+  }
+
   function collectElements(limit = MAX_ELEMENTS) {
     const elements: AgentScannerNode[] = [];
     const containers: AgentScannerNode[] = [];
     const regions: AgentScannerNode[] = [];
+    const alertNodes: AgentScannerNode[] = [];
     const layoutCandidates = new Set();
     const seen = new Set();
     const visitedShadowRoots = new Set();
     let visited = 0;
     let layoutVisited = 0;
+    let pointerCount = 0;
     let workTruncated = false;
+    const tryPointerClickable = (host: AgentScannerNode): void => {
+      if (pointerCount >= MAX_POINTER_CLICKABLES || seen.has(host)) return;
+      if (!isPointerClickable(host)) return;
+      pointerClickableNodes.add(host);
+      pointerCount += 1;
+      visited += 1;
+      seen.add(host);
+      elements.push(host);
+    };
     const inspectLayout = (host: AgentScannerNode): void => {
+      if (alertNodes.length < 40 && isAlertNode(host) && isVisible(host)) {
+        alertNodes.push(host);
+      }
       const kind = readableKind(host);
       if (kind && isVisible(host)) {
         layoutCandidates.add(host);
@@ -560,6 +610,8 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
               seen.add(host);
               if (observableTarget(host)) elements.push(host);
             }
+          } else {
+            tryPointerClickable(host);
           }
           inspectLayout(host);
         }
@@ -587,6 +639,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       }
       for (const host of shadowHosts) {
         if (++layoutVisited > MAX_CANDIDATES) { workTruncated = true; break; }
+        if (!interactive(host)) tryPointerClickable(host);
         inspectLayout(host);
       }
     };
@@ -618,7 +671,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     if (observationCache) Object.assign(observationCache.metrics, { candidateCount: new Set([...seen, ...layoutCandidates]).size,
       layoutNodeCount: Math.min(layoutVisited, MAX_CANDIDATES), omittedCount, candidateTruncated: omittedCount > 0,
       scanTruncated: workTruncated || visited > MAX_CANDIDATES || omittedCount > 0 });
-    return selected;
+    return { selected, alertNodes };
   }
 
   function childrenOf(node: AgentScannerTreeNode | null | undefined): AgentScannerTreeNode[] {
@@ -920,6 +973,159 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     }
   }
 
+  function semanticContainerLabel(node: AgentScannerNode): { role: string; name: string } | null {
+    if (!node?.tagName || ['BODY', 'HTML'].includes(node.tagName)) return null;
+    const explicitRole = text(node.getAttribute?.('role'), 40).toLowerCase();
+    const tag = node.tagName.toLowerCase();
+    let role = '';
+    if (['dialog', 'alertdialog', 'form', 'navigation', 'main', 'article', 'table', 'grid', 'row', 'listitem', 'tabpanel', 'menu', 'listbox', 'toolbar', 'complementary', 'region'].includes(explicitRole)) {
+      role = explicitRole;
+    } else if (tag === 'dialog') role = 'dialog';
+    else if (tag === 'form') role = 'form';
+    else if (tag === 'nav') role = 'navigation';
+    else if (tag === 'main') role = 'main';
+    else if (tag === 'article') role = 'article';
+    else if (tag === 'table') role = 'table';
+    else if (tag === 'tr') role = 'row';
+    else if (tag === 'li') role = 'listitem';
+    else if (tag === 'header') role = 'banner';
+    else if (tag === 'aside') role = 'complementary';
+    else if (tag === 'footer') role = 'contentinfo';
+    else if (tag === 'section' && (node.getAttribute?.('aria-label') || node.getAttribute?.('aria-labelledby'))) role = 'region';
+    if (!role) return null;
+
+    let name = text(node.getAttribute?.('aria-label') || referencedText(node) || node.getAttribute?.('title'), 80);
+    if (!name && (role === 'dialog' || role === 'alertdialog' || role === 'table' || role === 'article' || role === 'section' || role === 'region')) {
+      const heading = node.querySelector?.('h1, h2, h3, caption');
+      if (heading) name = readOnlyText(heading, 80);
+    }
+    if (!name && (role === 'row' || role === 'listitem')) {
+      const ownParts: string[] = [];
+      for (const child of childrenOf(node)) {
+        const type = child.nodeType ?? 1;
+        if (type === 3 || type === 4) {
+          const piece = text(child.nodeValue ?? child.data, 64);
+          if (piece) ownParts.push(piece);
+        } else if (type === 1 && !interactive(child as AgentScannerNode) && !excludedTextNode(child)) {
+          const piece = readOnlyText(child, 64).replace(/\n+/g, ' ');
+          if (piece) ownParts.push(piece);
+        }
+        if (ownParts.join(' ').length >= 64) break;
+      }
+      name = text(ownParts.join(' '), 64) || readOnlyText(node, 64).replace(/\n+/g, ' ');
+    }
+    if (!name) {
+      try {
+        const aria = root.__unkAiAriaSnapshot?.ariaIdentityOf?.(node);
+        if (aria?.name) name = text(aria.name, 80);
+      } catch { /* Ignore optional aria-snapshot failures. */ }
+    }
+    return { role, name };
+  }
+
+  function buildAriaOutline(found: AgentScannerNode[], ids: Map<Element, string>, observed: Array<{ id: string; role: string; name: string; disabled?: boolean; state?: Record<string, unknown>; readOnly?: boolean; scrollOnly?: boolean }>): string {
+    if (!found.length) return '';
+    type TreeNode = { key: string; label: string; children: Map<string, TreeNode>; items: string[] };
+    const rootNode: TreeNode = { key: 'root', label: '', children: new Map(), items: [] };
+    const observedById = new Map(observed.map(item => [item.id, item]));
+    const containerIds = new Set<string>();
+
+    for (const element of found) {
+      let parent = parentOf(element);
+      for (let depth = 0; parent && depth < 24; depth += 1, parent = parentOf(parent)) {
+        const containerId = ids.get(parent);
+        if (containerId && semanticContainerLabel(parent)) containerIds.add(containerId);
+      }
+    }
+
+    for (const element of found) {
+      const id = ids.get(element);
+      const info = id ? observedById.get(id) : null;
+      if (!id || !info) continue;
+      if (containerIds.has(id) && (info.readOnly || info.scrollOnly)) continue;
+      const chain: { key: string; label: string }[] = [];
+      let parent = parentOf(element);
+      for (let depth = 0; parent && depth < 24 && chain.length < 4; depth += 1, parent = parentOf(parent)) {
+        const container = semanticContainerLabel(parent);
+        if (!container) continue;
+        const containerId = ids.get(parent);
+        const label = `${container.role}${container.name ? ` "${container.name.replace(/"/g, "'")}"` : ''}${containerId ? ` [${containerId}]` : ''}`;
+        chain.unshift({ key: stableKey(parent), label });
+      }
+      let cursor = rootNode;
+      for (const ancestor of chain) {
+        let child = cursor.children.get(ancestor.key);
+        if (!child) {
+          child = { key: ancestor.key, label: ancestor.label, children: new Map(), items: [] };
+          cursor.children.set(ancestor.key, child);
+        }
+        cursor = child;
+      }
+      const flags: string[] = [];
+      if (info.disabled) flags.push('disabled');
+      if (info.readOnly) flags.push('readonly');
+      if (info.scrollOnly) flags.push('scrollable');
+      if (info.state?.checked !== undefined) flags.push(`checked=${String(info.state.checked)}`);
+      if (info.state?.expanded !== undefined) flags.push(`expanded=${String(info.state.expanded)}`);
+      if (info.state?.selected !== undefined) flags.push(`selected=${String(info.state.selected)}`);
+      if (info.state?.current) flags.push(`current=${String(info.state.current)}`);
+      const safeName = text(info.name, 90).replace(/"/g, "'");
+      const line = `${info.role || 'element'}${safeName ? ` "${safeName}"` : ''} [${id}]${flags.length ? ` (${flags.join(', ')})` : ''}`;
+      cursor.items.push(line);
+    }
+
+    const lines: string[] = [];
+    let chars = 0;
+    let truncated = false;
+    const pushLine = (line: string) => {
+      if (chars + line.length + 1 > MAX_ARIA_TREE) { truncated = true; return false; }
+      lines.push(line);
+      chars += line.length + 1;
+      return true;
+    };
+    const emit = (node: TreeNode, depth: number) => {
+      if (truncated || depth > 6) return;
+      const indent = '  '.repeat(depth);
+      for (const item of node.items) {
+        if (!pushLine(`${indent}- ${item}`)) return;
+      }
+      for (const child of node.children.values()) {
+        if (!pushLine(`${indent}- ${child.label}`)) return;
+        emit(child, depth + 1);
+        if (truncated) return;
+      }
+    };
+    emit(rootNode, 0);
+    if (truncated && lines.length) lines.push('... (aria_tree truncated)');
+    return lines.join('\n');
+  }
+
+  function collectAlerts(discovered: AgentScannerNode[] = []): string[] {
+    let queried: ArrayLike<AgentScannerNode> = [];
+    try {
+      queried = root.document.querySelectorAll?.('[role="alert"], [role="status"], [aria-live="assertive"], [aria-live="polite"]') || [];
+    } catch { queried = []; }
+    const candidates = [...discovered];
+    for (let index = 0; index < Math.min(queried.length, 40); index += 1) {
+      const node = queried[index];
+      if (node && !candidates.includes(node)) candidates.push(node);
+    }
+    const results: string[] = [];
+    const seen = new Set<string>();
+    let totalChars = 0;
+    for (const node of candidates) {
+      if (!node || !isAlertNode(node) || !isVisible(node)) continue;
+      const message = readOnlyText(node, 200).replace(/\n+/g, ' ').trim();
+      if (!message || seen.has(message)) continue;
+      if (totalChars + message.length > 1000) break;
+      seen.add(message);
+      results.push(message);
+      totalChars += message.length;
+      if (results.length >= MAX_ALERTS) break;
+    }
+    return results;
+  }
+
   function scan(snapshotId: string, options: AgentScannerOwner & { maxElements?: number } = {}) {
     if (!snapshotId || typeof snapshotId !== "string") {
       return { error: "ERR_SNAPSHOT_INVALID", message: "缺少快照 ID。" };
@@ -931,7 +1137,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     const started = root.performance?.now?.() ?? Date.now();
     observationCache = { styles: new WeakMap(), rects: new WeakMap(), metrics: {} };
     try {
-    const found = collectElements(limit);
+    const { selected: found, alertNodes } = collectElements(limit);
     const ids = new Map(found.map((element, index) => [element, `e${index + 1}`]));
     const records = new Map<string, AgentScannerRecord>() as AgentScannerSnapshot;
     records.taskId = String(options.taskId || "");
@@ -975,12 +1181,16 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     pruneSnapshots();
     root.__unkAiAgentSnapshots.set(snapshotId, records);
     const summary = pageSummary();
+    const ariaTree = buildAriaOutline(found, ids, elements);
+    const alerts = collectAlerts(alertNodes);
     return {
       snapshotId,
       isTop: root.top === root,
       url: root.location.href,
       title: root.document.title || "",
       elements,
+      ...(ariaTree ? { ariaTree } : {}),
+      ...(alerts.length ? { alerts } : {}),
       ...summary,
       metrics: { ...observationCache.metrics, returnedCount: elements.length,
         scanMs: Math.max(0, (root.performance?.now?.() ?? Date.now()) - started) },
@@ -1237,6 +1447,31 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     } catch { /* Never retain an external exception message. */ }
   }
 
+  function dispatchPointerSequence(element: AgentScannerNode, rect: DOMRect | undefined, types: readonly string[], { fallbackEvent = false } = {}): void {
+    const clientX = rect ? Math.round(rect.left + rect.width / 2) : 0;
+    const clientY = rect ? Math.round(rect.top + rect.height / 2) : 0;
+    const hasPointer = typeof root.PointerEvent === 'function';
+    const hasMouse = typeof root.MouseEvent === 'function';
+    if (!hasPointer && !hasMouse && !fallbackEvent) return;
+    for (const type of types) {
+      const bubbles = !type.endsWith('enter') && !type.endsWith('leave');
+      const isDown = type === 'pointerdown' || type === 'mousedown';
+      const isUp = type === 'pointerup' || type === 'mouseup';
+      const init = { bubbles, cancelable: bubbles, clientX, clientY, button: 0, buttons: isDown ? 1 : 0 };
+      let event: Event | null = null;
+      try {
+        if (type.startsWith('pointer') && hasPointer) event = new root.PointerEvent(type, { ...init, pointerType: 'mouse', isPrimary: true });
+        else if (type.startsWith('mouse') && hasMouse) event = new root.MouseEvent(type, init);
+        else if (fallbackEvent && typeof root.Event === 'function') event = new root.Event(type, { bubbles, cancelable: bubbles });
+      } catch {
+        if (fallbackEvent && typeof root.Event === 'function') event = new root.Event(type, { bubbles, cancelable: bubbles });
+      }
+      if (event) {
+        try { element.dispatchEvent?.(event); } catch { /* Best effort pointer dispatch. */ }
+      }
+    }
+  }
+
   function performClick(snapshotId: string, elementId: string, trace: AgentScannerTrace): AgentScannerResult {
     const found = verify(snapshotId, elementId);
     if (found.error) return found;
@@ -1249,18 +1484,114 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     }
     const verified = verifyAfterScroll(snapshotId, elementId);
     if (verified.error) return verified;
+    const target = verified.record!.choiceAnchor || verified.record!.element;
     try {
       if (!verified.record!.choiceAnchor) verified.record!.element.focus?.({ preventScroll: true });
     } catch {
       // Focus is best effort.
     }
     trace.executionStatus = 'started';
-    (verified.record!.choiceAnchor || verified.record!.element).click!();
+    dispatchPointerSequence(target, verified.rect, ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup']);
+    target.click!();
     return {
       ok: true,
       message: `已点击「${verified.record!.meta.name || '目标元素'}」`,
       url: root.location.href,
       title: root.document.title || "",
+    };
+  }
+
+  function performHover(snapshotId: string, elementId: string, trace: AgentScannerTrace): AgentScannerResult {
+    const found = verifyAfterScroll(snapshotId, elementId);
+    if (found.error) return found;
+    const target = found.record!.choiceAnchor || found.record!.element;
+    trace.executionStatus = 'started';
+    dispatchPointerSequence(target, found.rect, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'pointermove', 'mousemove'], { fallbackEvent: true });
+    return {
+      ok: true,
+      hovered: true,
+      message: `已悬停在「${found.record!.meta.name || '目标元素'}」上`,
+      url: root.location.href,
+      title: root.document.title || "",
+    };
+  }
+
+  function prepareCdpType(snapshotId: string, elementId: string, expected: AgentScannerExpected = {}): AgentScannerResult {
+    const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
+    if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) {
+      return { error: "ERR_SNAPSHOT_EXPIRED", message: "任务或页面快照已失效。" };
+    }
+    if (snapshot.url !== root.location.href || originOfUrl(root.location.href) !== expected.frameOrigin) {
+      return { error: "ERR_PAGE_CHANGED", message: "页面地址已变化，不能执行底层输入兜底。" };
+    }
+    const current = inspect(snapshotId, elementId);
+    if (current.error) return current;
+    let expectedMeta;
+    try { expectedMeta = JSON.parse(expected.signature!); } catch { /* Invalid signature never authorizes. */ }
+    if (!expectedMeta || typeof expectedMeta !== 'object' || changedSemanticFields(expectedMeta, current.meta).length) {
+      return { error: "ERR_ELEMENT_CHANGED", message: "目标元素已变化，不能执行底层输入兜底。" };
+    }
+    const found = verifyAfterScroll(snapshotId, elementId, { editable: true });
+    if (found.error) return found;
+    const element = found.record!.element;
+    if (!element.isContentEditable && !["input", "textarea"].includes(element.tagName.toLowerCase())) {
+      return { error: "ERR_NOT_EDITABLE", message: "目标不是可编辑元素。" };
+    }
+    try {
+      performing = true;
+      element.focus?.({ preventScroll: true });
+      if (element.isContentEditable) {
+        const selection = root.getSelection?.();
+        const range = root.document.createRange?.();
+        if (selection && range) {
+          range.selectNodeContents(element);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      } else {
+        element.select?.();
+      }
+    } finally {
+      performing = false;
+    }
+    const rect = found.rect!;
+    const hadValue = element.isContentEditable ? Boolean(element.textContent) : Boolean(element.value);
+    return {
+      ok: true,
+      x: Math.round(rect.left + rect.width / 2),
+      y: Math.round(rect.top + rect.height / 2),
+      isContentEditable: Boolean(element.isContentEditable),
+      hadValue,
+    };
+  }
+
+  function verifyCdpType(snapshotId: string, elementId: string, expectedText: string, expected: AgentScannerExpected = {}): AgentScannerResult {
+    const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
+    if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) {
+      return { error: "ERR_SNAPSHOT_EXPIRED", message: "任务或页面快照已失效。" };
+    }
+    if (snapshot.url !== root.location.href || originOfUrl(root.location.href) !== expected.frameOrigin) {
+      return { error: "ERR_PAGE_CHANGED", message: "底层输入后页面地址已变化。" };
+    }
+    const current = inspect(snapshotId, elementId);
+    if (current.error) return current;
+    let expectedMeta;
+    try { expectedMeta = JSON.parse(expected.signature!); } catch { /* Invalid signature never authorizes. */ }
+    if (!expectedMeta || typeof expectedMeta !== 'object' || changedSemanticFields(expectedMeta, current.meta).length) {
+      return { error: "ERR_ELEMENT_CHANGED", message: "底层输入后元素语义已变化。" };
+    }
+    const found = recordFor(snapshotId, elementId);
+    if (found.error) return found;
+    const element = found.record!.element;
+    const value = String(expectedText ?? "");
+    const actual = element.isContentEditable ? String(element.textContent || "") : String(element.value ?? "");
+    const expectedTail = value.slice(-5);
+    const matched = Boolean((!value && actual.length === 0) || (value && actual.includes(expectedTail)));
+    return {
+      ok: true,
+      matched,
+      actualChars: actual.length,
+      message: matched ? `已通过底层输入在「${found.record!.meta.name || '输入框'}」写入 ${value.length} 个字符` : "底层输入后仍未核实写入结果。",
     };
   }
 
@@ -1727,6 +2058,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       performing = true;
       traceStage(trace, 'execute');
       if (action === "click_element") return finish(performClick(snapshotId, elementId, trace));
+      if (action === "hover_element") return finish(performHover(snapshotId, elementId, trace));
       if (action === "type_text") return finish(performType(snapshotId, elementId, args, trace));
       if (action === "press_key") return finish(performPress(snapshotId, elementId, args, trace));
       if (action === "scroll_page") return finish(performScroll(snapshotId, elementId, args, trace));
@@ -1847,5 +2179,5 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   }
 
   if (!root.__unkAiAgentSnapshots) root.__unkAiAgentSnapshots = new Map();
-  root.__unkAiAgentScanner = { version: 12, scan, readRegion, inspect, perform, verifyUploadReceipt, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
+  root.__unkAiAgentScanner = { version: 13, scan, readRegion, inspect, perform, verifyUploadReceipt, prepareCdpType, verifyCdpType, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
 })((typeof globalThis !== "undefined" ? globalThis : this) as AgentScannerWindow);

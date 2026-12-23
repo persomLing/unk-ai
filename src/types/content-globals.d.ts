@@ -214,6 +214,8 @@ interface ScannerObservation {
   scrollY: number;
   pageHeight: number;
   content?: { heading: string; text: string };
+  ariaTree?: string;
+  alerts?: string[];
   flags: { passwordField: boolean; captcha: boolean; login: boolean; uploadRequiresHandoff: boolean };
   metrics: { returnedCount: number; scanMs: number } & Record<string, unknown>;
 }
@@ -292,6 +294,10 @@ interface ContentAgentScanner {
     };
   }>;
   cancelTask(taskId: string, epoch?: number): { ok: true };
+  prepareCdpType?(snapshotId: string, elementId: string, expected: ScannerTask & { signature: string; frameOrigin: string }):
+    ScannerError | { ok: true; x: number; y: number; isContentEditable: boolean; hadValue: boolean };
+  verifyCdpType?(snapshotId: string, elementId: string, expectedText: string, expected: ScannerTask & { signature: string; frameOrigin: string }):
+    ScannerError | { ok: true; matched: boolean; actualChars: number; message: string };
   showOverlay(options?: Partial<ScannerTask> & { goal?: string; label?: string }): ScannerError | { ok: true };
   removeOverlay(taskId?: string, epoch?: number): { ok: true };
 }

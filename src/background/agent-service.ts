@@ -589,6 +589,27 @@ async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, le
         targetOrigin: classification.targetOrigin || meta.targetOrigin || '',
       });
   }
+  const ariaParts: string[] = [];
+  let ariaChars = 0;
+  for (const frame of valid) {
+    const rawTree = typeof frame.result.ariaTree === 'string' ? frame.result.ariaTree.trim() : '';
+    if (!rawTree) continue;
+    const remapped = rawTree.replace(/\[(e\d+)\]/g, (_match, localId: string) => {
+      const mapped = globalIds.get(`${frame.frameId}:${localId}`);
+      return mapped ? `[${mapped}]` : '';
+    }).replace(/\s+\[\]/g, '');
+    const section = frame.result.isTop ? remapped : `- ${frameLabel(frame.result, frame.frameId)}\n${remapped.split('\n').map(line => `  ${line}`).join('\n')}`;
+    if (!section.trim()) continue;
+    const remaining = 4000 - ariaChars;
+    if (remaining <= 0) break;
+    const clipped = section.slice(0, remaining);
+    ariaParts.push(clipped);
+    ariaChars += clipped.length + 1;
+  }
+  const mergedAriaTree = ariaParts.join('\n').trim();
+  const mergedAlerts = [...new Set(valid.flatMap(frame => Array.isArray(frame.result.alerts) ? frame.result.alerts : [])
+    .map(item => String(item || '').trim().slice(0, 200))
+    .filter(Boolean))].slice(0, 8);
   const observation = {
     snapshotId: id,
     documentId: valid.find(entry => entry.frameId === 0 && entry.result.isTop)?.documentId,
@@ -596,6 +617,8 @@ async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, le
     url: String(top.result.url || tab.url || ''),
     title: String(top.result.title || tab.title || ''),
     summary: String(top.result.summary || ''),
+    ...(mergedAriaTree ? { ariaTree: mergedAriaTree } : {}),
+    ...(mergedAlerts.length ? { alerts: mergedAlerts } : {}),
     scrollY: Number(top.result.scrollY) || 0,
     pageHeight: Number(top.result.pageHeight) || 0,
     viewport: top.result.viewport,
@@ -672,6 +695,72 @@ async function executeInFrame(tabId: number, frameId: number, localId: string, a
   }
 }
 
+/**
+ * Controlled CDP Input fallback for non-submit typing when synthetic DOM writes
+ * are rejected by rich editors or controlled frameworks. Re-verifies authority,
+ * document identity and semantic signature before and after the short-lived session.
+ */
+async function performCdpTypeFallback({
+  message, record, text, expected, lease, diagnostic,
+}: {
+  message: AgentMessage; record: FrameElement; text: string; expected: ActionGuard; lease: Lease; diagnostic?: Diagnostic;
+}): Promise<AgentActionResult | null> {
+  const cdpGuard = {
+    taskId: expected.taskId, epoch: expected.epoch, frameOrigin: expected.frameOrigin, signature: expected.signature,
+  };
+  try {
+    runtime.check(lease);
+    const liveTab = await tabFor(message.tabId);
+    checkExpectedUrl(message, liveTab);
+    await verifyAuthority(liveTab, message.taskId, [record.frameOrigin], lease);
+    const preparedEntries = await chrome.scripting.executeScript({
+      target: expected.documentId ? { tabId: message.tabId, documentIds: [expected.documentId] } : { tabId: message.tabId, frameIds: [record.frameId] },
+      func: (id: string, localId: string, guard: typeof cdpGuard) => (globalThis as AgentPageGlobal).__unkAiAgentScanner?.prepareCdpType?.(id, localId, guard)
+        || { error: 'ERR_SCANNER_MISSING' },
+      args: [message.snapshotId!, record.localId, cdpGuard],
+    });
+    const prepared = preparedEntries?.[0]?.result as (InjectedResult & { x?: number; y?: number; hadValue?: boolean }) | undefined;
+    if (!prepared?.ok || (expected.documentId && preparedEntries?.[0]?.documentId !== expected.documentId)) return null;
+    runtime.check(lease);
+    await withPageDebugger({ tabId: message.tabId }, async (_target, sendCommand) => {
+      runtime.check(lease);
+      if (prepared.hadValue) {
+        await sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+        await sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+      }
+      if (text) {
+        await sendCommand('Input.insertText', { text });
+      }
+    }, { chrome, signal: lease.signal, timeoutMs: 3000 });
+    runtime.check(lease);
+    const verifiedEntries = await chrome.scripting.executeScript({
+      target: expected.documentId ? { tabId: message.tabId, documentIds: [expected.documentId] } : { tabId: message.tabId, frameIds: [record.frameId] },
+      func: (id: string, localId: string, value: string, guard: typeof cdpGuard) => (globalThis as AgentPageGlobal).__unkAiAgentScanner?.verifyCdpType?.(id, localId, value, guard)
+        || { error: 'ERR_SCANNER_MISSING' },
+      args: [message.snapshotId!, record.localId, text, cdpGuard],
+    });
+    const verified = verifiedEntries?.[0]?.result as (InjectedResult & { matched?: boolean; actualChars?: number }) | undefined;
+    const matched = verified?.ok === true && verified.matched === true
+      && (!expected.documentId || verifiedEntries?.[0]?.documentId === expected.documentId);
+    diagnostic?.emit('agent.input.stage', {
+      stage: 'cdp-fallback', action: AGENT_ACTIONS.type, expectedChars: text.length,
+      actualChars: verified?.actualChars, valueMatched: matched, late: lease.signal?.aborted === true,
+    }, matched ? null : agentDiagnosticError({ error: verified?.error || 'ERR_ACTION_FAILED' }, 'cdp-fallback'));
+    if (!matched) return null;
+    return {
+      ok: true,
+      message: verified?.message || `已通过底层输入写入 ${text.length} 个字符`,
+      diagnostics: {
+        version: 1,
+        executionStatus: 'verified',
+        stages: [{ stage: 'check', valueMatched: true, cdpFallback: true, expectedChars: text.length, actualChars: verified?.actualChars }],
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 function needsApproval(assessment: Assessment): boolean {
   return assessment.level === 'confirm';
 }
@@ -715,7 +804,7 @@ async function performAgentAction(message: AgentMessage = {} as AgentMessage, le
   if (action.action === AGENT_ACTIONS.wait) {
     return waitAgentPage({ ...message, args: action.args }, lease, diagnostic);
   }
-  if (![AGENT_ACTIONS.click, AGENT_ACTIONS.type, AGENT_ACTIONS.press, AGENT_ACTIONS.scroll, AGENT_ACTIONS.select, 'upload_reference_image'].includes(action.action)) {
+  if (![AGENT_ACTIONS.click, AGENT_ACTIONS.hover, AGENT_ACTIONS.type, AGENT_ACTIONS.press, AGENT_ACTIONS.scroll, AGENT_ACTIONS.select, 'upload_reference_image'].includes(action.action)) {
     return agentError('ERR_ACTION_INVALID', '这个动作由任务面板处理，不发送到页面。');
   }
 
@@ -833,16 +922,28 @@ async function performAgentAction(message: AgentMessage = {} as AgentMessage, le
       frameId: record.frameId, frameOrigin: record.frameOrigin, frameUrl: inspection.url, documentId: record.documentId,
       snapshotId: message.snapshotId, elementId: record.localId, referenceId: action.args.referenceId, signal: lease.signal }) } : action.args;
   diagnostic?.check('execute', { executionStatus: 'uncertain' });
-  const result = await executeInFrame(
+  const executionGuard: ActionGuard = {
+    taskId: message.taskId, epoch: lease.epoch, actionId: message.actionId, tabId: message.tabId, topUrl: before!.url,
+    frameId: record.frameId, frameOrigin: record.frameOrigin, documentId: record.documentId, signature: semanticSignature(freshMeta),
+  };
+  let result = await executeInFrame(
     message.tabId,
     record.frameId,
     record.localId,
     action.action,
     actionArgs,
     message.snapshotId,
-    { taskId: message.taskId, epoch: lease.epoch, actionId: message.actionId, tabId: message.tabId, topUrl: before!.url, frameId: record.frameId, frameOrigin: record.frameOrigin,
-      documentId: record.documentId, signature: semanticSignature(freshMeta) },
+    executionGuard,
   );
+  if (action.action === AGENT_ACTIONS.type && action.args.submit !== true && record.frameId === 0
+    && result?.error === 'ERR_ACTION_FAILED'
+    && result.diagnostics?.stages?.some(stage => stage.stage === 'check' && stage.valueMatched === false)
+    && typeof chrome.debugger?.attach === 'function' && typeof chrome.debugger?.sendCommand === 'function') {
+    const fallback = await performCdpTypeFallback({
+      message, record, text: String(action.args.text ?? ''), expected: executionGuard, lease, diagnostic,
+    });
+    if (fallback) result = fallback;
+  }
   if (action.action === AGENT_ACTIONS.type) {
     for (const stage of (Array.isArray(result?.diagnostics?.stages) ? result.diagnostics.stages : []).slice(0, 16)) {
       diagnostic?.emit('agent.input.stage', { ...stage, action: action.action, late: lease.signal!.aborted },

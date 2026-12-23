@@ -12,6 +12,9 @@ type DebugCommands = {
   'Network.getResponseBody': { body?: string; base64Encoded?: boolean };
   'Accessibility.getFullAXTree': { nodes?: Record<string, unknown>[] };
   'DOMSnapshot.captureSnapshot': { documents?: Record<string, unknown>[]; strings?: string[] };
+  'Input.dispatchMouseEvent': Record<string, unknown>;
+  'Input.dispatchKeyEvent': Record<string, unknown>;
+  'Input.insertText': Record<string, unknown>;
 };
 type DebugReply<Method extends string> = Method extends keyof DebugCommands ? DebugCommands[Method] : Record<string, unknown>;
 export type PageDebuggerSendCommand = <Method extends string>(method: Method, parameters?: object) => Promise<DebugReply<Method> | undefined>;
