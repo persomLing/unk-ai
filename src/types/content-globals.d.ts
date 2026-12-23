@@ -99,6 +99,15 @@ interface ExtractedStructure {
   truncated?: Record<'visited' | 'landmarks' | 'headings' | 'links' | 'tables' | 'forms' | 'figures', boolean>;
 }
 
+interface ExtractedOverlay {
+  layer: number;
+  totalLayers: number;
+  title: string;
+  kind: string;
+  chars: number;
+  scrollable?: boolean;
+}
+
 // Raw extractor result before reading-context normalizes it for the side panel.
 interface ExtractedPage {
   title: string;
@@ -107,6 +116,7 @@ interface ExtractedPage {
   truncated: boolean;
   sections: ExtractedHeading[];
   figures: ExtractedFigure[];
+  activeOverlays?: ExtractedOverlay[];
   videoPlayer?: {
     currentTime: number;
     duration: number;

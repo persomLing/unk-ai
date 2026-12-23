@@ -11,9 +11,15 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (figureIndex) {
   "use strict";
 
-  type ExtractNode = Node & Partial<Pick<HTMLElement, "attributes" | "children" | "getAttribute" | "getBoundingClientRect" | "hidden" | "isContentEditable" | "querySelectorAll" | "style" | "tagName">> & Partial<Pick<HTMLInputElement, "indeterminate" | "checked">> & Partial<Pick<HTMLOptionElement, "selected">> & { data?: string };
-  type SearchRoot = { querySelectorAll?: ParentNode["querySelectorAll"] };
+  type ExtractNode = Node & Partial<Pick<HTMLElement, "attributes" | "children" | "getAttribute" | "getBoundingClientRect" | "hidden" | "isContentEditable" | "querySelectorAll" | "style" | "tagName" | "shadowRoot" | "scrollHeight" | "clientHeight">> & Partial<Pick<HTMLInputElement, "indeterminate" | "checked">> & Partial<Pick<HTMLOptionElement, "selected">> & { data?: string; host?: Node };
+  type SearchRoot = { querySelectorAll?: ParentNode["querySelectorAll"]; shadowRoot?: ShadowRoot | null; childNodes?: ArrayLike<Node>; children?: ArrayLike<Element> };
   type TextBuffer = { text: string; code: boolean; cell: boolean };
+  type ExtractCache = {
+    styles: WeakMap<Element, CSSStyleDeclaration | null>;
+    hidden: WeakMap<Node, boolean>;
+    noise: WeakMap<Node, boolean>;
+    textLen: WeakMap<Node, number>;
+  };
   type StructureLimits = Record<UnkStructureLimit, number>;
   type LazyInput = NonNullable<Parameters<UnkContentPageStructure["materializeLazyContent"]>[0]>;
   type LazyInterrupt = { addListener(listener: () => void): void; removeListener(listener: () => void): void; isSet(): boolean };
@@ -26,9 +32,11 @@
   const MAX_LAZY_STEP_DELAY_MS = 250;
   const TRUNCATION_MARKER = "\n\n[…正文已截断…]\n\n";
   const NOISE_CLASS_PATTERNS = new RegExp(
-    "(?:^|[\\s_-])(?:ad|ads|advert|sponsor|promo|banner|cookie|newsletter|popup|modal|social|share|comment|comments|recommend|related|sidebar|widget|breadcrumb|pagination|subscribe|skip-link|visually-hidden|sr-only|toolbar|footer-nav|back-to-top|floating|sticky-bottom)(?:$|[\\s_-])",
+    "(?:^|[\\s_-])(?:ad|ads|advert|sponsor|promo|banner|cookie|consent|gdpr|newsletter|popup|social|share|comment|comments|recommend|related|sidebar|widget|breadcrumb|pagination|subscribe|skip-link|visually-hidden|sr-only|toolbar|footer-nav|back-to-top|floating|sticky-bottom)(?:$|[\\s_-])",
     "i",
   );
+  const MODAL_CLASS_PATTERNS = /(?:^|[\s_-])(?:modal|dialog|drawer)(?:$|[\s_-])/i;
+  const MODAL_NOISE_PATTERNS = /(?:^|[\s_-])(?:cookie|consent|gdpr|newsletter|subscribe|promo|advert|sponsor|ad|ads)(?:$|[\s_-])/i;
   const DEFAULT_STRUCTURE_LIMITS = Object.freeze({
     nodes: 6000,
     landmarks: 40,
@@ -79,14 +87,46 @@
   const FORM_FIELD_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON"]);
   const CHECKABLE_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
   const SELECTABLE_ROLES = new Set(["option", "tab", "row", "gridcell", "treeitem"]);
+  const ARIA_TABLE_ROLES = new Set(["table", "grid", "treegrid"]);
+  const ARIA_HEADER_CELL_ROLES = new Set(["columnheader", "rowheader"]);
+  const ARIA_CELL_ROLES = new Set(["cell", "gridcell", "columnheader", "rowheader"]);
+  const MAX_SHADOW_ROOTS = 64;
+  const MAX_ACTIVE_MODALS = 4;
+  let extractCache: ExtractCache | null = null;
 
   function tagOf(node: ExtractNode | null | undefined): string {
     return String(node && (node.tagName || node.nodeName) || "").toUpperCase();
   }
 
+  function parentOf(node: Node | null | undefined): Node | null {
+    if (!node) return null;
+    if (node.parentNode) return node.parentNode;
+    return (node as ExtractNode).host || null;
+  }
+
   function childrenOf(node: ExtractNode | null | undefined): ExtractNode[] {
     if (!node) return [];
-    return Array.from<ExtractNode>(node.childNodes || node.children || []);
+    const light = Array.from<ExtractNode>(node.childNodes || node.children || []);
+    const shadow = node.shadowRoot;
+    if (shadow && shadow.nodeType === 11) {
+      const shadowChildren = Array.from<ExtractNode>(shadow.childNodes || shadow.children || []);
+      return light.length ? [...shadowChildren, ...light] : shadowChildren;
+    }
+    return light;
+  }
+
+  function computedStyleOf(node: ExtractNode, doc: Document | null | undefined): CSSStyleDeclaration | null {
+    if (extractCache?.styles.has(node as Element)) return extractCache.styles.get(node as Element)!;
+    const view = doc && doc.defaultView;
+    if (!view || typeof view.getComputedStyle !== "function") return null;
+    try {
+      const style = view.getComputedStyle(node as Element) || null;
+      extractCache?.styles.set(node as Element, style);
+      return style;
+    } catch (_) {
+      extractCache?.styles.set(node as Element, null);
+      return null;
+    }
   }
 
   function getAttribute(node: ExtractNode, name: string): string | null {
@@ -113,36 +153,55 @@
   }
 
   function isHidden(node: ExtractNode, doc: Document | null | undefined): boolean {
-    if (node.hidden === true || getAttribute(node, "hidden") != null) return true;
-    if (String(getAttribute(node, "aria-hidden") || "").toLowerCase() === "true") return true;
-    if (inlineStyleHides(node)) return true;
-
-    const view = doc && doc.defaultView;
-    if (!view || typeof view.getComputedStyle !== "function") return false;
-    try {
-      const style = view.getComputedStyle(node as Element);
-      return Boolean(style && (
+    if (extractCache?.hidden.has(node)) return extractCache.hidden.get(node)!;
+    let hidden = false;
+    if (node.hidden === true || getAttribute(node, "hidden") != null) hidden = true;
+    else if (String(getAttribute(node, "aria-hidden") || "").toLowerCase() === "true") hidden = true;
+    else if (tagOf(node) === "DIALOG" && getAttribute(node, "open") == null && (node as unknown as { open?: boolean }).open !== true) hidden = true;
+    else if (inlineStyleHides(node)) hidden = true;
+    else {
+      const style = computedStyleOf(node, doc);
+      hidden = Boolean(style && (
         style.display === "none" ||
         style.visibility === "hidden" || style.visibility === "collapse" ||
-        style.contentVisibility === "hidden"
+        style.contentVisibility === "hidden" ||
+        (style.opacity === "0" && style.pointerEvents === "none")
       ));
-    } catch (_) {
-      return false;
     }
+    extractCache?.hidden.set(node, hidden);
+    return hidden;
+  }
+
+  function isSemanticDialog(node: ExtractNode): boolean {
+    const tag = tagOf(node);
+    const role = String(getAttribute(node, "role") || "").toLowerCase();
+    return tag === "DIALOG" || role === "dialog" || role === "alertdialog"
+      || String(getAttribute(node, "aria-modal") || "").toLowerCase() === "true";
   }
 
   function isNoise(node: ExtractNode): boolean {
-    if (NOISE_TAGS.has(tagOf(node))) return true;
-    const editable = getAttribute(node, "contenteditable");
-    if (editable !== null && editable !== undefined && String(editable).toLowerCase() !== "false") return true;
-    if (node.isContentEditable === true) return true;
-    const role = String(getAttribute(node, "role") || "").toLowerCase();
-    if (["textbox", "searchbox", "combobox"].includes(role)) return true;
-    if (NOISE_ROLES.has(role)) return true;
-    const className = String(getAttribute(node, "class") || "");
-    const id = String(getAttribute(node, "id") || "");
-    if (NOISE_CLASS_PATTERNS.test(className) || NOISE_CLASS_PATTERNS.test(id)) return true;
-    return false;
+    if (extractCache?.noise.has(node)) return extractCache.noise.get(node)!;
+    let noise = false;
+    if (NOISE_TAGS.has(tagOf(node))) noise = true;
+    else {
+      const editable = getAttribute(node, "contenteditable");
+      const role = String(getAttribute(node, "role") || "").toLowerCase();
+      const className = String(getAttribute(node, "class") || "");
+      const id = String(getAttribute(node, "id") || "");
+      if ((editable !== null && editable !== undefined && String(editable).toLowerCase() !== "false") || node.isContentEditable === true) {
+        noise = true;
+      } else if (["textbox", "searchbox", "combobox"].includes(role) || NOISE_ROLES.has(role)) {
+        noise = true;
+      } else if (/^__unk_ai_/i.test(id)) {
+        noise = true;
+      } else if (isSemanticDialog(node)) {
+        noise = MODAL_NOISE_PATTERNS.test(className) || MODAL_NOISE_PATTERNS.test(id);
+      } else if (NOISE_CLASS_PATTERNS.test(className) || NOISE_CLASS_PATTERNS.test(id)) {
+        noise = true;
+      }
+    }
+    extractCache?.noise.set(node, noise);
+    return noise;
   }
 
   function linkDensity(element: ExtractNode, doc: Document | null | undefined): number {
@@ -154,11 +213,11 @@
     return linkText / allText;
   }
 
-  function collectAriaAwareText(container: ExtractNode, doc: Document | null | undefined): string {
+  function collectAriaAwareText(container: ExtractNode, doc: Document | null | undefined, excluded?: ReadonlySet<Node> | null): string {
     // Generic ARIA snapshots include live input values (including passwords)
     // and editable drafts. Keep reading text on the value-free traversal;
     // collectSemanticStructure below still supplies headings, links and tables.
-    return collectText(container, doc);
+    return collectText(container, doc, excluded);
   }
 
   function normalizeInlineText(text: unknown): string {
@@ -185,9 +244,10 @@
   // A read-only recursive walk avoids innerText (and form .value entirely).
   // Each block owns its buffer, so a nested block cannot erase or duplicate
   // text that appeared before it in its parent.
-  function collectText(root: ExtractNode | null | undefined, doc: Document | null | undefined): string {
+  function collectText(root: ExtractNode | null | undefined, doc: Document | null | undefined, excluded?: ReadonlySet<Node> | null): string {
     const blocks: TextBuffer[] = [];
-    if (root && root.nodeType === 1 && (isNoise(root) || isHidden(root, doc))) return "";
+    if (!root || excluded?.has(root)) return "";
+    if (root.nodeType === 1 && (isNoise(root) || isHidden(root, doc))) return "";
 
     function push(buffer: TextBuffer) {
       const text = buffer.code
@@ -198,6 +258,7 @@
     }
 
     function walk(node: ExtractNode, buffer: TextBuffer) {
+      if (excluded?.has(node)) return;
       const type = node.nodeType == null ? 1 : node.nodeType;
       if (type === 3 || type === 4) {
         buffer.text += node.nodeValue == null ? (node.data || "") : node.nodeValue;
@@ -279,15 +340,42 @@
 
   function matchingElements<E extends Element = Element>(root: SearchRoot | null | undefined, selector: string): E[] {
     if (!root || typeof root.querySelectorAll !== "function") return [];
-    try {
-      return Array.from(root.querySelectorAll<E>(selector));
-    } catch (_) {
-      return [];
-    }
+    const results: E[] = [];
+    const seen = new Set<E>();
+    const visitedShadows = new Set<ShadowRoot>();
+    const collect = (scope: SearchRoot): void => {
+      try {
+        for (const el of Array.from(scope.querySelectorAll!<E>(selector))) {
+          if (!seen.has(el)) { seen.add(el); results.push(el); }
+        }
+      } catch (_) { /* Ignore invalid selectors on unusual adapters. */ }
+      if (visitedShadows.size >= MAX_SHADOW_ROOTS) return;
+      const startNode = (scope as Document).documentElement || scope;
+      const stack: ExtractNode[] = Array.from<ExtractNode>((startNode as ExtractNode).childNodes || (startNode as ExtractNode).children || []);
+      if ((startNode as ExtractNode).shadowRoot) stack.push(startNode as ExtractNode);
+      let scanned = 0;
+      while (stack.length && scanned < 2500 && visitedShadows.size < MAX_SHADOW_ROOTS) {
+        const node = stack.pop()!;
+        scanned += 1;
+        if (node.shadowRoot && node.shadowRoot.nodeType === 11 && !visitedShadows.has(node.shadowRoot)) {
+          visitedShadows.add(node.shadowRoot);
+          collect(node.shadowRoot);
+        }
+        const kids = node.childNodes || node.children;
+        if (kids) {
+          for (let index = kids.length - 1; index >= 0; index -= 1) {
+            const child = kids[index] as ExtractNode | undefined;
+            if (child && (child.nodeType == null || child.nodeType === 1)) stack.push(child);
+          }
+        }
+      }
+    };
+    collect(root);
+    return results;
   }
 
   function contains(parent: Node | null | undefined, node: Node | null | undefined): boolean {
-    for (let current = node; current; current = current.parentNode) {
+    for (let current = node; current; current = parentOf(current)) {
       if (current === parent) return true;
     }
     return false;
@@ -296,16 +384,39 @@
   function commonParent(elements: Node[]): Node | null {
     if (!elements.length) return null;
     const ancestors = [];
-    for (let node: Node | null | undefined = elements[0]; node; node = node.parentNode) ancestors.push(node);
+    for (let node: Node | null | undefined = elements[0]; node; node = parentOf(node)) ancestors.push(node);
     return ancestors.find((ancestor) => elements.every((element) => contains(ancestor, element))) || null;
   }
 
   function hasReadableText(element: Element, doc: Document | null | undefined): boolean {
-    return !isHidden(element, doc) && !isNoise(element) && collectText(element, doc).length > 0;
+    return !isHidden(element, doc) && !isNoise(element) && readableLength(element, doc) > 0;
   }
 
-  function readableLength(element: Element, doc: Document | null | undefined): number {
-    return collectText(element, doc).replace(/\s+/g, "").length;
+  /** Memoized single-pass readable character count so container scoring stays O(N). */
+  function readableLength(element: ExtractNode, doc: Document | null | undefined): number {
+    if (extractCache?.textLen.has(element)) return extractCache.textLen.get(element)!;
+    const type = element.nodeType == null ? 1 : element.nodeType;
+    if (type === 3 || type === 4) {
+      const value = String(element.nodeValue == null ? (element.data || "") : element.nodeValue).replace(/\s+/g, "");
+      extractCache?.textLen.set(element, value.length);
+      return value.length;
+    }
+    if (type === 1 && (isHidden(element, doc) || isNoise(element))) {
+      extractCache?.textLen.set(element, 0);
+      return 0;
+    }
+    let total = 0;
+    if (type === 1 && tagOf(element) === "IMG") {
+      const alt = getAttribute(element, "alt");
+      const src = getAttribute(element, "src") || getAttribute(element, "data-src");
+      if (alt) total += alt.replace(/\s+/g, "").length;
+      else if (src && !src.startsWith("data:")) total += 4;
+    }
+    for (const child of childrenOf(element)) {
+      total += readableLength(child, doc);
+    }
+    extractCache?.textLen.set(element, total);
+    return total;
   }
 
   function scoreCandidate(element: Element, doc: Document | null | undefined) {
@@ -314,7 +425,8 @@
     const score = length
       + matchingElements(element, "p").length * 45
       + matchingElements(element, "h1,h2,h3,h4").length * 25
-      + matchingElements(element, "pre,code,table").length * 30;
+      + matchingElements(element, "pre,code,table").length * 30
+      + Math.min(40, matchingElements(element, "tr,li,dt").length) * 12;
     return { element, length, score };
   }
 
@@ -362,8 +474,179 @@
     return doc.body || doc.documentElement || null;
   }
 
+  function hasHiddenOrNoiseAncestor(node: ExtractNode, doc: Document | null | undefined): boolean {
+    for (let current = parentOf(node) as ExtractNode | null; current; current = parentOf(current) as ExtractNode | null) {
+      if (current.nodeType === 1 && (isHidden(current, doc) || isNoise(current))) return true;
+    }
+    return false;
+  }
+
+  function zIndexOf(element: Element, doc: Document | null | undefined): number {
+    let best = 0;
+    let current: Node | null = element;
+    for (let depth = 0; current && depth < 6; depth += 1, current = parentOf(current)) {
+      if (current.nodeType !== 1) continue;
+      const style = computedStyleOf(current as ExtractNode, doc);
+      if (!style) continue;
+      const parsed = Number.parseInt(String(style.zIndex || ""), 10);
+      if (Number.isFinite(parsed) && parsed > best) best = parsed;
+    }
+    return best;
+  }
+
+  function modalTitleOf(element: Element, doc: Document | null | undefined): string {
+    const explicit = trimmedText(getAttribute(element, "aria-label"), 120);
+    if (explicit) return explicit;
+    const labelledBy = String(getAttribute(element, "aria-labelledby") || "").split(/\s+/).filter(Boolean);
+    if (labelledBy.length && doc) {
+      const ids = new Set(labelledBy);
+      const label = matchingElements(doc, "h1,h2,h3,h4,div,span,p")
+        .find((node) => ids.has(getAttribute(node, "id") || ""));
+      if (label) {
+        const text = textOf(label, doc, 120);
+        if (text) return text;
+      }
+    }
+    const heading = matchingElements(element, "h1,h2,h3,h4")[0];
+    if (heading && !isHidden(heading, doc) && !isNoise(heading)) {
+      const text = textOf(heading, doc, 120);
+      if (text) return text;
+    }
+    return "";
+  }
+
+  function hasScrollableChild(element: Element, doc: Document | null | undefined): boolean {
+    const check = (node: ExtractNode) => {
+      const sh = Number(node.scrollHeight || 0);
+      const ch = Number(node.clientHeight || 0);
+      if (!(sh > ch + 40 && ch >= 60)) return false;
+      const style = computedStyleOf(node, doc);
+      return !style || /auto|scroll|overlay/i.test(String(style.overflowY || style.overflow || ""));
+    };
+    if (check(element)) return true;
+    for (const child of matchingElements(element, "div,section,ul,ol,table").slice(0, 60)) {
+      if (check(child)) return true;
+    }
+    return false;
+  }
+
+  function isFixedOverlayDialog(element: Element, doc: Document | null | undefined): boolean {
+    const view = doc?.defaultView;
+    if (!view || typeof view.getComputedStyle !== "function") return false;
+    const tag = tagOf(element);
+    if (["HEADER", "NAV", "FOOTER", "ASIDE", "MAIN", "ARTICLE"].includes(tag)) return false;
+    const style = computedStyleOf(element, doc);
+    if (!style || style.position !== "fixed") return false;
+    const zIndex = Number.parseInt(String(style.zIndex || ""), 10);
+    const hasBackdrop = Boolean(style.backdropFilter && style.backdropFilter !== "none");
+    const rect = typeof element.getBoundingClientRect === "function" ? element.getBoundingClientRect() : null;
+    const vw = Number(view.innerWidth || 0);
+    const vh = Number(view.innerHeight || 0);
+    if (rect && vw > 0 && vh > 0) {
+      if (rect.height < 120 && (rect.top <= 24 || rect.bottom >= vh - 24)) return false;
+      if (rect.width < 280 && rect.height >= vh * 0.65) return false;
+      const coversBackdrop = rect.width >= vw * 0.5 && rect.height >= vh * 0.5;
+      const elevatedPanel = Number.isFinite(zIndex) && zIndex >= 10 && rect.width >= 260 && rect.height >= 140;
+      return coversBackdrop || elevatedPanel || (hasBackdrop && rect.width >= 240 && rect.height >= 120);
+    }
+    return (Number.isFinite(zIndex) && zIndex >= 10) || hasBackdrop;
+  }
+
+  interface ActiveModalEntry {
+    element: Element;
+    zIndex: number;
+    domOrder: number;
+    nestingDepth: number;
+    title: string;
+    kind: string;
+    scrollable: boolean;
+  }
+
+  /**
+   * Locate visible foreground modals/drawers in stacking order (topmost first).
+   * Collapses backdrop-wrapper/card pairs into one layer while preserving truly
+   * nested or stacked multi-layer dialogs so users can compare open layers.
+   */
+  function findActiveModals(doc: Document | null | undefined): ActiveModalEntry[] {
+    if (!doc) return [];
+    const candidates = matchingElements(doc, "dialog,div,section,aside,article,form");
+    const matched: Array<{
+      element: Element; length: number; zIndex: number; domOrder: number;
+      title: string; kind: string; semantic: boolean; fixed: boolean;
+    }> = [];
+    for (let index = 0; index < Math.min(candidates.length, 3000); index += 1) {
+      const el = candidates[index]!;
+      if (el === doc.body || el === doc.documentElement) continue;
+      if (isHidden(el, doc) || isNoise(el)) continue;
+      const className = String(getAttribute(el, "class") || "");
+      const id = String(getAttribute(el, "id") || "");
+      const semantic = isSemanticDialog(el);
+      const classMatch = MODAL_CLASS_PATTERNS.test(className) || MODAL_CLASS_PATTERNS.test(id);
+      const fixed = isFixedOverlayDialog(el, doc);
+      if (!semantic && !classMatch && !fixed) continue;
+      if (MODAL_NOISE_PATTERNS.test(className) || MODAL_NOISE_PATTERNS.test(id)) continue;
+      if (hasHiddenOrNoiseAncestor(el, doc)) continue;
+      const length = readableLength(el, doc);
+      if (length < 20) continue;
+      const kind = /drawer/i.test(`${className} ${id}`) ? "抽屉"
+        : semantic ? "弹窗" : fixed ? "浮层" : "弹窗";
+      matched.push({
+        element: el,
+        length,
+        zIndex: zIndexOf(el, doc),
+        domOrder: index,
+        title: modalTitleOf(el, doc),
+        kind,
+        semantic,
+        fixed,
+      });
+    }
+    if (!matched.length) return [];
+
+    const dropped = new Set<Element>();
+    for (const outer of matched) {
+      if (dropped.has(outer.element)) continue;
+      for (const inner of matched) {
+        if (inner === outer || dropped.has(inner.element)) continue;
+        if (!contains(outer.element, inner.element)) continue;
+        const ratio = inner.length / Math.max(1, outer.length);
+        if (ratio >= 0.85) {
+          inner.zIndex = Math.max(inner.zIndex, outer.zIndex);
+          if (!inner.title && outer.title) inner.title = outer.title;
+          dropped.add(outer.element);
+          break;
+        }
+        const distinctChildLayer = inner.semantic || inner.fixed
+          || (Boolean(inner.title) && inner.title !== outer.title && inner.zIndex > outer.zIndex);
+        if (!distinctChildLayer) {
+          dropped.add(inner.element);
+        }
+      }
+    }
+
+    const retained = matched.filter((item) => !dropped.has(item.element));
+    const entries: ActiveModalEntry[] = retained.map((item) => {
+      const nestingDepth = retained.filter((other) => other !== item && contains(other.element, item.element)).length;
+      return {
+        element: item.element,
+        zIndex: item.zIndex,
+        domOrder: item.domOrder,
+        nestingDepth,
+        title: item.title,
+        kind: item.kind,
+        scrollable: hasScrollableChild(item.element, doc),
+      };
+    });
+
+    entries.sort((left, right) =>
+      (right.zIndex - left.zIndex)
+      || (right.nestingDepth - left.nestingDepth)
+      || (right.domOrder - left.domOrder));
+    return entries.slice(0, MAX_ACTIVE_MODALS);
+  }
+
   function nearestAncestor(node: Node | null | undefined, container: Node | null | undefined, predicate: (node: Node) => boolean): Node | null {
-    for (let current = node && node.parentNode; current && current !== container; current = current.parentNode) {
+    for (let current = parentOf(node); current && current !== container; current = parentOf(current)) {
       if (predicate(current)) return current;
     }
     return null;
@@ -482,28 +765,65 @@
     };
   }
 
+  function isTableNode(node: ExtractNode): boolean {
+    if (tagOf(node) === "TABLE") return true;
+    return ARIA_TABLE_ROLES.has(roleOf(node));
+  }
+
   function tableRows(table: ExtractNode): ExtractNode[] {
-    const rows = [];
-    for (const child of childrenOf(table)) {
-      if (tagOf(child) === "TR") rows.push(child);
-      if (["THEAD", "TBODY", "TFOOT"].includes(tagOf(child))) {
-        rows.push(...childrenOf(child).filter((node) => tagOf(node) === "TR"));
+    if (tagOf(table) === "TABLE") {
+      const rows = [];
+      for (const child of childrenOf(table)) {
+        if (tagOf(child) === "TR") rows.push(child);
+        if (["THEAD", "TBODY", "TFOOT"].includes(tagOf(child))) {
+          rows.push(...childrenOf(child).filter((node) => tagOf(node) === "TR"));
+        }
       }
+      return rows.length ? rows : matchingElements(table, "tr");
     }
-    return rows.length ? rows : matchingElements(table, "tr");
+    const rows: ExtractNode[] = [];
+    const stack = childrenOf(table).reverse();
+    let visited = 0;
+    while (stack.length && visited < 4000) {
+      const node = stack.pop()!;
+      visited += 1;
+      if (node.nodeType !== 1) continue;
+      if (node !== table && isTableNode(node)) continue;
+      const role = roleOf(node);
+      if (tagOf(node) === "TR" || role === "row") {
+        rows.push(node);
+        continue;
+      }
+      stack.push(...childrenOf(node).reverse());
+    }
+    return rows;
   }
 
   function tableCells(row: ExtractNode): ExtractNode[] {
     const direct = Array.from<ExtractNode>(row?.children || row?.childNodes || [])
-      .filter((node) => ["TD", "TH"].includes(tagOf(node)));
+      .filter((node) => ["TD", "TH"].includes(tagOf(node)) || ARIA_CELL_ROLES.has(roleOf(node)));
     if (direct.length) return direct;
-    return childrenOf(row).filter((node) => ["TD", "TH"].includes(tagOf(node)));
+    const cells: ExtractNode[] = [];
+    const stack = childrenOf(row).reverse();
+    let visited = 0;
+    while (stack.length && visited < 400) {
+      const node = stack.pop()!;
+      visited += 1;
+      if (node.nodeType !== 1) continue;
+      if (["TD", "TH"].includes(tagOf(node)) || ARIA_CELL_ROLES.has(roleOf(node))) {
+        cells.push(node);
+        continue;
+      }
+      stack.push(...childrenOf(node).reverse());
+    }
+    return cells;
   }
 
   function collectTable(table: ExtractNode, doc: Document | null | undefined, limits: StructureLimits): Omit<UnkExtractedStructure['tables'][number], 'section'> {
-    const captionNode = matchingElements(table, "caption")[0];
+    const captionNode = tagOf(table) === "TABLE" ? matchingElements(table, "caption")[0] : undefined;
+    const ariaCaption = !captionNode ? trimmedText(getAttribute(table, "aria-label"), TEXT_LIMITS.caption) : "";
     const output: Omit<UnkExtractedStructure['tables'][number], 'section'> = {
-      caption: captionNode ? textOf(captionNode, doc, TEXT_LIMITS.caption) : "",
+      caption: captionNode ? textOf(captionNode, doc, TEXT_LIMITS.caption) : ariaCaption,
       headers: [],
       rows: [],
       rowCount: 0,
@@ -517,7 +837,7 @@
       const cells: UnkExtractedTableCell[] = [];
       const sourceCells = tableCells(row);
       for (const [cellIndex, cell] of sourceCells.slice(0, limits.cellsPerRow).entries()) {
-        const header = tagOf(cell) === "TH";
+        const header = tagOf(cell) === "TH" || ARIA_HEADER_CELL_ROLES.has(roleOf(cell));
         const text = textOf(cell, doc, TEXT_LIMITS.cell);
         const cellOutput: UnkExtractedTableCell = {
           text,
@@ -674,7 +994,7 @@
       if (hidden || (isNoise(node) && !["NAV", "SVG", "CANVAS"].includes(tag))) continue;
       const section = headingPath.slice(-3);
 
-      if (tag === "TABLE" && output.tables.length < limits.tables) {
+      if (isTableNode(node) && output.tables.length < limits.tables) {
         output.tables.push({ ...collectTable(node, doc, limits), section });
       }
       if (tag === "FORM" && output.forms.length < limits.forms) {
@@ -1347,9 +1667,64 @@
     const url = doc && doc.location && typeof doc.location.href === "string"
       ? doc.location.href
       : "";
+    extractCache = { styles: new WeakMap(), hidden: new WeakMap(), noise: new WeakMap(), textLen: new WeakMap() };
+    try {
     const container = chooseContainer(doc);
-    const text = container ? collectAriaAwareText(container, doc) : "";
+    const activeModals = findActiveModals(doc);
+    const multiModal = activeModals.length >= 2;
+    const extractedModals = container
+      ? activeModals.filter((entry) =>
+        multiModal || (entry.element !== container && !contains(container, entry.element) && !contains(entry.element, container)))
+      : activeModals;
+    const modalElementSet = new Set<Node>(extractedModals.map((entry) => entry.element));
+    const totalLayers = extractedModals.length;
+    const activeOverlays: NonNullable<UnkExtractedPage['activeOverlays']> = [];
+    const modalSections: string[] = [];
+    for (let index = 0; index < extractedModals.length; index += 1) {
+      const entry = extractedModals[index]!;
+      const layer = totalLayers - index;
+      const nestedExcluded = new Set<Node>();
+      for (const other of extractedModals) {
+        if (other !== entry && contains(entry.element, other.element)) nestedExcluded.add(other.element);
+      }
+      const layerText = collectAriaAwareText(entry.element, doc, nestedExcluded.size ? nestedExcluded : null);
+      if (!layerText) continue;
+      const overlayTitle = entry.title || `${entry.kind} ${layer}`;
+      activeOverlays.push({
+        layer,
+        totalLayers,
+        title: overlayTitle,
+        kind: entry.kind,
+        chars: layerText.length,
+        ...(entry.scrollable ? { scrollable: true } : {}),
+      });
+      if (totalLayers === 1) {
+        modalSections.push(`[当前打开的弹窗内容${entry.title ? ` · ${entry.title}` : ""}]\n\n${layerText}`);
+      } else {
+        const rankLabel = layer === totalLayers ? "（最顶层）" : "";
+        modalSections.push(`[弹窗第 ${layer} 层${rankLabel} · ${overlayTitle}]\n\n${layerText}`);
+      }
+    }
+    const modalText = modalSections.length > 1
+      ? `[当前页面共打开 ${modalSections.length} 层弹窗/浮层（按最顶层到下层排列，可直接对照比较）]\n\n${modalSections.join("\n\n")}`
+      : modalSections[0] || "";
+    const mainText = container ? collectAriaAwareText(container, doc, modalElementSet.size ? modalElementSet : null) : "";
+    const text = modalText
+      ? (mainText ? `${modalText}\n\n[页面主体内容]\n\n${mainText}` : modalText)
+      : mainText;
     const structure = collectStructure(container, doc);
+    const externalModals = container
+      ? extractedModals.filter((entry) => entry.element !== container && !contains(container, entry.element))
+      : extractedModals;
+    for (const entry of externalModals) {
+      const modalStructure = collectStructure(entry.element, doc);
+      for (const section of modalStructure.sections) {
+        if (structure.sections.length < 120) structure.sections.push(section);
+      }
+      for (const figure of modalStructure.figures) {
+        if (structure.figures.length < 80) structure.figures.push(figure);
+      }
+    }
     const result = truncateText(text, options.budget);
     const videoPlayer = collectVideoPlayerContext(doc);
     const viewportSlice = collectViewportSlice(container, doc, text, result.truncated);
@@ -1362,21 +1737,37 @@
       truncated: result.truncated,
       sections: structure.sections,
       figures: structure.figures,
+      ...(activeOverlays.length ? { activeOverlays } : {}),
       ...(videoPlayer ? { videoPlayer } : {}),
       ...(viewportSlice ? { viewportSlice } : {}),
       ...(pageComments ? { pageComments } : {}),
       ...(visualSignal ? { visualSignal } : {}),
     };
     if (options.includeStructure || options.includeAnchors) {
-      const anchors = collectPageAnchors(container, doc);
+      const anchors = [
+        ...externalModals.flatMap((entry) => collectPageAnchors(entry.element, doc)),
+        ...collectPageAnchors(container, doc),
+      ].slice(0, 160).map((anchor, index) => ({ ...anchor, id: `p${index + 1}` }));
       if (anchors.length) output.anchors = anchors;
     }
     if (options.includeStructure) {
       const semantics = collectSemanticStructure(container, doc, options.limits);
+      for (const entry of externalModals) {
+        const extra = collectSemanticStructure(entry.element, doc, options.limits);
+        semantics.landmarks.push(...extra.landmarks);
+        semantics.headings.push(...extra.headings);
+        semantics.links.push(...extra.links);
+        semantics.tables.push(...extra.tables);
+        semantics.forms.push(...extra.forms);
+        semantics.figures.push(...extra.figures);
+      }
       output.structure = semantics;
       if (options.includeLinks) output.links = semantics.links;
     }
     return output;
+    } finally {
+      extractCache = null;
+    }
   }
 
   return {
