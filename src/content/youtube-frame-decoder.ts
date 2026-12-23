@@ -6,8 +6,10 @@ import { videoError } from '../sidepanel/features/video-notes/video-request.ts';
 import { awaitWithAbort } from '../utils/abortable.ts';
 
 type Request = { media: YouTubeFrameMedia; durationMs: number; startMs: number; signal: AbortSignal };
+type AdaptiveSampler = ReturnType<typeof createFrameSampler>;
 const lost = () => videoError('VIDEO_SCAN_HOST_LOST', 'YouTube 取帧页已变化。');
 const unavailable = () => videoError('VIDEO_MEDIA_INACCESSIBLE', '未能取得可核验的 YouTube 视频画面。');
+export const YOUTUBE_COARSE_STEP_MS = 4 * FRAME_SCAN.stepMs;
 
 function inspect({ media, durationMs, signal }: Request) {
   signal.throwIfAborted();
@@ -25,7 +27,7 @@ function inspect({ media, durationMs, signal }: Request) {
   return video;
 }
 
-async function sampler(request: Request, still: boolean) {
+async function createSeekReader(request: Request, still: boolean) {
   const { media, signal, durationMs } = request;
   const deadline = Date.now() + YOUTUBE_PLAYER_WAIT_MS;
   let started: string | undefined;
@@ -47,7 +49,7 @@ async function sampler(request: Request, still: boolean) {
   media.height = video.videoHeight;
   const sample = createFrameSampler(durationMs, { still });
   const source = video.currentSrc;
-  return async (atMs: number) => {
+  const seekFrame = async (atMs: number): Promise<VideoFrame | null> => {
     if (inspect(request) !== video || video.currentSrc !== source) throw lost();
     video.pause();
     const listeners = new AbortController();
@@ -61,36 +63,98 @@ async function sampler(request: Request, still: boolean) {
     finally { listeners.abort(); }
     if (inspect(request) !== video || video.currentSrc !== source || video.seeking) throw lost();
     const frame = new VideoFrame(video);
-    try {
-      if (Math.abs(frame.timestamp / 1000 - atMs) > FRAME_TIME_TOLERANCE_MS
-        || Math.abs(video.currentTime * 1000 - atMs) > FRAME_TIME_TOLERANCE_MS) return { atMs };
-      return sample(frame, atMs);
-    } finally { frame.close(); }
+    if (Math.abs(frame.timestamp / 1000 - atMs) > FRAME_TIME_TOLERANCE_MS
+      || Math.abs(video.currentTime * 1000 - atMs) > FRAME_TIME_TOLERANCE_MS) {
+      frame.close();
+      return null;
+    }
+    return frame;
   };
+  return { seekFrame, sample };
 }
 
 export async function captureYouTubeFrame(request: Request) {
   const { startMs } = request;
-  const read = await sampler(request, true);
-  const frame = await read(startMs);
+  const { seekFrame, sample } = await createSeekReader(request, true);
+  const videoFrame = await seekFrame(startMs);
+  if (!videoFrame) return { outcome: 'no-frame' as const, startMs };
+  let frame;
+  try { frame = await sample(videoFrame, startMs); }
+  finally { videoFrame.close(); }
   if (frame.blackFrame) return { outcome: 'black-frame' as const, startMs, frameMs: frame.frameMs };
   if (!frame.dataUrl) return { outcome: 'no-frame' as const, startMs };
   return { outcome: 'captured' as const, startMs, frameMs: frame.frameMs, width: frame.width, height: frame.height, dataUrl: frame.dataUrl };
 }
 
-export async function scanYouTubeFrames(request: Request, onBlock: (block: FrameScanBlock) => Promise<void>) {
-  const { durationMs, signal } = request;
-  const read = await sampler(request, false);
-  let scannedMs = request.startMs;
+/** Adaptive coarse-to-fine YouTube scanner: probes every 4s and only refines
+ * interior 1s timestamps when the frame actually changed across the window. */
+export async function scanAdaptiveTimeline(
+  { startMs, durationMs, signal }: Pick<Request, 'startMs' | 'durationMs' | 'signal'>,
+  { seekFrame, sample }: { seekFrame: (atMs: number) => Promise<VideoFrame | null>; sample: AdaptiveSampler },
+  onBlock: (block: FrameScanBlock) => Promise<void>,
+) {
+  let scannedMs = startMs;
+  let hasAnchor = false;
   while (scannedMs < durationMs) {
-    const samples = [];
-    const end = Math.min(durationMs, scannedMs + 4 * FRAME_SCAN.stepMs);
+    const end = Math.min(durationMs, scannedMs + YOUTUBE_COARSE_STEP_MS);
+    const times: number[] = [];
     for (let atMs = Math.ceil(scannedMs / FRAME_SCAN.stepMs) * FRAME_SCAN.stepMs; atMs < end; atMs += FRAME_SCAN.stepMs) {
-      samples.push(await read(atMs));
+      times.push(atMs);
+    }
+    const samples: FrameScanBlock['samples'] = [];
+    const evaluateAt = async (atMs: number, held?: VideoFrame | null) => {
+      const frame = held !== undefined ? held : await seekFrame(atMs);
+      if (!frame) {
+        hasAnchor = false;
+        samples.push({ atMs });
+        return;
+      }
+      try {
+        const result = await sample(frame, atMs);
+        hasAnchor = Boolean(result.dataUrl || result.repeat);
+        samples.push(result);
+      } finally {
+        if (held === undefined) frame.close();
+      }
+    };
+    let pending = times;
+    if (!hasAnchor && pending.length > 0) {
+      signal.throwIfAborted();
+      await evaluateAt(pending[0]!);
+      pending = pending.slice(1);
+    }
+    if (!hasAnchor || pending.length <= 1) {
+      for (const atMs of pending) {
+        signal.throwIfAborted();
+        await evaluateAt(atMs);
+      }
+    } else {
+      const lastMs = pending[pending.length - 1]!;
+      signal.throwIfAborted();
+      const probe = await seekFrame(lastMs);
+      try {
+        if (probe && sample.peek(probe)) {
+          for (const atMs of pending) samples.push({ atMs, repeat: true });
+        } else {
+          for (let index = 0; index < pending.length - 1; index++) {
+            signal.throwIfAborted();
+            await evaluateAt(pending[index]!);
+          }
+          signal.throwIfAborted();
+          await evaluateAt(lastMs, probe);
+        }
+      } finally {
+        probe?.close();
+      }
     }
     signal.throwIfAborted();
     await onBlock({ scannedMs: end, samples });
     scannedMs = end;
   }
   return { status: 'complete' as const, scannedMs };
+}
+
+export async function scanYouTubeFrames(request: Request, onBlock: (block: FrameScanBlock) => Promise<void>) {
+  const reader = await createSeekReader(request, false);
+  return scanAdaptiveTimeline(request, reader, onBlock);
 }

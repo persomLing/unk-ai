@@ -10,7 +10,7 @@ export type VideoStill = { outcome: 'no-frame'; startMs: number }
   | { outcome: 'black-frame'; startMs: number; frameMs: number }
   | (FrameSampleData & { outcome: 'captured'; startMs: number });
 type VideoStillPayload = Partial<FrameSampleData> & { outcome?: unknown; startMs?: number };
-export type ScanSample = { atMs: number; dataUrl?: string; repeat?: boolean; changed?: boolean };
+export type ScanSample = { atMs: number; dataUrl?: string; repeat?: boolean; changed?: boolean; score?: number };
 export type ScanBlock = { scannedMs: number; samples: ScanSample[] };
 type DashTrack = { codecs?: string; drm_tech_type?: number; encryption?: unknown; id: number; width: number; height: number;
   SegmentBase?: { Initialization?: string; indexRange?: string }; segment_base?: { initialization?: string; index_range?: string };
@@ -38,7 +38,8 @@ export const FRAME_TIME_TOLERANCE_MS = 350;
 export const FRAME_SCAN = Object.freeze({ stepMs: 1000, maxFrames: 240, maxEdge: 1280, maxImageChars: 224 * 1024,
   maxSegmentBytes: 8 * 1024 * 1024, maxIndexBytes: 256 * 1024, maxDownloadBytes: 192 * 1024 * 1024,
   maxSegmentMs: 30000, maxDurationMs: 2 * 60 * 60 * 1000, scanMs: 600000, blockMs: 30000,
-  batchSize: 8, batchMs: 45000, transcriptMs: 480000, maxBatches: 60 });
+  batchSize: 8, maxBatchSize: 16, batchConcurrency: 3, batchMs: 45000, largeBatchMs: 60000,
+  transcriptMs: 480000, maxBatches: 60 });
 
 export const isScanToken = (value: unknown): value is string => typeof value === 'string' && /^[\w:-]{1,160}$/.test(value);
 export const canScanFrames = (reason: unknown): reason is Exclude<VideoUnavailableReason, 'non-speech'> => ['no-subtitles', 'empty-subtitles'].includes(reason as string);
@@ -138,8 +139,11 @@ export function validateScanBlock(value: unknown, scannedMs: number, durationMs:
     if (!isScanCursor(atMs, (value as ScanBlock).scannedMs - 1) || atMs <= last || atMs % FRAME_SCAN.stepMs !== 0) return null;
     last = atMs;
     if (sample.dataUrl !== undefined && !isFrameJpeg(sample.dataUrl)) return null;
+    const score = sample.score;
+    if (score !== undefined && (!Number.isSafeInteger(score) || score < 1 || score > 10000)) return null;
     samples.push({ atMs, ...(sample.dataUrl ? { dataUrl: sample.dataUrl } : {}),
-      ...(sample.repeat === true ? { repeat: true } : {}), ...(sample.changed === true ? { changed: true } : {}) });
+      ...(sample.repeat === true ? { repeat: true } : {}), ...(sample.changed === true ? { changed: true } : {}),
+      ...(score !== undefined ? { score } : {}) });
   }
   return { scannedMs: (value as ScanBlock).scannedMs, samples };
 }
