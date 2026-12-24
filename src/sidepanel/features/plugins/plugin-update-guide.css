@@ -1,10 +1,11 @@
 /* 共享图文更新指引卡片（兼容设置页与侧栏插件弹窗，仅使用宿主语义令牌） */
 .plugin-update-guide {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 11px 13px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface-alt);
@@ -240,14 +241,14 @@
   font-weight: 600;
   line-height: 1.35;
   color: var(--ink);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .plugin-guide-step-text span {
   font-size: 11px;
   line-height: 1.4;
   color: var(--muted);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .plugin-guide-arrow {
@@ -295,16 +296,59 @@
 }
 
 .plugin-update-guide.is-compact {
-  padding: 9px 10px;
+  padding: 10px 12px;
   gap: 8px;
 }
 
+.plugin-update-guide.is-compact.is-expanded .plugin-guide-summary {
+  display: none;
+}
+
+.plugin-update-guide.is-compact.is-expanded .plugin-guide-head {
+  align-items: center;
+}
+
+.plugin-update-guide.is-compact.is-expanded .plugin-guide-lead {
+  align-items: center;
+}
+
 .plugin-update-guide.is-compact .plugin-guide-steps {
-  gap: 4px;
+  gap: 6px;
 }
 
 .plugin-update-guide.is-compact .plugin-guide-step {
-  padding: 7px 8px;
+  padding: 8px 9px;
+}
+
+@container (max-width: 440px) {
+  .plugin-guide-steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .plugin-guide-arrow {
+    display: none;
+  }
+  .plugin-guide-step {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+  }
+  .plugin-guide-step-top {
+    display: contents;
+  }
+  .plugin-guide-icon {
+    order: 1;
+    flex: none;
+  }
+  .plugin-guide-step-text {
+    order: 2;
+    flex: 1 1 auto;
+  }
+  .plugin-guide-step-num {
+    order: 3;
+    flex: none;
+  }
 }
 
 @media (max-width: 560px) {
@@ -313,7 +357,27 @@
     gap: 6px;
   }
   .plugin-guide-arrow {
-    transform: rotate(90deg);
-    justify-self: center;
+    display: none;
+  }
+  .plugin-guide-step {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+  }
+  .plugin-guide-step-top {
+    display: contents;
+  }
+  .plugin-guide-icon {
+    order: 1;
+    flex: none;
+  }
+  .plugin-guide-step-text {
+    order: 2;
+    flex: 1 1 auto;
+  }
+  .plugin-guide-step-num {
+    order: 3;
+    flex: none;
   }
 }

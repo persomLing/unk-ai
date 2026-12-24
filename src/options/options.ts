@@ -331,6 +331,7 @@ let appearancePreferences = normalizeAppearance({
   showContextMeter: document.documentElement.dataset.showContextMeter === 'on',
   accent: document.documentElement.dataset.accent,
   texture: document.documentElement.dataset.texture || (document.documentElement.dataset.grain === 'on' ? 'grain' : 'none'),
+  seasonalTheme: document.documentElement.dataset.seasonal,
   leafSeed: Number.parseInt(document.documentElement.style.getPropertyValue('--leaf-seed'), 10),
 });
 let appearanceSaveQueue = Promise.resolve();
@@ -351,6 +352,11 @@ showContextMeterToggle?.addEventListener('change', () => {
   void updateAppearance({ showContextMeter: showContextMeterToggle.checked });
 });
 
+const seasonalWinterToggle = document.querySelector<HTMLInputElement>('#appearance-seasonal-winter');
+seasonalWinterToggle?.addEventListener('change', () => {
+  void updateAppearance({ seasonalTheme: seasonalWinterToggle.checked ? 'winter-spring' : 'none' });
+});
+
 function applySettingsAppearance(value: unknown): void {
   appearancePreferences = applyAppearance(document, value);
   document.querySelector<HTMLSelectElement>('#appearance-font')!.value = appearancePreferences.font;
@@ -364,10 +370,20 @@ function applySettingsAppearance(value: unknown): void {
     button.setAttribute('aria-pressed', String(button.dataset.appearanceTexture === appearancePreferences.texture));
   });
   const reshuffle = document.querySelector<HTMLButtonElement>('#appearance-leaf-reshuffle');
-  if (reshuffle) reshuffle.hidden = appearancePreferences.texture !== 'leaves';
+  if (reshuffle) reshuffle.hidden = appearancePreferences.texture !== 'leaves' || appearancePreferences.seasonalTheme !== 'none';
   document.querySelectorAll<HTMLElement>('[data-appearance-accent]').forEach(button => {
     button.setAttribute('aria-pressed', String(button.dataset.appearanceAccent === appearancePreferences.accent));
   });
+  const seasonalActive = appearancePreferences.seasonalTheme === 'winter-spring';
+  if (seasonalWinterToggle) seasonalWinterToggle.checked = seasonalActive;
+  const seasonalNote = document.querySelector<HTMLElement>('#appearance-seasonal-note');
+  if (seasonalNote) {
+    seasonalNote.textContent = seasonalActive
+      ? '已启用冬日新春全局主题，关闭即可恢复原主题色与纹理'
+      : '一键切换全局冬春配色、雪梅纹理与飘落雪花，关闭即可恢复原外观';
+  }
+  document.querySelector('.appearance-texture-fieldset')?.classList.toggle('is-seasonal-overridden', seasonalActive);
+  document.querySelector('.appearance-accent-fieldset')?.classList.toggle('is-seasonal-overridden', seasonalActive);
 }
 
 function updateAppearance(update: AppearanceDraft): Promise<void> {
@@ -394,8 +410,8 @@ function nextLeafSeed() {
   return ((appearancePreferences.leafSeed ?? 0) + 1 + Math.floor(Math.random() * 65535)) % 65536;
 }
 function selectTexture(texture: string | undefined): void {
-  if (texture === 'leaves') void updateAppearance({ texture, leafSeed: nextLeafSeed() });
-  else void updateAppearance({ texture });
+  if (texture === 'leaves') void updateAppearance({ texture, leafSeed: nextLeafSeed(), seasonalTheme: 'none' });
+  else void updateAppearance({ texture, seasonalTheme: 'none' });
 }
 document.querySelector<HTMLSelectElement>('#appearance-texture')?.addEventListener('change', event => { selectTexture((event.target as HTMLSelectElement).value); });
 document.querySelector('.texture-options')?.addEventListener('click', event => {
@@ -403,12 +419,12 @@ document.querySelector('.texture-options')?.addEventListener('click', event => {
   if (button) selectTexture(button.dataset.appearanceTexture);
 });
 document.querySelector<HTMLButtonElement>('#appearance-leaf-reshuffle')?.addEventListener('click', () => {
-  if (appearancePreferences.texture === 'leaves') void updateAppearance({ texture: 'leaves', leafSeed: nextLeafSeed() });
+  if (appearancePreferences.texture === 'leaves') void updateAppearance({ texture: 'leaves', leafSeed: nextLeafSeed(), seasonalTheme: 'none' });
 });
 document.querySelector<HTMLSelectElement>('#appearance-companion')!.addEventListener('change', event => { void updateAppearance({ companion: (event.target as HTMLSelectElement).value }); });
 document.querySelector('.accent-options')?.addEventListener('click', event => {
   const button = (event.target as Element).closest<HTMLElement>('[data-appearance-accent]');
-  if (button) void updateAppearance({ accent: button.dataset.appearanceAccent });
+  if (button) void updateAppearance({ accent: button.dataset.appearanceAccent, seasonalTheme: 'none' });
 });
 applySettingsAppearance(appearancePreferences);
 initTheme();

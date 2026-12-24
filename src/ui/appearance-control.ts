@@ -1,6 +1,6 @@
 import type { Appearance, AppearanceInput } from '../utils/appearance-preferences.ts';
 import { normalizeAppearance, APPEARANCE_STORAGE_KEY } from '../utils/appearance-preferences.ts';
-export { normalizeAppearance, APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, type Appearance } from '../utils/appearance-preferences.ts';
+export { normalizeAppearance, APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, type Appearance, type SeasonalTheme } from '../utils/appearance-preferences.ts';
 
 export function applyAppearance(document: Pick<Document, 'documentElement' | 'defaultView'>, value: unknown): Appearance {
   const appearance = normalizeAppearance(value as AppearanceInput | null | undefined);
@@ -10,6 +10,7 @@ export function applyAppearance(document: Pick<Document, 'documentElement' | 'de
   root.dataset.density = appearance.density;
   root.dataset.accent = appearance.accent;
   root.dataset.texture = appearance.texture;
+  root.dataset.seasonal = appearance.seasonalTheme;
   if (appearance.leafSeed != null) root.style?.setProperty('--leaf-seed', String(appearance.leafSeed));
   else root.style?.removeProperty('--leaf-seed');
   root.dataset.companion = appearance.companion;

@@ -29,6 +29,8 @@ export function installSettingsNavigation(
 ) {
   const win = doc.defaultView!;
   const content = doc.getElementById('settings-content')!;
+  const panels = content.querySelector<HTMLElement>('.settings-panels');
+  const scrollHost = panels ?? content;
   const rail = doc.querySelector<HTMLElement>('.settings-nav')!;
   const tabs = doc.createElement('nav');
   tabs.className = 'settings-tabs';
@@ -52,7 +54,7 @@ export function installSettingsNavigation(
     return button;
   });
   rail.replaceChildren(...buttons);
-  content.insertBefore(tabs, content.querySelector('#setup-banner') ?? content.querySelector('[data-settings-section]'));
+  content.insertBefore(tabs, panels ?? content.querySelector('#setup-banner') ?? content.querySelector('[data-settings-section]'));
 
   function cancelFrame(frame: number | null) {
     if (frame !== null && typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(frame);
@@ -162,7 +164,7 @@ export function installSettingsNavigation(
     }
     activeId = id;
     doc.body.dataset.settingsCard = id;
-    if (content.scrollTop) content.scrollTop = 0;
+    if (scrollHost.scrollTop) scrollHost.scrollTop = 0;
     scheduleLayout(source === 'init', groupChanged);
     if (remember && win.location.hash !== '#' + id) win.history.pushState(null, '', '#' + id);
     options?.onShow?.(id, { source });

@@ -1,6 +1,17 @@
 #plugins-section [hidden] { display: none !important; }
 .plugin-manager-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .plugin-manager-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.plugin-manager-main:has(.plugin-update-guide.is-expanded .plugin-guide-action.button-primary:not([hidden])) .plugin-manager-toolbar [data-plugin-action="refresh-reload"].button-primary {
+  border-color: var(--accent-line);
+  background: var(--teal-soft);
+  color: var(--teal);
+  box-shadow: none;
+}
+.plugin-manager-main:has(.plugin-update-guide.is-expanded .plugin-guide-action.button-primary:not([hidden])) .plugin-manager-toolbar [data-plugin-action="refresh-reload"].button-primary:hover:not(:disabled) {
+  border-color: var(--teal);
+  background: var(--accent-fill-hover, var(--teal-soft));
+  color: var(--teal);
+}
 .plugin-manager-auth-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 12px; border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--teal-soft);

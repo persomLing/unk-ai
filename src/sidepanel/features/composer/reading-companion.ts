@@ -96,6 +96,16 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
   function pickWhisper(pokes: number): string {
     if (pokes >= 5) return '再点就要躲进书页里了…';
     if (pokes === 4) return '好啦好啦，我在认真看呢 ✨';
+    const seasonal = root.dataset.seasonal;
+    if (seasonal && seasonal !== 'none') {
+      const seasonalPool = [
+        '瑞雪兆丰年，今天也一起看书吧 ❄️',
+        '天冷记得添衣，新春万事顺意 🏮',
+        '雪落窗台，慢慢读不着急',
+        '岁末迎新，今天想翻哪一页？',
+      ];
+      return seasonalPool[Math.floor(Math.random() * seasonalPool.length)]!;
+    }
     const hour = new Date().getHours();
     const pool = hour < 6 || hour >= 23
       ? ['夜深了，记得护眼呀', '点灯夜读，陪你再看一篇', '慢慢读，不着急']

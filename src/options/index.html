@@ -53,6 +53,7 @@
             <h1>偏好设置</h1>
             <p>连接模型，调整外观，管理本地资料。</p>
           </div>
+          <div class="settings-panels" id="settings-panels">
           <div id="setup-banner" class="setup-banner" hidden>
             <i data-icon="info"></i>
             <div><strong>完成初始设置</strong><span>先选择对话保存位置，再添加一个模型。</span></div>
@@ -102,6 +103,16 @@
                 </select>
               </div>
             </div>
+            <label class="toggle-card seasonal-toggle-card" for="appearance-seasonal-winter">
+              <span class="seasonal-toggle-copy">
+                <i class="seasonal-swatch" aria-hidden="true"></i>
+                <span>
+                  <strong>冬日新春主题 · 踏雪寻梅</strong>
+                  <small id="appearance-seasonal-note">一键切换全局冬春配色、雪梅纹理与飘落雪花，关闭即可恢复原外观</small>
+                </span>
+              </span>
+              <span class="ui-switch"><input id="appearance-seasonal-winter" type="checkbox" role="switch" aria-describedby="appearance-seasonal-note" checked /><i aria-hidden="true"></i></span>
+            </label>
             <fieldset class="appearance-accent appearance-texture-fieldset">
               <legend class="texture-legend">
                 <span>局部纹理</span>
@@ -126,7 +137,7 @@
                 <button class="texture-choice" type="button" data-appearance-texture="ripple" aria-pressed="false"><i aria-hidden="true"></i><span>柔光水波</span></button>
               </div>
             </fieldset>
-            <fieldset class="appearance-accent">
+            <fieldset class="appearance-accent appearance-accent-fieldset">
               <legend>主题色</legend>
               <div class="accent-options" role="group" aria-label="选择主题色">
                 <button class="accent-choice" type="button" data-appearance-accent="forest" aria-pressed="true"><i aria-hidden="true"></i><span>鼠尾草绿</span></button>
@@ -573,6 +584,7 @@
           </section>
 
           <footer class="privacy-note"><i data-icon="info"></i><p>模型请求发送到你配置的服务。网页内容仅在你发起页面相关问答或操作时，按本轮使用范围提供。</p></footer>
+          </div>
         </div>
           <div class="settings-save-bar" role="region" aria-label="设置保存与连接测试">
             <div id="settings-status" class="settings-status" role="status" hidden></div>

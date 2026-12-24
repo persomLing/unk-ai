@@ -43,8 +43,9 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--teal-soft); color
 .sidebar-note { display: flex; gap: 8px; margin: 28px 12px 0; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); }
 .sidebar-note .icon { width: 13px; height: 13px; margin-top: 3px; }
 .sidebar-note p { margin: 0; font-size: 11px; line-height: 1.8; }
-.settings-content { min-width: 0; min-height: 0; padding: 0 4px 12px 2px; overflow-x: clip; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; scroll-padding-block: 10px 14px; }
-.intro { display: grid; align-content: center; min-height: 96px; margin: 0 0 10px; padding: 14px 20px; }
+.settings-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 4px 0 2px; overflow: hidden; }
+.settings-panels { flex: 1 1 auto; min-width: 0; min-height: 0; margin-inline: -2px -4px; padding: 0 4px 6px 2px; overflow-x: clip; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: auto; scroll-padding-block: 10px 14px; }
+.intro { flex: 0 0 auto; display: grid; align-content: center; min-height: 96px; margin: 0 0 10px; padding: 14px 20px; }
 .intro h1 { margin: 0 0 5px; font-size: 23px; }
 .intro p { margin: 0; max-width: min(66%, 370px); color: var(--ink-secondary); font-size: 12.5px; line-height: 1.65; }
 .setup-banner { display: flex; align-items: center; gap: 11px; padding: 14px 16px; margin-bottom: 20px; border: 1px solid color-mix(in srgb, var(--warning) 20%, transparent); border-radius: 12px; background: var(--warning-soft); color: var(--warning); }
@@ -286,6 +287,25 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--teal-soft); color
 .texture-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .accent-choice,
 .texture-choice { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink-secondary); background: var(--surface); font-size: 11.5px; transition: var(--control-transition); }
+.seasonal-toggle-card { margin-top: 12px; margin-bottom: 16px; padding: 11px 14px; }
+.seasonal-toggle-copy { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.seasonal-toggle-copy > span { display: grid; gap: 2px; min-width: 0; }
+.seasonal-toggle-copy strong { font-size: 13px; color: var(--ink); font-weight: 650; }
+.seasonal-toggle-copy small { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.seasonal-swatch {
+  flex: 0 0 30px;
+  height: 20px;
+  border-radius: 6px;
+  background: linear-gradient(125deg, #b53336 0 54%, #c4913f 54% 72%, #f8f4f1 72%);
+  box-shadow: inset 0 0 0 1px rgb(30 37 31 / 16%);
+}
+:root[data-theme="dark"] .seasonal-swatch {
+  background: linear-gradient(125deg, #e47874 0 54%, #e4c37d 54% 72%, #241c1f 72%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 18%);
+}
+.is-seasonal-overridden { opacity: .66; transition: opacity var(--motion-panel) var(--ease-out); }
+.is-seasonal-overridden:hover,
+.is-seasonal-overridden:focus-within { opacity: 1; }
 .accent-choice > i {
   flex: 0 0 26px;
   height: 17px;
@@ -644,7 +664,7 @@ body:not([data-settings-dirty="true"]):not([data-settings-card="connection-secti
     box-shadow: none;
   }
 }
-.settings-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; gap: 4px; padding: 4px; margin-bottom: 12px; background: var(--rail); border: 1px solid var(--line); border-radius: 14px; position: sticky; top: 0; z-index: 6; }
+.settings-tabs { flex: 0 0 auto; display: flex; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; gap: 4px; padding: 4px; margin-bottom: 12px; background: var(--rail); border: 1px solid var(--line); border-radius: 14px; position: relative; z-index: 6; }
 .settings-tabs::-webkit-scrollbar { display: none; }
 .settings-tabs.has-indicator::before {
   content: "";
@@ -689,7 +709,6 @@ body:not([data-settings-dirty="true"]):not([data-settings-card="connection-secti
     to { opacity: 1; transform: translateY(0); }
   }
 }
-.settings-content { scroll-behavior: auto; scroll-padding-top: 70px; padding-bottom: 6px; }
 .settings-content .form-section { margin-bottom: 0; padding: 18px 20px; }
 .settings-content .section-heading { margin-bottom: 16px; padding-bottom: 12px; align-items: flex-start; }
 .settings-content .section-heading h2 { font-size: 17px; margin: 0; }

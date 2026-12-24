@@ -12,6 +12,7 @@ interface CachedAppearance {
   bodyFontSize?: number;
   density?: string;
   texture?: string;
+  seasonalTheme?: string;
   grain?: boolean;
   leafSeed?: number;
   companion?: string;
@@ -48,6 +49,8 @@ interface CachedAppearance {
     const texture = ['none', 'grain', 'dots', 'grid', 'wood', 'leaves', 'ripple'].includes(rawTexture!)
       ? rawTexture! : rawTexture == null && preferences?.grain === true ? 'grain' : 'none';
     root.dataset.texture = texture;
+    const rawSeasonal = preferences?.seasonalTheme;
+    root.dataset.seasonal = rawSeasonal === 'none' ? 'none' : 'winter-spring';
     const seed = preferences?.leafSeed;
     if (Number.isInteger(seed) && seed! >= 0 && seed! < 65536) root.style?.setProperty('--leaf-seed', String(seed));
     root.dataset.companion = ['off', 'static'].includes(preferences?.companion!) ? preferences!.companion! : 'dynamic';
@@ -62,6 +65,7 @@ interface CachedAppearance {
     document.documentElement.dataset.density = 'comfortable';
     document.documentElement.dataset.accent = 'forest';
     document.documentElement.dataset.texture = 'none';
+    document.documentElement.dataset.seasonal = 'winter-spring';
     document.documentElement.dataset.companion = 'dynamic';
     for (const key of ['companionDoze', 'companionScroll', 'companionAccents'] as const) document.documentElement.dataset[key] = 'on';
     document.documentElement.dataset.showContextMeter = 'off';

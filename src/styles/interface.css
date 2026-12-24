@@ -375,6 +375,62 @@
   --on-teal: #281315;
 }
 
+/* One-click global Winter & Spring Festival theme preset (踏雪寻梅) */
+:root:not([data-theme="dark"])[data-seasonal="winter-spring"] {
+  --accent-swatch: #d98284;
+  --ink: #2b2022;
+  --ink-secondary: #584548;
+  --muted: #7a6669;
+  --subtle: #998588;
+  --surface: #fffdfc;
+  --surface-alt: #f8f4f1;
+  --surface-card: #f2e9e4;
+  --surface-glass: rgba(248, 244, 241, 0.9);
+  --rail: #f4ece8;
+  --line: color-mix(in srgb, #7a3e38 11%, transparent);
+  --line-strong: color-mix(in srgb, #7a3e38 18%, transparent);
+  --teal: #b53336;
+  --teal-dark: #942629;
+  --teal-light: #cb4d50;
+  --on-teal: #fffaf7;
+  --warm: #c4913f;
+  --warm-soft: #fdf4e3;
+  --warm-line: rgba(196, 145, 63, 0.3);
+  --seasonal-gold: #c4913f;
+  --seasonal-crimson: #b53336;
+  --code-surface: #231d1f;
+  --code-line: #3b3033;
+  --scrollbar-thumb-color: rgba(138, 66, 62, 0.24);
+  --shadow-xs: 0 1px 2px rgba(72, 28, 26, 0.05);
+  --shadow-sm: 0 2px 10px -2px rgba(72, 28, 26, 0.08), 0 1px 2px rgba(72, 28, 26, 0.04);
+  --shadow-md: 0 10px 28px -8px rgba(72, 28, 26, 0.14), 0 2px 6px -2px rgba(72, 28, 26, 0.06);
+  --shadow-lg: 0 18px 48px -12px rgba(72, 28, 26, 0.19), 0 4px 12px -4px rgba(72, 28, 26, 0.08);
+}
+:root[data-theme="dark"][data-seasonal="winter-spring"] {
+  --accent-swatch: #e47874;
+  --ink: #efe6e4;
+  --ink-secondary: #cabab8;
+  --muted: #a1908e;
+  --subtle: #7e6e6c;
+  --surface: #241c1f;
+  --surface-alt: #1a1517;
+  --surface-card: #2f2428;
+  --surface-glass: rgba(26, 21, 23, 0.88);
+  --rail: #20191c;
+  --line: color-mix(in srgb, #f2d5cf 11%, transparent);
+  --line-strong: color-mix(in srgb, #f2d5cf 18%, transparent);
+  --teal: #e47874;
+  --teal-dark: #f09c98;
+  --teal-light: #ce625e;
+  --on-teal: #2c1012;
+  --warm: #e4c37d;
+  --warm-soft: rgba(228, 195, 125, 0.15);
+  --warm-line: rgba(228, 195, 125, 0.28);
+  --seasonal-gold: #e4c37d;
+  --seasonal-crimson: #e47874;
+  --scrollbar-thumb-color: rgba(236, 198, 178, 0.26);
+}
+
 /* The reading area, history and settings share one static, theme-tinted texture layer. */
 @media (forced-colors: none) {
   :root[data-texture="grain"] {
@@ -435,6 +491,34 @@
     --texture-cover-opacity: .44;
     --ripple-paper: color-mix(in srgb, var(--accent-swatch) 16%, var(--surface));
   }
+  :root[data-seasonal="winter-spring"] :is(.conversation-stage, .settings-shell) {
+    position: relative;
+    isolation: isolate;
+    background-color: var(--surface-alt);
+  }
+  :root[data-seasonal="winter-spring"] :is(.conversation-stage, .history-drawer, .settings-shell, .settings-sidebar)::before {
+    background: url("./winter-plum-light.jpg") top right / min(540px, 84%) auto no-repeat;
+    mask: none;
+    -webkit-mask: none;
+    mix-blend-mode: multiply;
+    opacity: .42;
+    transform: none;
+    transition: opacity 280ms var(--ease-out);
+  }
+  :root[data-seasonal="winter-spring"] .conversation-stage:has(#messages:not([hidden]))::before {
+    opacity: .14;
+  }
+  :root[data-seasonal="winter-spring"] .atlas-cover::after {
+    content: none;
+  }
+  :root[data-theme="dark"][data-seasonal="winter-spring"] :is(.conversation-stage, .history-drawer, .settings-shell, .settings-sidebar)::before {
+    background: url("./winter-plum-dark.jpg") top right / min(540px, 84%) auto no-repeat;
+    mix-blend-mode: screen;
+    opacity: .48;
+  }
+  :root[data-theme="dark"][data-seasonal="winter-spring"] .conversation-stage:has(#messages:not([hidden]))::before {
+    opacity: .18;
+  }
   :root[data-theme="dark"] {
     --texture-tone: .75;
   }
@@ -444,15 +528,15 @@
     --texture-cover-opacity: .22;
     --ripple-paper: color-mix(in srgb, var(--accent-swatch) 7%, var(--surface));
   }
-  :where(:root[data-texture]:not([data-texture="none"])) :is(.settings-shell, .settings-sidebar, .history-drawer) {
+  :where(:root[data-texture]:not([data-texture="none"]), :root[data-seasonal="winter-spring"]) :is(.settings-shell, .settings-sidebar, .history-drawer) {
     isolation: isolate;
     overflow: hidden;
   }
-  :where(:root[data-texture]:not([data-texture="none"])) :is(.settings-shell, .settings-sidebar) {
+  :where(:root[data-texture]:not([data-texture="none"]), :root[data-seasonal="winter-spring"]) :is(.settings-shell, .settings-sidebar) {
     position: relative;
   }
-  :where(:root[data-texture]:not([data-texture="none"])) :is(.conversation-stage, .history-drawer, .settings-shell, .settings-sidebar)::before,
-  :where(:root[data-texture]:not([data-texture="none"])) .atlas-cover::after {
+  :where(:root[data-texture]:not([data-texture="none"]), :root[data-seasonal="winter-spring"]) :is(.conversation-stage, .history-drawer, .settings-shell, .settings-sidebar)::before,
+  :where(:root[data-texture]:not([data-texture="none"]), :root[data-seasonal="winter-spring"]) .atlas-cover::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -463,19 +547,85 @@
     mask: var(--texture-mask);
     opacity: calc(var(--texture-opacity, 0) * var(--texture-tone, 1));
   }
-  :where(:root[data-texture]:not([data-texture="none"])) .atlas-cover::after {
+  :where(:root[data-texture]:not([data-texture="none"]), :root[data-seasonal="winter-spring"]) .atlas-cover::after {
     z-index: 0;
     opacity: calc(var(--texture-cover-opacity, var(--texture-opacity)) * var(--texture-tone, 1));
   }
-  :root[data-texture="ripple"] .atlas-cover::after {
+  :root[data-texture="ripple"]:not([data-seasonal="winter-spring"]) .atlas-cover::after {
     mask-size: 100% 240%;
     mask-position: center 60%;
   }
-  :root[data-texture="ripple"] .atlas-cover {
+  :root[data-texture="ripple"]:not([data-seasonal="winter-spring"]) .atlas-cover {
     background-image: linear-gradient(120deg, var(--surface) 10%, var(--ripple-paper));
+  }
+  :root[data-seasonal="winter-spring"] .app-header {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--teal) 4.5%, var(--surface)) 0%, var(--surface) 100%);
+    border-bottom-color: color-mix(in srgb, var(--seasonal-gold) 30%, var(--line));
+  }
+  :root[data-seasonal="winter-spring"] .composer {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 34%, var(--line-strong));
+    background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--seasonal-gold) 3.5%, var(--surface)) 100%);
+    box-shadow:
+      var(--shadow-sm),
+      inset 0 2px 0 color-mix(in srgb, #ffffff 84%, var(--seasonal-gold)),
+      0 -1px 6px color-mix(in srgb, #ffffff 55%, transparent);
+  }
+  :root[data-theme="dark"][data-seasonal="winter-spring"] .composer {
+    box-shadow:
+      var(--shadow-sm),
+      inset 0 1px 0 color-mix(in srgb, var(--seasonal-gold) 28%, transparent);
+  }
+  :root[data-seasonal="winter-spring"] .composer:focus-within {
+    border-color: var(--teal);
+    box-shadow: 0 0 0 3px var(--teal-glow), var(--shadow-sm);
+  }
+  :root[data-seasonal="winter-spring"] .companion-whisper {
+    background: color-mix(in srgb, var(--surface) 94%, var(--warm-soft));
+    color: var(--ink);
+    border: 1px solid color-mix(in srgb, var(--seasonal-gold) 38%, var(--line));
+    box-shadow: var(--shadow-xs);
+  }
+  :root[data-seasonal="winter-spring"] .model-switcher:hover,
+  :root[data-seasonal="winter-spring"] .model-switcher[aria-expanded="true"] {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 52%, var(--line));
+  }
+  :root[data-seasonal="winter-spring"] .message-content blockquote {
+    border-left-color: var(--seasonal-gold);
+    background: color-mix(in srgb, var(--warm-soft) 52%, var(--surface-card));
+  }
+  :root[data-seasonal="winter-spring"] .message-content hr {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 28%, var(--line));
+  }
+  :root[data-seasonal="winter-spring"] .form-section,
+  :root[data-seasonal="winter-spring"] .ui-popover,
+  :root[data-seasonal="winter-spring"] .page-toolbar {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 24%, var(--line));
+  }
+  :root[data-seasonal="winter-spring"] .atlas-cover {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 34%, var(--line));
+    background:
+      radial-gradient(ellipse 68% 58% at 90% 18%, color-mix(in srgb, var(--seasonal-gold) 16%, transparent), transparent 70%),
+      radial-gradient(ellipse 52% 46% at 14% 88%, color-mix(in srgb, var(--teal) 9%, transparent), transparent 72%),
+      linear-gradient(125deg, var(--surface) 0%, color-mix(in srgb, var(--teal) 6.5%, var(--surface)) 100%);
   }
 }
 .atlas-cover > * { position: relative; z-index: 1; }
+
+/* Global elevated polish for companion whispers, thinking pills, and primary send controls across all themes */
+.companion-whisper {
+  background: color-mix(in srgb, var(--surface) 95%, var(--teal-soft));
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--teal) 22%, var(--line));
+  box-shadow: var(--shadow-xs);
+}
+.thinking-header {
+  border-color: color-mix(in srgb, var(--teal) 15%, var(--line));
+  box-shadow: var(--shadow-xs);
+}
+.send-button:not(:disabled) {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, transparent 100%);
+  box-shadow: var(--shadow-xs), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
 
 .atlas-cover {
   position: relative;

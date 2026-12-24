@@ -104,7 +104,8 @@
   padding: 9px 13px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(8px);
   box-shadow: var(--shadow-xs);
 }
 .welcome-primary .welcome-card-copy { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 5px 10px; }
@@ -154,7 +155,8 @@
   padding: 9px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(8px);
   cursor: pointer;
   touch-action: pan-y;
   -webkit-user-select: none;
@@ -165,7 +167,7 @@
 .welcome-topic .welcome-card-icon { width: 27px; height: 29px; border-radius: 8px; color: var(--teal); background: var(--teal-soft); }
 .welcome-topic .welcome-card-icon .icon { width: 15px; height: 15px; }
 @media (hover: hover) {
-  .welcome-card:hover:not(:disabled) { border-color: color-mix(in srgb, var(--teal) 50%, var(--line)); background: var(--surface-card); box-shadow: var(--shadow-sm); }
+  .welcome-card:hover:not(:disabled) { border-color: color-mix(in srgb, var(--teal) 50%, var(--line)); background: var(--surface); box-shadow: var(--shadow-sm); }
   .welcome-carousel.is-dragging .welcome-topic { box-shadow: none; background: var(--surface); border-color: var(--line); transition: none; }
   .welcome-primary:hover .welcome-card-end { transform: translateX(3px); }
   .welcome-secondary:hover { background: var(--teal-soft); }
@@ -211,4 +213,120 @@
 }
 @media (pointer: coarse) {
   .welcome-carousel { -webkit-tap-highlight-color: transparent; }
+}
+
+/* Seasonal Winter & Spring Festival welcome atmosphere: unordered falling & accumulating snow */
+.seasonal-snow-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 320ms var(--ease-out);
+}
+:root[data-seasonal="winter-spring"] .seasonal-snow-canvas {
+  opacity: 1;
+}
+.welcome-star {
+  transition: opacity 280ms var(--ease-out);
+}
+:root[data-seasonal="winter-spring"] .welcome-sky {
+  background:
+    radial-gradient(ellipse 58% 36% at 72% 20%, color-mix(in srgb, var(--seasonal-gold) 13%, transparent), transparent 76%),
+    radial-gradient(ellipse 50% 34% at 24% 76%, color-mix(in srgb, var(--teal) 9%, transparent), transparent 80%);
+}
+.atlas-planet {
+  transition: opacity 280ms var(--ease-out), transform 280ms var(--ease-out);
+}
+.welcome-seasonal-art {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  width: min(56%, 290px);
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(8px) scale(.97);
+  mix-blend-mode: multiply;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 24%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 24%);
+  transition: opacity 280ms var(--ease-out), transform 280ms var(--ease-out);
+}
+.welcome-seasonal-art::before,
+.welcome-seasonal-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-position: right top;
+  background-size: auto 104%;
+  background-repeat: no-repeat;
+  transition: opacity 240ms var(--ease-out);
+}
+.welcome-seasonal-art::before {
+  background-image: url("../../../styles/winter-eaves-light.jpg");
+  opacity: 1;
+}
+.welcome-seasonal-art::after {
+  background-image: url("../../../styles/winter-eaves-dark.jpg");
+  opacity: 0;
+}
+:root[data-theme="dark"] .welcome-seasonal-art {
+  mix-blend-mode: screen;
+}
+:root[data-theme="dark"] .welcome-seasonal-art::before {
+  opacity: 0;
+}
+:root[data-theme="dark"] .welcome-seasonal-art::after {
+  opacity: 1;
+}
+:root[data-seasonal="winter-spring"] .welcome-cover::before {
+  opacity: 0;
+}
+:root[data-seasonal="winter-spring"] .welcome-wordmark::after {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--seasonal-gold);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--teal) 18%, transparent);
+  margin-left: 2px;
+}
+:root[data-seasonal="winter-spring"] .welcome-cover h1 {
+  margin-bottom: 8px;
+}
+@media (hover: hover) {
+  :root[data-seasonal="winter-spring"] .welcome-card:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 52%, var(--line));
+    box-shadow: var(--shadow-sm), 0 0 0 1px color-mix(in srgb, var(--seasonal-gold) 18%, transparent);
+  }
+}
+:root[data-seasonal="winter-spring"] .atlas-planet {
+  opacity: 0;
+  transform: scale(.94);
+  pointer-events: none;
+}
+:root[data-seasonal="winter-spring"] .welcome-seasonal-art {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+}
+@container (max-width: 375px) {
+  .welcome-seasonal-art { width: 48%; }
+}
+:root[data-seasonal="winter-spring"] .welcome-star {
+  background: #cfa2a4;
+  opacity: calc(var(--star-opacity) * .65);
+}
+:root[data-seasonal="winter-spring"] .welcome-star:nth-child(4n) {
+  background: var(--seasonal-gold);
+}
+:root[data-theme="dark"][data-seasonal="winter-spring"] .welcome-star {
+  background: #f4eceb;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-seasonal="winter-spring"] .welcome-star {
+    opacity: 0;
+    animation: none;
+  }
 }
