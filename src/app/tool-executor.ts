@@ -8,7 +8,6 @@ import { requireBoundPageTarget } from '../utils/page-target.ts';
 const encoder = new TextEncoder();
 const MAX_ARGUMENT_CHARS = 8192;
 const TOOL_SCOPES = new Set(['page', 'repository', 'site', 'web', 'run']);
-export const MAX_READ_ONLY_SEARCHES = 3;
 
 /** Only JSON evidence crosses into role:tool. Binary evidence and UI sources travel separately. */
 export function toolResultJson({ ok, payload, truncated, errorCode }: ToolExecutionOutcome): string {
@@ -60,7 +59,7 @@ function canonicalJson(value: unknown): string {
 type ExecutorOptions = {
   tools: readonly ReadOnlyToolDefinition[];
   context: ToolExecutionContext;
-  budget: Pick<LoopBudgetPolicy, 'maxToolCalls' | 'maxSearches' | 'toolTimeMs'>;
+  budget: Pick<LoopBudgetPolicy, 'maxToolCalls' | 'maxSearches' | 'toolTimeMs' | 'independentWeb'>;
   reservedNames?: Iterable<string>;
   recordDiagnostic?: (event: DiagnosticInput) => unknown;
   now?: () => number;
@@ -98,11 +97,18 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
   let toolMs = 0;
   let active = 0;
   let activeSince = 0;
-  const searchLimit = Math.min(budget.maxSearches ?? MAX_READ_ONLY_SEARCHES, MAX_READ_ONLY_SEARCHES);
+  const searchLimit = budget.maxSearches ?? Infinity;
+  const independent = (tool: ReadOnlyToolDefinition) => budget.independentWeb && tool.scope === 'web';
   const remainingCalls = () => Math.max(0, budget.maxToolCalls - callsUsed);
   const remainingSearches = () => Math.max(0, searchLimit - searchesUsed);
   const remainingToolMs = (at = now()) => Math.max(0, Math.min(context.deadlineAt - at,
     budget.toolTimeMs - toolMs - (active ? Math.max(0, at - activeSince) : 0)));
+
+  function availableMs(tool: ReadOnlyToolDefinition, at = now()) {
+    if (tool.countsAgainstSearchBudget && !remainingSearches()) return 0;
+    if (independent(tool)) return Math.max(0, context.deadlineAt - at);
+    return remainingCalls() ? remainingToolMs(at) : 0;
+  }
 
   function report(status: 'started' | 'completed' | 'failed' | 'rejected' | 'cancelled', tool?: ReadOnlyToolDefinition,
     outcome?: ToolExecutionOutcome, durationMs = 0, cached = false, reason?: string) {
@@ -153,14 +159,17 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
       return outcome;
     }
     const startedAt = now();
-    const remaining = remainingToolMs(startedAt);
-    if (remaining <= 0 || !remainingCalls() || tool.countsAgainstSearchBudget && !remainingSearches()) {
+    const remaining = availableMs(tool, startedAt);
+    if (remaining <= 0) {
       return rejected('TOOL_BUDGET_EXHAUSTED', 'overflow', tool);
     }
 
-    callsUsed++;
+    const charge = !independent(tool);
+    if (charge) {
+      callsUsed++;
+      if (active++ === 0) activeSince = startedAt;
+    }
     if (tool.countsAgainstSearchBudget) searchesUsed++;
-    if (active++ === 0) activeSince = startedAt;
     const timeoutMs = Math.min(tool.timeoutMs, Math.ceil(remaining));
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
     const pending = Promise.resolve().then(async () => {
@@ -194,7 +203,7 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
         if (tool.scope === 'web') throw error;
         return outcome;
       } finally {
-        if (--active === 0) toolMs += Math.max(0, now() - activeSince);
+        if (charge && --active === 0) toolMs += Math.max(0, now() - activeSince);
       }
     });
     cache.set(key, pending);
@@ -203,5 +212,5 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
 
   async function execute(name: string, input: string) { return prepare(name, input)(); }
 
-  return Object.freeze({ prepare, execute, assertNoNameConflicts, remainingCalls, remainingSearches, remainingToolMs });
+  return Object.freeze({ prepare, execute, assertNoNameConflicts, availableMs, operationCount: () => cache.size, remainingCalls, remainingSearches, remainingToolMs });
 }

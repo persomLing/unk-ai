@@ -975,7 +975,7 @@ export async function runFundResearchAnswer({
 
       const executable = validated.filter(entry => !entry.budgetReason);
       const hasNewFundWork = executable.some(entry => entry.kind === 'fund' && !executedFingerprints.has(entry.fingerprint));
-      const startingExtraCalls = extras?.remainingCalls();
+      const startingExtraCalls = extras?.operationCount();
       if (executable.length) {
         onToolStart?.();
         const progressLabel = executable.length === 1
@@ -1095,7 +1095,7 @@ export async function runFundResearchAnswer({
         fitFundToolContext(history, nextTools, budget, readOnlyMessages);
         evidence.publish(history, extraResults, nextTools, budget);
       }
-      const hasNewExtraWork = extras?.remainingCalls() !== startingExtraCalls;
+      const hasNewExtraWork = extras?.operationCount() !== startingExtraCalls;
       if (!hasNewFundWork && !hasNewExtraWork && executable.length) {
         stalledRounds++;
         if (stalledRounds >= MAX_STALLED_ROUNDS) forceFinal = true;

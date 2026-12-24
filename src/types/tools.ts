@@ -49,6 +49,8 @@ export interface ReadOnlyToolDefinition<TArgs = unknown> {
 export interface LoopBudgetPolicy {
   readonly maxToolRounds: number;
   readonly maxToolCalls: number;
+  /** Web requests use their own timeout and the turn deadline, independent of page budgets. */
+  readonly independentWeb?: boolean;
   readonly maxSearches?: number;
   readonly maxImages: number;
   readonly toolTimeMs: number;

@@ -103,16 +103,32 @@
                 </select>
               </div>
             </div>
-            <label class="toggle-card seasonal-toggle-card" for="appearance-seasonal-winter">
-              <span class="seasonal-toggle-copy">
-                <i class="seasonal-swatch" aria-hidden="true"></i>
-                <span>
-                  <strong>冬日新春主题 · 踏雪寻梅</strong>
-                  <small id="appearance-seasonal-note">一键切换全局冬春配色、雪梅纹理与飘落雪花，关闭即可恢复原外观</small>
-                </span>
-              </span>
-              <span class="ui-switch"><input id="appearance-seasonal-winter" type="checkbox" role="switch" aria-describedby="appearance-seasonal-note" checked /><i aria-hidden="true"></i></span>
-            </label>
+            <fieldset class="appearance-accent appearance-seasonal-fieldset">
+              <legend>氛围主题</legend>
+              <div class="seasonal-options" role="group" aria-label="选择氛围主题">
+                <button class="seasonal-choice" type="button" data-appearance-seasonal="none" aria-pressed="false">
+                  <i class="seasonal-swatch seasonal-swatch-default" aria-hidden="true"></i>
+                  <span class="seasonal-choice-copy">
+                    <strong>默认清雅</strong>
+                    <small>使用下方自选纹理与主题色</small>
+                  </span>
+                </button>
+                <button class="seasonal-choice" type="button" data-appearance-seasonal="winter-spring" aria-pressed="true">
+                  <i class="seasonal-swatch seasonal-swatch-winter" aria-hidden="true"></i>
+                  <span class="seasonal-choice-copy">
+                    <strong>踏雪寻梅</strong>
+                    <small>冬春雪梅配色与飘落雪花</small>
+                  </span>
+                </button>
+                <button class="seasonal-choice" type="button" data-appearance-seasonal="pixel-day" aria-pressed="false">
+                  <i class="seasonal-swatch seasonal-swatch-pixel" aria-hidden="true"></i>
+                  <span class="seasonal-choice-copy">
+                    <strong>像素晴雨</strong>
+                    <small>24 小时像素湖畔与昼夜联动</small>
+                  </span>
+                </button>
+              </div>
+            </fieldset>
             <fieldset class="appearance-accent appearance-texture-fieldset">
               <legend class="texture-legend">
                 <span>局部纹理</span>

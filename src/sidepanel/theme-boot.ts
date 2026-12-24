@@ -50,7 +50,7 @@ interface CachedAppearance {
       ? rawTexture! : rawTexture == null && preferences?.grain === true ? 'grain' : 'none';
     root.dataset.texture = texture;
     const rawSeasonal = preferences?.seasonalTheme;
-    root.dataset.seasonal = rawSeasonal === 'none' ? 'none' : 'winter-spring';
+    root.dataset.seasonal = rawSeasonal === 'none' || rawSeasonal === 'pixel-day' ? rawSeasonal : 'winter-spring';
     const seed = preferences?.leafSeed;
     if (Number.isInteger(seed) && seed! >= 0 && seed! < 65536) root.style?.setProperty('--leaf-seed', String(seed));
     root.dataset.companion = ['off', 'static'].includes(preferences?.companion!) ? preferences!.companion! : 'dynamic';

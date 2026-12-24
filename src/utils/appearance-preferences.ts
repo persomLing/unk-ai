@@ -1,4 +1,4 @@
-export type SeasonalTheme = 'none' | 'winter-spring';
+export type SeasonalTheme = 'none' | 'winter-spring' | 'pixel-day';
 
 export interface Appearance {
   version: 1;
@@ -41,7 +41,7 @@ const DENSITIES = new Set(['compact', 'comfortable', 'spacious']);
 const ACCENTS = new Set(['forest', 'matcha', 'parchment', 'ocean', 'dusk', 'wine']);
 const LEGACY_ACCENT_MAP = Object.freeze({ amber: 'parchment', tiffany: 'ocean', sage: 'matcha' });
 const TEXTURES = new Set(['none', 'grain', 'dots', 'grid', 'wood', 'leaves', 'ripple']);
-const SEASONAL_THEMES = new Set<SeasonalTheme>(['none', 'winter-spring']);
+const SEASONAL_THEMES = new Set<SeasonalTheme>(['none', 'winter-spring', 'pixel-day']);
 const LEGACY_SEASONAL_THEMES = new Set(['winter-plum', 'winter-lantern', 'winter-pine', 'winter-gold']);
 
 function normalizeSeasonalTheme(value: unknown): SeasonalTheme {

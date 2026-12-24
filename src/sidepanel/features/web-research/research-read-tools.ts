@@ -2,7 +2,6 @@ import type { ModelRun } from '../../../app/model-gateway.ts';
 import type { ReadOnlyToolDefinition, ToolJsonObject } from '../../../types/tools.ts';
 import type { ResearchToolCall, ResearchToolResult, ValidatedToolArguments } from './research-tools.ts';
 
-import { MAX_READ_ONLY_SEARCHES } from '../../../app/tool-executor.ts';
 import { publicResearchInstructions } from './research-answer-loop.ts';
 import { createResearchToolSession, readEvidenceFor, RESEARCH_TOOL_CONTRACTS } from './research-tools.ts';
 
@@ -31,8 +30,7 @@ function researchPayload(result: ResearchToolResult): ToolJsonObject {
 export function createWebResearchTools({ connection, signal, deadlineAt, fetchEnabled = true,
   userUrls = [], now = Date.now, createTools = createResearchToolSession }: Options) {
   signal.throwIfAborted();
-  const session = createTools({ connection, signal, deadlineAt, fetchEnabled, seedUrls: fetchEnabled ? userUrls : [], now,
-    maxCalls: 8, maxSearches: MAX_READ_ONLY_SEARCHES });
+  const session = createTools({ connection, signal, deadlineAt, fetchEnabled, seedUrls: fetchEnabled ? userUrls : [], now });
   let sequence = 0;
   const call = (name: string, args: unknown): ResearchToolCall => ({ id: `readonly-web-${++sequence}`, type: 'function',
     function: { name, arguments: JSON.stringify(args) } });

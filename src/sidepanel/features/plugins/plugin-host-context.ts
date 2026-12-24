@@ -333,6 +333,7 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
           const connection = ports.modelGateway.createRun({ runId: `plugin-search-${crypto.randomUUID()}`, profile, signal: owner.signal });
           owner.onDispose(connection.dispose);
           const session = createResearchToolSession({ connection, signal: owner.signal, fetchEnabled: profile.webFetchEnabled,
+            maxCalls: 6, maxSearches: 3,
             fallbackSearch: fallback.search, fallbackFetch: fallback.fetch });
           owner.onDispose(session.dispose);
           research = { session, owner, handles: new Map() };

@@ -97,7 +97,7 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     if (pokes >= 5) return '再点就要躲进书页里了…';
     if (pokes === 4) return '好啦好啦，我在认真看呢 ✨';
     const seasonal = root.dataset.seasonal;
-    if (seasonal && seasonal !== 'none') {
+    if (seasonal === 'winter-spring') {
       const seasonalPool = [
         '瑞雪兆丰年，今天也一起看书吧 ❄️',
         '天冷记得添衣，新春万事顺意 🏮',
@@ -105,6 +105,14 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
         '岁末迎新，今天想翻哪一页？',
       ];
       return seasonalPool[Math.floor(Math.random() * seasonalPool.length)]!;
+    }
+    if (seasonal === 'pixel-day') {
+      const pixelPool = [
+        '拖动上方像素时间轴，天色会跟着变哦',
+        '晴午、骤雨、晚霞和星夜，今天想停在哪一刻？',
+        '湖畔小屋亮灯了，慢慢看这页内容吧',
+      ];
+      return pixelPool[Math.floor(Math.random() * pixelPool.length)]!;
     }
     const hour = new Date().getHours();
     const pool = hour < 6 || hour >= 23

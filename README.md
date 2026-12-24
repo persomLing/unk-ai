@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、YouTube 与 B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.21-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.22-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.21**。已发布的安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.22**。已发布的安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -58,7 +58,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 - **按需读取网页原图**。开启「基于当前页」并使用视觉模型时，只问「讲解一下」也可由模型判断是否读取网页中可定位的主体图。
 - **YouTube 视频笔记**。在视频页开启「基于当前页」，点「＋ → 视频笔记」整理单个公开视频，可选截帧配图，无字幕时可确认画面识别。点击时间码回看对应片段。粘贴其他视频链接时仅整理文字稿或用生图配图。
 - **B 站视频笔记**：从当前视频或完整链接整理笔记。可指定分集范围，最多合并 5 集或逐集排队整理 10 集。打开相应分集后可点击时间码定位，当前视频也支持截帧配图。
-- **联网与页面操作**：按需搜索、核对来源（收尾协议异常时原地恢复重试，不重复检索）；在授权范围内辅助点击、输入和导航。
+- **联网与页面操作**：模型按需决定搜索次数并核对来源，同一轮重复查询复用结果（收尾协议异常时原地恢复重试，不重复检索）；在授权范围内辅助点击、输入和导航。
 
 ### 基金研究工作台（盈米 MCP）
 - **只读投研工作台**。在设置中连接盈米 MCP，通过「＋ → 基金研究模式」或 `/fund` 打开工作台，查看市场温度、财经热点、热门关注基金与债基排雷。点击研报中的基金代码查看体检、费率和对比篮子操作。开启「基于当前页」后，输入框上方可提示从天天基金、雪球或且慢页面识别到的代码。

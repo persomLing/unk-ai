@@ -8,13 +8,14 @@ import type { TurnRun } from './turn-runner.ts';
 import { awaitWithAbort } from '../utils/abortable.ts';
 import { normalizeVisualContextSummary, PAGE_VISUAL_LIMIT, PAGE_VISUAL_MAX_BYTES, visualRasterBytes } from '../utils/page-visual-context.ts';
 import { estimateRequestTokens, inputTokenBudget } from '../utils/token-usage.ts';
-import { createReadOnlyToolExecutor, MAX_READ_ONLY_SEARCHES, toolResultJson } from './tool-executor.ts';
+import { createReadOnlyToolExecutor, toolResultJson } from './tool-executor.ts';
 
-const DEFAULT_BUDGET: LoopBudgetPolicy = Object.freeze({ maxToolRounds: 4, maxToolCalls: 6, maxSearches: MAX_READ_ONLY_SEARCHES,
+const DEFAULT_BUDGET: LoopBudgetPolicy = Object.freeze({ maxToolRounds: 4, maxToolCalls: 6,
   maxImages: PAGE_VISUAL_LIMIT, toolTimeMs: 45000 });
 const MAX_WEB_CONCURRENCY = 4;
 const MAX_BATCH_CALLS = 12;
 const MAX_PROTOCOL_RETRIES = 5;
+const MAX_STALLED_ROUNDS = 3;
 const DSML_TAG = /<\/?\s*[|｜]\s*[|｜]?\s*DSML\s*[|｜]\s*[|｜]?\s*[^>]*>/gi;
 const DSML_TAIL = /<\/?\s*[|｜]\s*[|｜]?\s*DSML\b[^>]*$/i;
 
@@ -56,6 +57,9 @@ export function readOnlyInstructions(instructions: string) {
 }
 
 export function readOnlyBudgetNotice({ calls, rounds, images, searches }: { calls: number; rounds?: number; images: number; searches?: number }) {
+  if (searches === Infinity) {
+    return `联网检索按需进行，不占用页面工具额度。剩余页面工具调用 ${calls} 次${rounds === undefined ? '' : `，页面工具轮 ${rounds} 轮`}，可补充页面图 ${images} 张。相同操作复用已有结果。`;
+  }
   return `本轮剩余只读工具调用 ${calls} 次${rounds === undefined ? '' : `，工具轮 ${rounds} 轮`}`
     + `${searches === undefined ? '' : `，搜索 ${searches} 次`}，可补充页面图 ${images} 张。相同操作复用已取得的证据。`;
 }
@@ -74,14 +78,13 @@ export function insertReadOnlyReference(history: TokenMessage[], data?: string) 
 
 export function readOnlyBudgetFor(tools: readonly ReadOnlyToolDefinition[]): LoopBudgetPolicy {
   const web = tools.some(tool => tool.scope === 'web');
-  return web && tools.some(tool => ['page', 'repository', 'site'].includes(tool.scope))
-    ? { ...DEFAULT_BUDGET, maxToolCalls: 8 } : DEFAULT_BUDGET;
+  if (!web) return DEFAULT_BUDGET;
+  const mixed = tools.some(tool => ['page', 'repository', 'site'].includes(tool.scope));
+  return { ...DEFAULT_BUDGET, independentWeb: true, maxToolCalls: mixed ? 8 : DEFAULT_BUDGET.maxToolCalls };
 }
 
 export function availableReadOnlyTools(tools: readonly ReadOnlyToolDefinition[], executor: Executor, remainingImages: number) {
-  if (!executor.remainingCalls() || !executor.remainingToolMs()) return [];
-  return tools.filter(tool => (!tool.requiresVision || remainingImages > 0)
-    && (!tool.countsAgainstSearchBudget || executor.remainingSearches() > 0));
+  return tools.filter(tool => (!tool.requiresVision || remainingImages > 0) && executor.availableMs(tool) > 0);
 }
 
 export function mayRunWebInParallel(tool?: ReadOnlyToolDefinition) {
@@ -92,7 +95,7 @@ export function readOnlyContextReserve({ tools, instructions, referenceData }: T
   const budget = readOnlyBudgetFor(tools);
   const messages = [{ role: 'system', content: readOnlyInstructions(instructions) },
     { role: 'system', content: readOnlyBudgetNotice({ calls: budget.maxToolCalls, rounds: budget.maxToolRounds, images: budget.maxImages,
-      searches: tools.some(tool => tool.countsAgainstSearchBudget) ? budget.maxSearches : undefined }) }];
+      searches: tools.some(tool => tool.countsAgainstSearchBudget) ? budget.maxSearches ?? Infinity : undefined }) }];
   return estimateRequestTokens({ messages: referenceData ? [...messages, referenceMessage(referenceData)] : messages,
     tools: tools.map(readOnlyToolSchema) }).used - 3 + 64;
 }
@@ -313,22 +316,29 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
   const results: ToolMessage[] = [];
   let content = '', reasoning = '', protocolRetries = 0, hasEmittedOutput = false;
 
-  function toolsFor(round: number): ToolSchema[] {
-    return round >= budget.maxToolRounds ? [] : availableReadOnlyTools(tools, executor, evidence.remainingImages()).map(readOnlyToolSchema);
+  let pageRounds = 0, stalledRounds = 0;
+  function toolsFor() {
+    if (budget.independentWeb && stalledRounds >= MAX_STALLED_ROUNDS) return [];
+    return availableReadOnlyTools(tools, executor, evidence.remainingImages())
+      .filter(tool => pageRounds < budget.maxToolRounds || (budget.independentWeb && tool.scope === 'web'))
+      .map(readOnlyToolSchema);
   }
 
-  const initialTools = toolsFor(0);
-  const initialBudget = initialTools.length
-    ? readOnlyBudgetNotice({ calls: executor.remainingCalls(), rounds: budget.maxToolRounds,
-      images: evidence.remainingImages(), searches: searchAvailable ? executor.remainingSearches() : undefined })
-    : FINAL_NOTICE;
+  function notice() {
+    const pageAvailable = pageRounds < budget.maxToolRounds && executor.remainingCalls() > 0 && executor.remainingToolMs() > 0;
+    return readOnlyBudgetNotice({ calls: pageAvailable ? executor.remainingCalls() : 0, rounds: budget.maxToolRounds - pageRounds,
+      images: pageAvailable ? evidence.remainingImages() : 0, searches: searchAvailable ? executor.remainingSearches() : undefined });
+  }
+
+  const initialBudget = toolsFor().length ? notice() : FINAL_NOTICE;
   history.splice(history.findLastIndex(message => message.role === 'system') + 1, 0,
     { role: 'system', content: readOnlyInstructions(instructions) }, { role: 'system', content: initialBudget });
   insertReadOnlyReference(history, referenceData);
 
-  for (let round = 0; round <= budget.maxToolRounds; round++) {
+  for (let round = 0; ; round++) {
     run.assertCurrent();
-    const available = toolsFor(round);
+    if (now() >= run.deadlineAt) throw new DOMException('本轮工具请求超时。', 'TimeoutError');
+    const available = toolsFor();
     fitToolContext(history, results, available, tokenBudget);
     evidence.syncSources();
     run.phase('waiting-model');
@@ -409,6 +419,9 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
         ? executor.prepare(name, call.function.arguments) : async () => ({ ok: false, payload: {}, errorCode: 'TOOL_UNAVAILABLE' });
       return { call, tool, execute };
     });
+    const before = executor.operationCount();
+    const usesPage = planned.some(({ tool }) => tool && tool.scope !== 'web' && advertised.has(tool.name));
+    if (!budget.independentWeb || usesPage) pageRounds++;
     const batch: ReadOnlyToolResult[] = [];
     onToolStart?.();
     for (let index = 0; index < planned.length;) {
@@ -431,21 +444,13 @@ export async function runReadOnlyAnswerLoop({ connection, run, messages, tools, 
       }
       index = end;
     }
-    const nextTools = toolsFor(round + 1);
+    stalledRounds = executor.operationCount() === before ? stalledRounds + 1 : 0;
+    const nextTools = toolsFor();
     const lastTool = batch.at(-1)?.message;
     if (lastTool) {
-      const nextNotice = nextTools.length
-        ? readOnlyBudgetNotice({
-            calls: executor.remainingCalls(),
-            rounds: budget.maxToolRounds - (round + 1),
-            images: evidence.remainingImages(),
-            searches: searchAvailable ? executor.remainingSearches() : undefined,
-          })
-        : FINAL_NOTICE;
-      attachBudgetNotice(lastTool, nextNotice);
+      attachBudgetNotice(lastTool, nextTools.length ? notice() : FINAL_NOTICE);
     }
     fitToolContext(history, results, nextTools, tokenBudget);
     evidence.publish(history, batch, nextTools, tokenBudget);
   }
-  throw new Error('页面工具循环未返回完整回答。');
 }

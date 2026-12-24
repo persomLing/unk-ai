@@ -551,14 +551,56 @@
     z-index: 0;
     opacity: calc(var(--texture-cover-opacity, var(--texture-opacity)) * var(--texture-tone, 1));
   }
-  :root[data-texture="ripple"]:not([data-seasonal="winter-spring"]) .atlas-cover::after {
+  :root[data-texture="ripple"]:not([data-seasonal="winter-spring"]):not([data-seasonal="pixel-day"]) .atlas-cover::after {
     mask-size: 100% 240%;
     mask-position: center 60%;
   }
-  :root[data-texture="ripple"]:not([data-seasonal="winter-spring"]) .atlas-cover {
+  :root[data-texture="ripple"]:not([data-seasonal="winter-spring"]):not([data-seasonal="pixel-day"]) .atlas-cover {
     background-image: linear-gradient(120deg, var(--surface) 10%, var(--ripple-paper));
   }
-  :root[data-seasonal="winter-spring"] .app-header {
+  :root[data-seasonal="pixel-day"][data-pixel-phase="night"] {
+  color-scheme: dark;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 10px -2px rgba(0, 0, 0, 0.36);
+  --shadow-md: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 10px 28px -8px rgba(0, 0, 0, 0.5);
+  --shadow-lg: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 20px 52px -12px rgba(0, 0, 0, 0.64);
+  --press-glow-color: color-mix(in srgb, #fff 16%, transparent);
+}
+:root[data-seasonal="pixel-day"][data-pixel-phase="day"] {
+  color-scheme: light;
+}
+:root[data-seasonal="pixel-day"] body {
+  background-color: var(--surface-alt);
+  background-image:
+    radial-gradient(ellipse 80% 42% at 76% 0%, color-mix(in srgb, var(--pixel-ambient-glow, var(--teal)) 20%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--pixel-sky-top, var(--surface-alt)) 14%, var(--surface-alt)) 0%, var(--surface-alt) 52%, color-mix(in srgb, var(--pixel-ground, var(--surface-alt)) 22%, var(--surface-alt)) 100%);
+}
+:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) body,
+:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) .app-header,
+:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) .composer,
+:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) .welcome-card {
+  transition:
+    background-color 220ms var(--ease-out),
+    border-color 220ms var(--ease-out),
+    color 220ms var(--ease-out),
+    box-shadow 220ms var(--ease-out);
+}
+:root[data-seasonal="pixel-day"] .app-header {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--pixel-sky-top, var(--teal)) 18%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 88%, transparent) 100%);
+  backdrop-filter: blur(10px);
+  border-bottom-color: color-mix(in srgb, var(--teal) 26%, var(--line));
+}
+:root[data-seasonal="pixel-day"] .composer {
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(10px);
+  border-color: color-mix(in srgb, var(--teal) 30%, var(--line-strong));
+}
+:root[data-seasonal="pixel-day"] .composer:focus-within {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-glow), var(--shadow-sm);
+}
+
+:root[data-seasonal="winter-spring"] .app-header {
     background: linear-gradient(180deg, color-mix(in srgb, var(--teal) 4.5%, var(--surface)) 0%, var(--surface) 100%);
     border-bottom-color: color-mix(in srgb, var(--seasonal-gold) 30%, var(--line));
   }

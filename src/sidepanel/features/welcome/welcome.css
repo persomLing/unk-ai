@@ -330,3 +330,198 @@
     animation: none;
   }
 }
+
+/* Pixel Day interactive 24-hour lakeside world theme (像素晴雨 · 湖畔昼夜) */
+.welcome-pixel-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  overflow: hidden;
+  border-radius: inherit;
+}
+:root[data-seasonal="pixel-day"] .welcome-pixel-stage {
+  display: block;
+}
+:root[data-seasonal="pixel-day"] .welcome-cover.atlas-cover {
+  min-block-size: clamp(176px, 35cqi, 224px);
+  padding-bottom: 50px;
+  border-color: color-mix(in srgb, var(--teal) 32%, var(--line-strong));
+  background: var(--pixel-ground, var(--surface-card));
+  overflow: hidden;
+}
+:root[data-seasonal="pixel-day"] .welcome-cover::before,
+:root[data-seasonal="pixel-day"] .atlas-planet,
+:root[data-seasonal="pixel-day"] .welcome-seasonal-art {
+  opacity: 0;
+  pointer-events: none;
+}
+:root[data-seasonal="pixel-day"] .welcome-cover-copy {
+  position: relative;
+  z-index: 2;
+  width: min(64%, 260px);
+  pointer-events: none;
+}
+:root[data-seasonal="pixel-day"] .welcome-pixel-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(96deg, var(--pixel-scrim, rgba(255, 255, 255, 0.74)) 0%, color-mix(in srgb, var(--pixel-scrim, rgba(255, 255, 255, 0.74)) 64%, transparent) 46%, transparent 74%),
+    linear-gradient(180deg, transparent 58%, rgba(10, 14, 24, 0.56) 100%);
+}
+.welcome-pixel-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.welcome-pixel-hud {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(14, 19, 32, 0.44);
+  backdrop-filter: blur(6px);
+  color: #f8f5ec;
+  font-size: 11px;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+.welcome-pixel-time {
+  font-family: var(--folio-font);
+  font-weight: 600;
+}
+.welcome-pixel-cond {
+  opacity: 0.92;
+}
+.welcome-pixel-temp {
+  font-family: var(--folio-font);
+  font-weight: 700;
+  color: #ffe8a3;
+}
+.welcome-pixel-scrubber {
+  position: absolute;
+  inset-inline: 10px;
+  bottom: 8px;
+  z-index: 3;
+  height: 34px;
+  display: flex;
+  align-items: flex-end;
+  padding: 12px 6px 4px;
+  border-radius: 10px;
+  background: rgba(12, 16, 28, 0.42);
+  backdrop-filter: blur(6px);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+.welcome-pixel-scrubber:focus-visible {
+  box-shadow: 0 0 0 2px #ffe8a3;
+}
+.welcome-pixel-scrubber.is-dragging {
+  cursor: grabbing;
+}
+.welcome-pixel-bars {
+  width: 100%;
+  height: 16px;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: end;
+  gap: 2px;
+  pointer-events: none;
+}
+.welcome-pixel-bar {
+  display: block;
+  height: 100%;
+  border-radius: 1px 1px 0 0;
+  background: rgba(248, 244, 232, 0.42);
+  transform-origin: bottom center;
+  transform: scaleY(var(--bar-scale, 0.5));
+  transition: background-color var(--motion-tap) ease, opacity var(--motion-tap) ease;
+}
+.welcome-pixel-bar.is-rain {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(210, 235, 245, 0.8) 0 2px,
+    rgba(120, 155, 175, 0.25) 2px 4px
+  );
+}
+.welcome-pixel-bar.is-active {
+  background: #ffe8a3;
+  box-shadow: 0 0 6px rgba(255, 232, 163, 0.72);
+}
+.welcome-pixel-thumb {
+  position: absolute;
+  top: 2px;
+  left: var(--thumb-pct, 50%);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(18, 23, 38, 0.78);
+  color: #ffe8a3;
+  font-family: var(--folio-font);
+  font-size: 9.5px;
+  line-height: 1.2;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.welcome-pixel-thumb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+:root[data-seasonal="pixel-day"] .welcome-sky {
+  background:
+    radial-gradient(ellipse 84% 52% at 68% 12%, color-mix(in srgb, var(--pixel-ambient-glow, var(--teal)) 34%, transparent), transparent 72%),
+    radial-gradient(ellipse 72% 48% at 20% 82%, color-mix(in srgb, var(--pixel-sky-horizon, var(--pixel-ground)) 28%, transparent), transparent 76%),
+    linear-gradient(180deg, color-mix(in srgb, var(--pixel-sky-top, var(--surface-alt)) 22%, var(--surface-alt)) 0%, var(--surface-alt) 58%, color-mix(in srgb, var(--pixel-ground, var(--surface-alt)) 36%, var(--surface-alt)) 100%);
+}
+.pixel-ambient-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  pointer-events: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+:root[data-seasonal="pixel-day"] .pixel-ambient-canvas {
+  display: block;
+}
+:root[data-seasonal="pixel-day"] .welcome-primary,
+:root[data-seasonal="pixel-day"] .welcome-topic {
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  border-color: color-mix(in srgb, var(--teal) 24%, var(--line));
+  backdrop-filter: blur(10px);
+}
+:root[data-seasonal="pixel-day"] .welcome-star {
+  opacity: 0;
+  animation: none;
+}
+@container (max-width: 375px) {
+  :root[data-seasonal="pixel-day"] .welcome-cover-copy {
+    width: 72%;
+  }
+  .welcome-pixel-cond {
+    display: none;
+  }
+}

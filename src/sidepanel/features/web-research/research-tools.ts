@@ -76,9 +76,7 @@ export { publicResearchUrl };
 
 const MAX_QUERY_CHARS = 200; // The configured gateway search protocol has the same limit.
 const MAX_SEARCH_RESULTS = 6;
-// Cover three production searches plus three user links without dropping
-// otherwise eligible sources. Preserve finite per-session resource limits.
-const MAX_SOURCE_COUNT = 3 * MAX_SEARCH_RESULTS + 3;
+const MAX_EXTRACTED_URLS = 21;
 const MAX_BODY_CHARS = PUBLIC_RESEARCH_TEXT_CHARS;
 // Six full sources, worst-case JSON escaping and bounded metadata.
 const MAX_RESULT_CHARS = MAX_SEARCH_RESULTS * (MAX_BODY_CHARS * 6 + 32768) + 4096;
@@ -159,7 +157,7 @@ function trimTrailingUrlPunctuation(candidate: unknown) {
 }
 
 export function extractUserPublicUrls(text: unknown, maxCount = 3) {
-  const limit = Math.max(0, Math.min(MAX_SOURCE_COUNT, Number(maxCount) || 0));
+  const limit = Math.max(0, Math.min(MAX_EXTRACTED_URLS, Number(maxCount) || 0));
   if (!limit || typeof text !== 'string' || !text.trim()) return [];
   const urls = [];
   const seen = new Set();
@@ -276,11 +274,11 @@ function argumentsFor(call: ResearchToolCall, fetchEnabled: boolean): ValidatedT
 /** One read-only execution boundary per logical answer. It neither creates nor
  * commits assistant messages, and never reads a mutable current conversation. */
 export function createResearchToolSession({ connection, signal, deadlineAt,
-  now = Date.now, maxCalls = 6, maxSearches = 3, fetchEnabled = true,
+  now = Date.now, maxCalls, maxSearches, fetchEnabled = true,
   fallbackSearch = null, fallbackFetch = null, seedUrls = [] }: ToolResearchOptions = {}) {
   if (typeof connection?.request !== 'function') throw new TypeError('检索工具需要固定的模型连接。');
-  if (!Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > 12
-    || !Number.isInteger(maxSearches) || maxSearches < 1 || maxSearches > maxCalls
+  if (maxCalls !== undefined && (!Number.isSafeInteger(maxCalls) || maxCalls < 1)
+    || maxSearches !== undefined && (!Number.isSafeInteger(maxSearches) || maxSearches < 1 || maxSearches > (maxCalls ?? Infinity))
     || (deadlineAt !== undefined && !Number.isFinite(deadlineAt))) throw new TypeError('检索工具预算无效。');
   if ((fallbackSearch !== null && typeof fallbackSearch !== 'function')
     || (fallbackFetch !== null && typeof fallbackFetch !== 'function')) throw new TypeError('公开检索回退必须是函数。');
@@ -300,7 +298,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
   if (fetchEnabled) {
     const seedCapturedAt = new Date(now()).toISOString();
     for (const candidate of (Array.isArray(seedUrls) ? seedUrls : [])) {
-      if (seeded.length >= 3 || byUrl.size >= MAX_SOURCE_COUNT) break;
+      if (seeded.length >= 3) break;
       const url = publicResearchUrl(candidate);
       if (!url || byUrl.has(url)) continue;
       const record: ToolSource = {
@@ -412,7 +410,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     operation.signal.throwIfAborted();
     assertLive();
     if (payload?.ok === false || !Array.isArray(payload?.results)) throw error('ERR_RESEARCH_TOOL_EMPTY', '搜索服务返回了无效结果。');
-    const entries: { record: ToolSource; isNew: boolean }[] = [], seen = new Set();
+    const entries: ToolSource[] = [], seen = new Set();
     const capturedAt = new Date(now()).toISOString();
     let truncated = payload.truncated === true || payload.results.length > MAX_SEARCH_RESULTS;
     for (const item of payload.results.slice(0, 60)) {
@@ -421,7 +419,6 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       seen.add(url);
       let record: ToolSource | null | undefined = byUrl.get(url);
       if (!record) {
-        if (byUrl.size + entries.filter(entry => entry.isNew).length >= MAX_SOURCE_COUNT) { truncated = true; continue; }
         record = normalizedSource(item, `source-${++sourceSequence}`, capturedAt);
       } else {
         const incoming = normalizedSource(item, record.sourceId, capturedAt);
@@ -432,7 +429,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         if (incoming && (incoming.readStatus === 'body' || record.readStatus !== 'body')) record = incoming;
       }
       if (!record) continue;
-      entries.push({ record, isNew: !byUrl.has(url) });
+      entries.push(record);
       if (entries.length >= MAX_SEARCH_RESULTS) break;
     }
     if (!entries.length) {
@@ -448,13 +445,13 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
       };
     }
     const result: SearchToolResult = { kind: 'search', untrusted: true, notice: NOTICE, query, capturedAt,
-      sources: entries.map(entry => sourceOutput(entry.record)), truncated };
+      sources: entries.map(record => sourceOutput(record)), truncated };
     while (JSON.stringify(result).length > MAX_RESULT_CHARS && result.sources.length) {
       result.sources.pop(); entries.pop(); result.truncated = true;
     }
     result.truncated ||= result.sources.some(item => item.truncated);
     assertLive();
-    for (const { record } of entries) { byUrl.set(record.url, record); byId.set(record.sourceId, record); }
+    for (const record of entries) { byUrl.set(record.url, record); byId.set(record.sourceId, record); }
     for (const source of result.sources) publishSource(source);
     return result;
   }
@@ -619,7 +616,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         operations.set(fingerprint, promise);
       }
       if (!promise) {
-        if (count >= maxCalls || (name === 'web_search' && searchCount >= maxSearches)) throw error('ERR_RESEARCH_TOOL_LIMIT', '本轮检索工具调用次数已达到预算。');
+        if (count >= (maxCalls ?? Infinity) || (name === 'web_search' && searchCount >= (maxSearches ?? Infinity))) throw error('ERR_RESEARCH_TOOL_LIMIT', '本轮检索工具调用次数已达到预算。');
         count += 1;
         if (name === 'web_search') searchCount += 1;
         promise = Promise.resolve().then<ResearchToolResult>(() => { assertLive(); return name === 'web_search' ? search(value, operation) : read(value, operation); });

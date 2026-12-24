@@ -5,6 +5,7 @@ type WelcomeData = ReturnType<typeof welcomePromptsFor>;
 type Globe = { setActive(next: boolean): void; dispose(): void };
 
 import { icon } from '../../icons.ts';
+import { createPixelDayStage } from './pixel-day-view.ts';
 import { createSeasonalSnow } from './seasonal-snow.ts';
 import { createTopicCarousel } from './topic-carousel.ts';
 import { mountWelcomeSky } from './welcome-sky.ts';
@@ -164,6 +165,7 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
   const sky = root.ownerDocument?.querySelector?.('#welcome-sky') || root.querySelector('.welcome-sky')!;
   mountSky(sky);
   const snow = createSeasonalSnow(sky);
+  const pixelDay = createPixelDayStage(root.querySelector<HTMLElement>('.welcome-cover'), sky);
   const globe = createInteractiveGlobe(root.querySelector<SVGSVGElement>('.atlas-planet'));
   const empty = root.querySelector<HTMLElement>('#welcome-topics-empty')!;
   let previousTopics: string | undefined;
@@ -204,8 +206,10 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
       carousel.setActive(next);
       globe.setActive(next);
       snow.setActive(next);
+      pixelDay.setActive(next);
     },
     dispose() {
+      pixelDay.dispose();
       snow.dispose();
       globe.dispose();
       carousel.dispose();

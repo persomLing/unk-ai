@@ -1,5 +1,11 @@
 import type { Appearance, AppearanceInput } from '../utils/appearance-preferences.ts';
 import { normalizeAppearance, APPEARANCE_STORAGE_KEY } from '../utils/appearance-preferences.ts';
+import {
+  PIXEL_DAY_THEME_ID,
+  applyPixelDayTokens,
+  clearPixelDayTokens,
+  readStoredPixelDayHour,
+} from '../sidepanel/features/welcome/pixel-day-palette.ts';
 export { normalizeAppearance, APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, type Appearance, type SeasonalTheme } from '../utils/appearance-preferences.ts';
 
 export function applyAppearance(document: Pick<Document, 'documentElement' | 'defaultView'>, value: unknown): Appearance {
@@ -11,6 +17,11 @@ export function applyAppearance(document: Pick<Document, 'documentElement' | 'de
   root.dataset.accent = appearance.accent;
   root.dataset.texture = appearance.texture;
   root.dataset.seasonal = appearance.seasonalTheme;
+  if (appearance.seasonalTheme === PIXEL_DAY_THEME_ID) {
+    applyPixelDayTokens(document, readStoredPixelDayHour(document.defaultView?.localStorage));
+  } else {
+    clearPixelDayTokens(document);
+  }
   if (appearance.leafSeed != null) root.style?.setProperty('--leaf-seed', String(appearance.leafSeed));
   else root.style?.removeProperty('--leaf-seed');
   root.dataset.companion = appearance.companion;

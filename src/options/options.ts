@@ -352,9 +352,9 @@ showContextMeterToggle?.addEventListener('change', () => {
   void updateAppearance({ showContextMeter: showContextMeterToggle.checked });
 });
 
-const seasonalWinterToggle = document.querySelector<HTMLInputElement>('#appearance-seasonal-winter');
-seasonalWinterToggle?.addEventListener('change', () => {
-  void updateAppearance({ seasonalTheme: seasonalWinterToggle.checked ? 'winter-spring' : 'none' });
+document.querySelector('.seasonal-options')?.addEventListener('click', event => {
+  const button = (event.target as Element).closest<HTMLElement>('[data-appearance-seasonal]');
+  if (button) void updateAppearance({ seasonalTheme: button.dataset.appearanceSeasonal });
 });
 
 function applySettingsAppearance(value: unknown): void {
@@ -374,14 +374,10 @@ function applySettingsAppearance(value: unknown): void {
   document.querySelectorAll<HTMLElement>('[data-appearance-accent]').forEach(button => {
     button.setAttribute('aria-pressed', String(button.dataset.appearanceAccent === appearancePreferences.accent));
   });
-  const seasonalActive = appearancePreferences.seasonalTheme === 'winter-spring';
-  if (seasonalWinterToggle) seasonalWinterToggle.checked = seasonalActive;
-  const seasonalNote = document.querySelector<HTMLElement>('#appearance-seasonal-note');
-  if (seasonalNote) {
-    seasonalNote.textContent = seasonalActive
-      ? '已启用冬日新春全局主题，关闭即可恢复原主题色与纹理'
-      : '一键切换全局冬春配色、雪梅纹理与飘落雪花，关闭即可恢复原外观';
-  }
+  const seasonalActive = appearancePreferences.seasonalTheme !== 'none';
+  document.querySelectorAll<HTMLElement>('[data-appearance-seasonal]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.appearanceSeasonal === appearancePreferences.seasonalTheme));
+  });
   document.querySelector('.appearance-texture-fieldset')?.classList.toggle('is-seasonal-overridden', seasonalActive);
   document.querySelector('.appearance-accent-fieldset')?.classList.toggle('is-seasonal-overridden', seasonalActive);
 }
