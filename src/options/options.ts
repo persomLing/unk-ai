@@ -30,7 +30,7 @@ function applySettingsTheme(theme: unknown): void {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.theme) {
+  if (area === 'local' && changes.theme && document.documentElement.dataset.seasonal !== 'pixel-day') {
     applySettingsTheme(changes.theme.newValue || 'light');
   }
   if (area === 'local' && (changes.providerConfig || changes.accountSession)) {
@@ -67,6 +67,7 @@ import {
   saveAgentSettings,
 } from '../utils/agent-permissions.ts';
 import { icon, hydrateIcons } from '../sidepanel/icons.ts';
+import { createPixelClock } from '../sidepanel/features/welcome/pixel-clock.ts';
 import { paintTheme, transitionTheme } from '../ui/theme-control.ts';
 import { applyAppearance, DEFAULT_APPEARANCE, normalizeAppearance } from '../ui/appearance-control.ts';
 import { emptyState } from '../ui/empty-state.ts';
@@ -422,10 +423,12 @@ document.querySelector('.accent-options')?.addEventListener('click', event => {
   const button = (event.target as Element).closest<HTMLElement>('[data-appearance-accent]');
   if (button) void updateAppearance({ accent: button.dataset.appearanceAccent, seasonalTheme: 'none' });
 });
+const pixelClock = createPixelClock(document, document.querySelector('#settings-theme'));
 applySettingsAppearance(appearancePreferences);
 initTheme();
 
 document.querySelector<HTMLButtonElement>('#settings-theme')?.addEventListener('click', async () => {
+  if (pixelClock.toggle()) return;
   const prevTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   const theme = prevTheme === 'dark' ? 'light' : 'dark';
   transitionTheme(document, document.querySelector<HTMLButtonElement>('#settings-theme'), theme);

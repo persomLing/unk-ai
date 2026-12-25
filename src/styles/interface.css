@@ -575,15 +575,15 @@
     radial-gradient(ellipse 80% 42% at 76% 0%, color-mix(in srgb, var(--pixel-ambient-glow, var(--teal)) 20%, transparent), transparent 72%),
     linear-gradient(180deg, color-mix(in srgb, var(--pixel-sky-top, var(--surface-alt)) 14%, var(--surface-alt)) 0%, var(--surface-alt) 52%, color-mix(in srgb, var(--pixel-ground, var(--surface-alt)) 22%, var(--surface-alt)) 100%);
 }
-:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) body,
-:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) .app-header,
-:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) .composer,
-:root[data-seasonal="pixel-day"]:not([data-pixel-dragging="true"]) .welcome-card {
-  transition:
-    background-color 220ms var(--ease-out),
-    border-color 220ms var(--ease-out),
-    color 220ms var(--ease-out),
-    box-shadow 220ms var(--ease-out);
+:root[data-seasonal="pixel-day"] {
+  --texture-tone: 0;
+}
+:root[data-seasonal="pixel-day"] body,
+:root[data-seasonal="pixel-day"] .app-header,
+:root[data-seasonal="pixel-day"] .composer,
+:root[data-seasonal="pixel-day"] .welcome-card {
+  /* Keep foreground and background changes atomic at twilight. */
+  transition: border-color var(--motion-tap) var(--ease-out), box-shadow var(--motion-tap) var(--ease-out), transform var(--motion-press) var(--ease-out);
 }
 :root[data-seasonal="pixel-day"] .app-header {
   background: linear-gradient(180deg, color-mix(in srgb, var(--pixel-sky-top, var(--teal)) 18%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 88%, transparent) 100%);

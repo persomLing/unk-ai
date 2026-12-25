@@ -32,11 +32,13 @@ function renderThemeGlyph(theme: 'light' | 'dark'): string {
     `</svg>`;
 }
 
-export function paintTheme(document: ThemeDocument, button: ThemeButton | null | undefined, value: unknown): void {
+export function paintTheme(document: ThemeDocument, button: ThemeButton | null | undefined, value: unknown, remember = true): void {
   const theme = value === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = theme;
   if (button?.dataset.themeIcon === theme) return;
-  try { document.defaultView!.localStorage.setItem('theme', theme); } catch {}
+  if (remember) {
+    try { document.defaultView!.localStorage.setItem('theme', theme); } catch {}
+  }
   if (!button) return;
   const dark = theme === 'dark';
   button.dataset.themeIcon = theme;

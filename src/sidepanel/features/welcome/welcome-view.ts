@@ -164,8 +164,9 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
   const carousel = createCarousel({ viewport, track });
   const sky = root.ownerDocument?.querySelector?.('#welcome-sky') || root.querySelector('.welcome-sky')!;
   mountSky(sky);
+  const cover = root.querySelector<HTMLElement>('.welcome-cover');
   const snow = createSeasonalSnow(sky);
-  const pixelDay = createPixelDayStage(root.querySelector<HTMLElement>('.welcome-cover'), sky);
+  const pixelDay = createPixelDayStage(cover);
   const globe = createInteractiveGlobe(root.querySelector<SVGSVGElement>('.atlas-planet'));
   const empty = root.querySelector<HTMLElement>('#welcome-topics-empty')!;
   let previousTopics: string | undefined;
@@ -202,6 +203,7 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
 
   return {
     render,
+    togglePixelTheme: pixelDay.toggle,
     setActive(next: boolean) {
       carousel.setActive(next);
       globe.setActive(next);

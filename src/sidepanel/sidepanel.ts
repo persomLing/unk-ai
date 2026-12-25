@@ -795,6 +795,7 @@ function applyTheme(theme: unknown) {
 }
 
 async function toggleTheme() {
+  if (welcomeView.togglePixelTheme()) return;
   const currentTheme = document.documentElement.dataset.theme || 'light';
   const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
   transitionTheme(document, $<HTMLButtonElement>('#theme-toggle'), nextTheme);
@@ -4344,7 +4345,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 chrome.storage?.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && changes.theme) {
+  if (area === 'local' && changes.theme && document.documentElement.dataset.seasonal !== 'pixel-day') {
     applyTheme(changes.theme.newValue || 'light');
   }
   if (area === 'local' && Object.prototype.hasOwnProperty.call(changes, BOOKMARKS_STORAGE_KEY)) {

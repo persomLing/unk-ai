@@ -57,6 +57,7 @@ export interface PixelDayState {
   hour: number;
   slotIndex: number;
   slot: PixelHourSlot;
+  caption: string;
   scene: PixelSceneColors;
   ui: PixelUiTokens;
   starOpacity: number;
@@ -70,6 +71,7 @@ export const PIXEL_DAY_THEME_ID = 'pixel-day';
 export const PIXEL_DAY_HOUR_STORAGE_KEY = 'pixelDayHour';
 export const DEFAULT_PIXEL_DAY_HOUR = 11;
 export const DEFAULT_PIXEL_NIGHT_HOUR = 22;
+export const OVERCAST_RAIN_INTENSITY = .45;
 
 export const PIXEL_DAY_SCHEDULE: readonly PixelHourSlot[] = Object.freeze([
   { hour: 0, temp: 7, condition: 'night', label: '深夜星河', rain: 0, cloud: 0.08 },
@@ -530,32 +532,38 @@ function rgbaOf(hex: string, alpha: number): string {
 export function normalizePixelHour(value: unknown, fallback = DEFAULT_PIXEL_DAY_HOUR): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return ((fallback % 24) + 24) % 24;
-  return ((num % 24) + 24) % 24;
+  return num >= 0 && num < 24 ? num : ((num % 24) + 24) % 24;
+}
+
+export function pixelMinute(hour: number): number {
+  return Math.round(normalizePixelHour(hour) * 60) % 1440;
 }
 
 export function formatPixelHour(hour: number): string {
-  const normalized = normalizePixelHour(hour);
-  const h = Math.floor(normalized) % 24;
-  return `${String(h).padStart(2, '0')}:00`;
+  const minute = pixelMinute(hour);
+  return [Math.floor(minute / 60), minute % 60].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+function luminance(color: string): number {
+  const linear = (n: number) => n <= 10 ? n / 3294.6 : ((n / 255 + .055) / 1.055) ** 2.4;
+  const [r, g, b] = hexToRgb(color);
+  return .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+}
+
+function isDim(a: SceneKeyframe, b: SceneKeyframe, t: number) {
+  return luminance(mixHex(a.ui.surfaceAlt, b.ui.surfaceAlt, t)) < .18;
 }
 
 export function isPixelNightHour(hour: number): boolean {
-  const h = normalizePixelHour(hour);
-  return h < 5.5 || h >= 19.6;
+  const { prevFrame, nextFrame, t } = framesAt(normalizePixelHour(hour));
+  return isDim(prevFrame, nextFrame, t);
 }
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * Math.max(0, Math.min(1, t));
 }
 
-export function samplePixelDayState(rawHour: number): PixelDayState {
-  const hour = normalizePixelHour(rawHour);
-  const slotIndex = Math.floor(hour) % 24;
-  const nextSlotIndex = (slotIndex + 1) % 24;
-  const slotFrac = smoothstep(hour - Math.floor(hour));
-  const slot = PIXEL_DAY_SCHEDULE[slotIndex]!;
-  const nextSlot = PIXEL_DAY_SCHEDULE[nextSlotIndex]!;
-
+function framesAt(hour: number) {
   let prevFrame = KEYFRAMES[0]!;
   let nextFrame = KEYFRAMES[KEYFRAMES.length - 1]!;
   for (let i = 0; i < KEYFRAMES.length - 1; i += 1) {
@@ -568,8 +576,16 @@ export function samplePixelDayState(rawHour: number): PixelDayState {
     }
   }
   const span = Math.max(0.0001, nextFrame.hour - prevFrame.hour);
-  const t = smoothstep((hour - prevFrame.hour) / span);
+  return { prevFrame, nextFrame, t: smoothstep((hour - prevFrame.hour) / span) };
+}
 
+export function samplePixelDayState(rawHour: number): PixelDayState {
+  const hour = normalizePixelHour(rawHour);
+  const slotIndex = Math.floor(hour);
+  const slotFrac = smoothstep(hour - slotIndex);
+  const slot = PIXEL_DAY_SCHEDULE[slotIndex]!;
+  const nextSlot = PIXEL_DAY_SCHEDULE[(slotIndex + 1) % 24]!;
+  const { prevFrame, nextFrame, t } = framesAt(hour);
   const scene: PixelSceneColors = {
     skyTop: mixHex(prevFrame.scene.skyTop, nextFrame.scene.skyTop, t),
     skyMid: mixHex(prevFrame.scene.skyMid, nextFrame.scene.skyMid, t),
@@ -588,29 +604,30 @@ export function samplePixelDayState(rawHour: number): PixelDayState {
     rain: mixHex(prevFrame.scene.rain, nextFrame.scene.rain, t),
   };
 
-  // Continuous smooth interpolation for surfaces & accents, while keeping text ink crisp
-  // on each side of the twilight midpoint so legibility stays high during dawn/dusk transitions.
-  const isNight = isPixelNightHour(hour);
-  const prevIsNight = isPixelNightHour(prevFrame.hour);
-  const nextIsNight = isPixelNightHour(nextFrame.hour);
-  const surface = mixHex(prevFrame.ui.surface, nextFrame.ui.surface, t);
-  const surfaceAlt = mixHex(prevFrame.ui.surfaceAlt, nextFrame.ui.surfaceAlt, t);
-  const surfaceCard = mixHex(prevFrame.ui.surfaceCard, nextFrame.ui.surfaceCard, t);
-  const rail = mixHex(prevFrame.ui.rail, nextFrame.ui.rail, t);
-  const teal = mixHex(prevFrame.ui.teal, nextFrame.ui.teal, t);
-  const tealDark = mixHex(prevFrame.ui.tealDark, nextFrame.ui.tealDark, t);
-  const tealLight = mixHex(prevFrame.ui.tealLight, nextFrame.ui.tealLight, t);
-  const accentSwatch = mixHex(prevFrame.ui.accentSwatch, nextFrame.ui.accentSwatch, t);
-  const pixelGround = mixHex(prevFrame.ui.pixelGround, nextFrame.ui.pixelGround, t);
+  // The landscape can cross mid-grey continuously. Switch reading surfaces and
+  // ink together instead: no single text colour is safe on both sides at dusk.
+  const isNight = isDim(prevFrame, nextFrame, t);
+  const fromDark = luminance(prevFrame.ui.surfaceAlt) < .18;
+  const toDark = luminance(nextFrame.ui.surfaceAlt) < .18;
+  const paperT = fromDark === toDark ? t : fromDark === isNight ? t * .09 : 1 - (1 - t) * .09;
+  const paper = (key: keyof SceneKeyframe['ui']) => mixHex(prevFrame.ui[key], nextFrame.ui[key], paperT);
+  const surface = paper('surface'), surfaceAlt = paper('surfaceAlt'), surfaceCard = paper('surfaceCard');
+  const rail = paper('rail'), pixelGround = paper('pixelGround');
+  const worst = (isNight ? Math.max : Math.min)(...[surface, surfaceAlt, surfaceCard, rail, pixelGround].map(luminance));
+  function text(key: keyof SceneKeyframe['ui'], minimum = 4.9): string {
+    const color = paper(key);
+    for (let i = 0; i < 20; i++) {
+      const candidate = i ? mixHex(color, isNight ? '#ffffff' : '#000000', i / 20) : color;
+      const ratio = (luminance(candidate) + .05) / (worst + .05);
+      if ((isNight ? ratio : 1 / ratio) >= minimum) return candidate;
+    }
+    return isNight ? '#ffffff' : '#000000';
+  }
+  const ink = text('ink', 7), inkSecondary = text('inkSecondary', 6);
+  const muted = text('muted', 5.4), subtle = text('subtle');
+  const teal = text('teal'), tealDark = text('tealDark'), tealLight = paper('tealLight');
+  const accentSwatch = paper('accentSwatch');
   const pixelAmbientGlow = mixHex(prevFrame.ambientGlow, nextFrame.ambientGlow, t);
-
-  const inkFrameA = prevIsNight === isNight ? prevFrame.ui : nextFrame.ui;
-  const inkFrameB = nextIsNight === isNight ? nextFrame.ui : prevFrame.ui;
-  const inkMix = prevIsNight === nextIsNight ? t : 0;
-  const ink = mixHex(inkFrameA.ink, inkFrameB.ink, inkMix);
-  const inkSecondary = mixHex(inkFrameA.inkSecondary, inkFrameB.inkSecondary, inkMix);
-  const muted = mixHex(inkFrameA.muted, inkFrameB.muted, inkMix);
-  const subtle = mixHex(inkFrameA.subtle, inkFrameB.subtle, inkMix);
   const onTeal = isNight ? '#0d1526' : '#ffffff';
 
   const ui: PixelUiTokens = {
@@ -639,15 +656,22 @@ export function samplePixelDayState(rawHour: number): PixelDayState {
     pixelAmbientGlow,
   };
 
+  // Keep the hourly data intact. The picture can turn to night or rain partway
+  // through a slot, so its visible and accessible names follow the picture.
+  const rainIntensity = lerp(slot.rain, nextSlot.rain, slotFrac);
+  const nextScene = (isNight && slot.condition === 'sunset')
+    || (slot.condition !== 'rain' && nextSlot.condition === 'rain' && rainIntensity >= OVERCAST_RAIN_INTENSITY)
+    || (slot.condition === 'rain' && rainIntensity <= .12);
   return {
     hour,
     slotIndex,
     slot,
+    caption: nextScene ? nextSlot.label : slot.label,
     scene,
     ui,
     starOpacity: lerp(prevFrame.starOpacity, nextFrame.starOpacity, t),
     windowGlow: lerp(prevFrame.windowGlow, nextFrame.windowGlow, t),
-    rainIntensity: lerp(slot.rain, nextSlot.rain, slotFrac),
+    rainIntensity,
     cloudDensity: lerp(slot.cloud, nextSlot.cloud, slotFrac),
     birdOpacity: lerp(prevFrame.birdOpacity, nextFrame.birdOpacity, t),
   };
@@ -701,19 +725,20 @@ export function clearPixelDayTokens(document: Pick<Document, 'documentElement'>)
   }
 }
 
-export function readStoredPixelDayHour(storage: Pick<Storage, 'getItem'> | null | undefined, now = new Date()): number {
+export function fixedPixelHour(storage: Pick<Storage, 'getItem'> | null | undefined): number | null {
   try {
     const raw = storage?.getItem(PIXEL_DAY_HOUR_STORAGE_KEY);
-    if (raw != null && raw !== '') {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) return normalizePixelHour(parsed);
-    }
-  } catch {}
-  return normalizePixelHour(now.getHours() + now.getMinutes() / 60);
+    if (raw?.trim() && Number.isFinite(Number(raw))) return pixelMinute(Number(raw)) / 60;
+  } catch { /* Unavailable storage follows local time. */ }
+  return null;
+}
+
+export function readStoredPixelDayHour(storage: Pick<Storage, 'getItem'> | null | undefined, now = new Date()): number {
+  return fixedPixelHour(storage) ?? (now.getHours() + now.getMinutes() / 60);
 }
 
 export function saveStoredPixelDayHour(storage: Pick<Storage, 'setItem'> | null | undefined, hour: number): void {
   try {
-    storage?.setItem(PIXEL_DAY_HOUR_STORAGE_KEY, normalizePixelHour(hour).toFixed(2));
+    storage?.setItem(PIXEL_DAY_HOUR_STORAGE_KEY, String(pixelMinute(hour) / 60));
   } catch {}
 }
