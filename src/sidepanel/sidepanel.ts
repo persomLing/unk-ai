@@ -23,6 +23,7 @@ import { createArticleSelectionEntry, articleQuoteMutationBlocked as quoteMutati
 import { createContextPanel } from './features/context/context-panel.ts';
 import { createAutoVisualAttachments } from './features/visual-context/auto-visual-attachments.ts';
 import { createComposerDraftChange } from './features/composer/composer-draft-change.ts';
+import { queuePreviewIndex } from '../app/conversation-queue.ts';
 import { renderQueueBar as renderComposerQueuePreview } from './features/composer/queue-preview.ts';
 import { createHistoryEntry, createNewConversationAction } from './features/history/history-entry.ts';
 import { createHistoryMessageActions } from './features/history/history-message-actions.ts';
@@ -579,7 +580,7 @@ function renderQueueBar() {
 }
 
 function recallQueueItem() {
-  const item = state.messageQueue[0];
+  const item = state.messageQueue[queuePreviewIndex(state.messageQueue, state.conversation?.id)];
   const activePlugin = pluginPanel?.current();
   const queuedSkillCompatible = Boolean(activePlugin && item?.plugin?.id === activePlugin.id
     && activePlugin.compatibility?.skills === true && item.plugin.compatibility?.skills === true);
@@ -921,6 +922,7 @@ const { showConversation: displayConversation, renderPreviousChatButton } = crea
 
 function showConversation(conversation: Conversation | null | undefined) {
   displayConversation(conversation);
+  renderQueueBar();
   void pluginPanel?.showConversation(conversation);
 }
 

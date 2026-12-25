@@ -1,8 +1,10 @@
 import type { Attachment, PageCommandRequest, SelectionSource } from '../../../types/domain.ts';
+import { queuePreviewIndex } from '../../../app/conversation-queue.ts';
 
 type QueueCommand = PageCommandRequest & { illustration?: import('../video-notes/video-request.ts').VideoIllustrationMode };
 type DraftSourceInput = Parameters<typeof normalizeDraftSource>[0];
 type QueueItem = {
+  conversationId?: string | null;
   content?: string;
   displayContent?: string;
   requestSource?: DraftSourceInput;
@@ -12,6 +14,7 @@ type QueueItem = {
 };
 
 interface RecallState {
+  conversation?: { id: string } | null;
   messageQueue: QueueItem[];
   preparingAttachments?: boolean;
   attachments: Attachment[];
@@ -43,7 +46,8 @@ export function recallQueuedDraft({ state, input, pastedText, notify, setPageSel
     notify('请先处理当前草稿，再撤回排队消息。');
     return false;
   }
-  const item = state.messageQueue[0]!;
+  const index = queuePreviewIndex(state.messageQueue, state.conversation?.id);
+  const item = state.messageQueue[index]!;
   let videoDraft = null;
   if (item.pageCommand?.kind === 'video-notes') {
     try {
@@ -54,9 +58,9 @@ export function recallQueuedDraft({ state, input, pastedText, notify, setPageSel
       return false;
     }
   }
-  state.messageQueue.shift();
+  state.messageQueue.splice(index, 1);
   // Recalling the most recent item explicitly revokes its duplicate-click guard.
-  if (!state.messageQueue.length) state.lastSentFingerprint = '';
+  if (index === state.messageQueue.length) state.lastSentFingerprint = '';
   pastedText.setValue((videoDraft && item.displayContent) || item.content || '');
   state.draft = pastedText.getValue();
   state.draftSource = normalizeDraftSource(item.requestSource);

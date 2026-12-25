@@ -102,6 +102,7 @@ export interface QueueItem extends SubmissionOptions {
   submissionOwner?: TurnRun | null;
   createdAt?: string;
   dispatchFailed?: boolean;
+  pausedByRetry?: boolean;
   researchEnabled?: boolean;
 }
 
@@ -600,8 +601,9 @@ export function createConversationService(deps: ConversationDependencies) {
     // A replacement owns a fresh submission lifecycle. Discard stale queued prompts
     // and invalidate the previous sender before starting this replacement.
     if (replaceActiveReply) {
+      const clearReplacedPrompts = submittedConversation && conversationQueue.prepareClear(submittedConversation.id);
       stopActiveReply();
-      conversationQueue.clear();
+      clearReplacedPrompts?.();
       state.submissionOwner = null;
       state.isSubmitting = false;
       state.sendInFlight = false;
@@ -768,7 +770,7 @@ export function createConversationService(deps: ConversationDependencies) {
       // Queueing is also possible while the first conversation is being created.
       // Bind only prompts captured by this submission; never adopt another queue.
       if (earlyConversation) {
-        conversationQueue.bindConversation(submissionOwner, earlyConversation.id);
+        conversationQueue.settleCreation(submissionOwner, earlyConversation.id);
       }
       const turnAttachments = boundTurnAttachments(attachments);
       if (earlyConversation && content && !agentTask) {
@@ -1182,6 +1184,9 @@ export function createConversationService(deps: ConversationDependencies) {
       if (!cancelled) toast('发送失败：' + ((error as Error).message || '未知错误'), 'error');
       return Boolean(pending || (agentTask && earlyUserMessage && state.conversation?.messages.includes(earlyUserMessage)));
     } finally {
+      // A failed or cancelled first creation has no ID to bind. Keep its
+      // prompts available for recall without blocking future submissions.
+      if (!submittedConversation) conversationQueue.settleCreation(submissionOwner, null);
       releaseRunAutoVisual(earlyUserMessage, submissionOwner.ref, attachedAutoVisualIds);
       pagePreparations.delete(submissionOwner);
       if (!['completed', 'failed', 'cancelled'].includes(submissionOwner.status)) {
@@ -1273,8 +1278,8 @@ export function createConversationService(deps: ConversationDependencies) {
       } catch (error) { toast((error as Error).message, 'error'); return; }
     } else if (!profileFor(modelId, effort)) { requireModel(); return; }
     const retryDestination = destination(imageProfile || commandProfile || profileFor(modelId, effort), Boolean(imageCommand));
+    const clearReplacedPrompts = conversationQueue.prepareClear(conversation.id);
     stopActiveReply();
-    conversationQueue.clear();
     const fundMode = Boolean(originalQuestion?.fundMode);
     const submissionOwner = runner.begin({ commandId: commandId || makeId(), mode: 'chat',
       ...(command ? { timeoutMs: command.executionTimeoutMs } : imageCommand ? { timeoutMs: IMAGE_TURN_TIMEOUT_MS } : fundMode ? { timeoutMs: FUND_TURN_TIMEOUT_MS } : {}) });
@@ -1379,6 +1384,7 @@ export function createConversationService(deps: ConversationDependencies) {
       retryUserMessage = retained.user;
       if (!target && !retainedReading) retained.user.pageContextEnabled = false;
       submissionOwner.bind({ conversation, user: retained.user, assistant: next });
+      clearReplacedPrompts();
       // Leave editable input intact until preflight succeeds and the old answer is replaced.
       if (resend) {
         state.lastSentFingerprint = resend.fingerprint;
@@ -1490,8 +1496,10 @@ export function createConversationService(deps: ConversationDependencies) {
         state.isSubmitting = false;
         state.sendInFlight = false;
         if (resend && state.lastSentFingerprint === resend.fingerprint) state.lastSentFingerprint = '';
+        const interrupted = !next || submissionOwner.status === 'cancelled';
+        if (interrupted) conversationQueue.holdForRecall(conversation.id);
         updateComposer();
-        processQueue();
+        if (!interrupted) processQueue();
       }
     }
   }
