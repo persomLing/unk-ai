@@ -82,8 +82,8 @@ const body = md.renderer.render(tokens, md.options, {}).replace(
 if ((body.match(/<figure /g) || []).length !== figures.size) throw new Error('Every figure requires a caption.');
 const firstChapter = body.indexOf('<h2 ');
 const sections = body.slice(firstChapter).split(/(?=<h2 )/).map(section => `<section class="chapter">${section}</section>`).join('\n');
-const css = readFileSync(resolve(docs, 'user-guide-reader.css'), 'utf8');
-const readerScript = readFileSync(resolve(docs, 'user-guide-reader.js'), 'utf8');
+const css = readFileSync(resolve(docs, 'user-guide-reader.css'), 'utf8').replaceAll('\r\n', '\n');
+const readerScript = readFileSync(resolve(docs, 'user-guide-reader.js'), 'utf8').replaceAll('\r\n', '\n');
 const logo = `data:image/png;base64,${readFileSync(resolve(root, 'icons/icon-48.png')).toString('base64')}`;
 const html = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
