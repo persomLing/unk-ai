@@ -31,6 +31,7 @@ export function createSeasonalSnow(
   const win = doc.defaultView;
   if (!win) return { setActive() {}, dispose() {} };
   const root = doc.documentElement;
+  const history = doc.querySelector('#history-drawer');
   const scope = new AbortController();
   const { signal } = scope;
   const canvas = doc.createElement('canvas');
@@ -280,6 +281,9 @@ export function createSeasonalSnow(
     if (signal.aborted) return;
     if (timer !== undefined) win!.clearTimeout(timer);
     timer = undefined;
+    // Keep the last frame behind a modal drawer. The wide dock leaves the scene visible.
+    if (active && !doc.hidden && root.dataset.seasonal === 'winter-spring' && !contrast?.matches
+        && history?.getAttribute('aria-modal') === 'true') return;
     visible = active && !doc.hidden && root.dataset.seasonal === 'winter-spring' && !contrast?.matches;
     canvas.hidden = !visible;
     const night = root.dataset.theme === 'dark';
@@ -305,6 +309,7 @@ export function createSeasonalSnow(
   const update = () => sync();
   const attributes = new win.MutationObserver(update);
   attributes.observe(root, { attributes: true, attributeFilter: ['data-seasonal', 'data-theme'] });
+  if (history) attributes.observe(history, { attributes: true, attributeFilter: ['aria-modal'] });
   const sizes = new win.ResizeObserver(() => { if (visible) sync(); });
   sizes.observe(container);
   if (winter) sizes.observe(winter.canvas);

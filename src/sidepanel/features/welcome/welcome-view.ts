@@ -168,6 +168,19 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
   const snow = createSeasonalSnow(sky, Math.random, cover);
   const pixelDay = createPixelDayStage(cover);
   const globe = createInteractiveGlobe(root.querySelector<SVGSVGElement>('.atlas-planet'));
+  const doc = root.ownerDocument;
+  let visible = false;
+  const history = doc?.querySelector?.('#history-drawer');
+  const syncScene = () => {
+    const active = visible && !doc?.hidden && history?.getAttribute('aria-modal') !== 'true';
+    globe.setActive(active && doc?.documentElement?.dataset.seasonal === 'none');
+    carousel.setActive(active);
+    pixelDay.setActive(active);
+  };
+  const observer = doc?.defaultView?.MutationObserver ? new doc.defaultView.MutationObserver(syncScene) : null;
+  if (doc?.documentElement) observer?.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-seasonal'] });
+  if (history) observer?.observe(history, { attributes: true, attributeFilter: ['aria-modal'] });
+  doc?.addEventListener?.('visibilitychange', syncScene);
   const empty = root.querySelector<HTMLElement>('#welcome-topics-empty')!;
   let previousTopics: string | undefined;
   let previousKind: WelcomeData['kind'] | undefined;
@@ -205,12 +218,13 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
     render,
     togglePixelTheme: pixelDay.toggle,
     setActive(next: boolean) {
-      carousel.setActive(next);
-      globe.setActive(next);
+      visible = next;
+      syncScene();
       snow.setActive(next);
-      pixelDay.setActive(next);
     },
     dispose() {
+      observer?.disconnect();
+      doc?.removeEventListener?.('visibilitychange', syncScene);
       pixelDay.dispose();
       snow.dispose();
       globe.dispose();

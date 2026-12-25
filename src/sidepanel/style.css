@@ -5667,11 +5667,11 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   left: 0;
   right: auto;
   width: min(92%, 360px);
-  background: var(--rail);
+  background: color-mix(in srgb, var(--rail) 43%, var(--surface));
   border-right: 1px solid var(--line);
   border-left: 0;
   box-shadow: var(--shadow-lg);
-  padding: 17px 14px 12px;
+  padding: 14px clamp(9px, 3.6vw, 14px) 10px;
   display: flex;
   flex-direction: column;
   transform: translateX(-102%);
@@ -5714,9 +5714,50 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 }
 
 .drawer-brand {
-  min-height: 47px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
+  min-height: 33px;
+  padding-left: 2px;
+}
+:root[data-seasonal="winter-spring"] #history-drawer::before {
+  background-position: right 34px top -5px;
+  background-size: 240px auto;
+  mask-image: linear-gradient(90deg, transparent max(175px, 47%), black max(200px, 64%), transparent calc(100% - 35px)), linear-gradient(black 8px, transparent 72px);
+  mask-composite: intersect;
+  opacity: .7;
+}
+@media (max-width: 320px) {
+  :root[data-seasonal="winter-spring"] #history-drawer::before { opacity: .22; }
+}
+@media (min-width: 360px) {
+  :root[data-seasonal="pixel-day"] .drawer-brand::after {
+    content: "";
+    position: absolute;
+    right: 74px;
+    width: 4px;
+    height: 4px;
+    color: var(--teal);
+    background: currentColor;
+    box-shadow: -4px 0, 4px 0, 0 4px, 0 -4px, 15px -7px, -14px 6px;
+    opacity: .6;
+    pointer-events: none;
+  }
+}
+#close-history {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+#close-history:hover { background: var(--surface-alt); border-color: var(--line-strong); }
+.drawer-brand .drawer-brand-icon { width: 28px; height: 28px; }
+.drawer-brand-lockup #history-count {
+  padding: 0 7px;
+  font-size: 11px;
+  height: 19px;
+  color: var(--muted);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 
 .drawer-brand-lockup {
@@ -5735,14 +5776,14 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 
 .drawer-brand-lockup > div {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
 .drawer-brand-lockup strong {
   color: var(--ink);
-  font: 700 19px/1.2 var(--display-font);
+  font: 650 18px/1.35 var(--display-font);
   letter-spacing: 0;
 }
 
@@ -5816,7 +5857,24 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   padding: 0 10px;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.16s var(--ease-out), transform 150ms var(--ease-out);
+  transition: var(--control-transition);
+}
+.history-search-bar kbd {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 20px;
+  font: 12px system-ui;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-alt);
+}
+.history-search-bar:focus-within kbd,
+.history-search-bar:has(input:not(:placeholder-shown)) kbd { display: none; }
+@media (pointer: coarse) {
+  .history-search-bar kbd { display: none; }
 }
 
 .history-search-bar:hover {
@@ -5827,7 +5885,7 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   background: var(--surface);
   border-color: var(--teal);
   box-shadow: 0 0 0 3px var(--teal-glow);
-  transform: scale(1.012);
+
 }
 
 .history-search-icon {
@@ -6148,27 +6206,25 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
 .drawer-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 3px;
 }
 
-.drawer-settings {
+.drawer-settings, .drawer-account-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 0 0 auto;
   min-height: 36px;
-  padding: 6px 9px;
+  padding: 6px 8px;
   border: 0;
   border-radius: 8px;
-  background: var(--surface);
+  background: transparent;
   color: var(--ink-secondary);
-  font-size: 12px;
-  font-weight: 560;
+  font-size: 12.5px;
+  font-weight: 550;
   white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: var(--control-transition);
 }
-
+.drawer-settings { flex: 0 0 auto; }
 .drawer-settings:hover {
   background: var(--surface-alt);
   color: var(--ink);
@@ -6179,23 +6235,14 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   height: 16px;
 }
 
-.drawer-github {
-  margin-right: auto;
-  padding: 8px 4px;
-  border-radius: 5px;
-  color: var(--muted);
-  font-size: 11px;
-  text-underline-offset: 3px;
-}
-
-.drawer-github:hover { color: var(--teal); }
-
 .drawer-storage-note {
+  margin-left: auto;
+  padding-right: 5px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  color: var(--subtle);
-  font-size: 9.5px;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -6203,27 +6250,11 @@ button.source-visual-item:focus-visible { outline-offset: -2px; }
   width: 11px;
   height: 11px;
 }
+.drawer-storage-note:has([data-pending]) { color: var(--teal-dark); font-weight: 600; }
 
-.drawer-account-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 116px;
-  min-height: 30px;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--ink-secondary);
-  font-size: 11px;
-  font-weight: 550;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
+.drawer-account-btn { max-width: 116px; min-width: 0; overflow: hidden; }
 .drawer-account-btn:hover { background: var(--surface-alt); border-color: var(--line-strong); color: var(--ink); }
-.drawer-account-btn[data-status="active"] { border-color: color-mix(in srgb, var(--teal) 35%, var(--line)); color: var(--teal); background: var(--teal-soft); }
+.drawer-account-btn[data-status="active"] { color: var(--teal-dark); }
 .drawer-account-btn[data-status="expired"],
 .drawer-account-btn[data-status="disabled"] { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); color: var(--danger); background: var(--danger-soft); }
 .drawer-account-btn .icon { width: 13px; height: 13px; flex: 0 0 auto; }

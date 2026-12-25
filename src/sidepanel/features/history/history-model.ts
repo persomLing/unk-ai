@@ -8,15 +8,29 @@ export interface HistoryEntry extends Pick<Conversation, 'id' | 'title' | 'updat
   messageCount?: number;
 }
 export type ProjectedHistoryEntry<T extends HistoryEntry = HistoryEntry> = T & { title: string; group: string };
+
+/** Pin order only affects the main list. Keep a bounded set ordered by actual update time. */
+export function recentHistory(entries: readonly ProjectedHistoryEntry[]) {
+  const recent: { entry: ProjectedHistoryEntry; time: number }[] = [];
+  for (const entry of entries) {
+    const time = Date.parse(entry.updatedAt ?? '');
+    if (!Number.isFinite(time)) continue;
+    const index = recent.findIndex(item => time > item.time);
+    if (index < 0 && recent.length === 3) continue;
+    recent.splice(index < 0 ? recent.length : index, 0, { entry, time });
+    if (recent.length > 3) recent.pop();
+  }
+  return recent.map(item => item.entry);
+}
 type OrganizationProjection = Pick<ConversationOrganization, 'groups' | 'assignments' | 'titles' | 'pinned'>;
-interface ProjectionOptions { query?: string; view?: HistoryView; collapsed?: Iterable<string> }
+interface ProjectionOptions { query?: string; view?: HistoryView; collapsed?: Iterable<string>; searchCollapsed?: Iterable<string> }
 
 /** Organizing history changes its navigation only, never the message snapshots. */
-export function projectHistory<T extends HistoryEntry>(entries: readonly T[], organization: OrganizationProjection | null | undefined, { query = '', view = 'groups', collapsed = [] }: ProjectionOptions = {}) {
+export function projectHistory<T extends HistoryEntry>(entries: readonly T[], organization: OrganizationProjection | null | undefined, { query = '', view = 'groups', collapsed = [], searchCollapsed = [] }: ProjectionOptions = {}) {
   const groups = [...(organization?.groups || []), { id: 'none', name: '未分组' }];
   const known = new Set(groups.map(group => group.id));
-  const folded = new Set(collapsed);
   const needle = query.trim().toLocaleLowerCase();
+  const folded = new Set(needle ? searchCollapsed : collapsed);
   const ranks = new Map(organization?.pinned?.map((id, index) => [id, index]));
   const all = entries.map(entry => {
     const assigned = organization?.assignments?.[entry.id];
@@ -26,7 +40,7 @@ export function projectHistory<T extends HistoryEntry>(entries: readonly T[], or
   if (ranks.size) all.sort((a, b) => (ranks.get(a.id) ?? ranks.size) - (ranks.get(b.id) ?? ranks.size));
   const filtered = all.filter(entry => !needle || [entry.title, entry.pageTitle, entry.pageUrl]
     .some(value => String(value || '').toLocaleLowerCase().includes(needle)));
-  const visible = filtered.filter(entry => view === 'all' || needle || !folded.has(entry.group));
+  const visible = filtered.filter(entry => view === 'all' || !folded.has(entry.group));
   return { all, filtered, visible, groups, searching: Boolean(needle) };
 }
 

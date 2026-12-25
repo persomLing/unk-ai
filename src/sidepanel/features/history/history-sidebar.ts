@@ -12,7 +12,7 @@ type OrganizationStore = ReturnType<typeof createConversationOrganizationStore>;
 type ErrorNotice = { message?: string };
 type DeletionResult = Awaited<ReturnType<typeof trashSavedConversations>>;
 type RestoreResult = Awaited<ReturnType<typeof restoreTrashedConversations>>;
-type MenuKind = 'chat' | 'group' | 'global' | 'selection' | 'view';
+type MenuKind = 'chat' | 'group' | 'global' | 'selection';
 type Menu = { kind: MenuKind; id: string | null; page: 'main' | 'move'; focusKey?: FocusKey | null; x: number; y: number };
 type EditForm = { kind: HistoryDragKind; id: string | null; value: string; error: string };
 type GroupDrop = { id: string; side: 'before' | 'after' };
@@ -45,9 +45,11 @@ interface ViewState {
 }
 interface HistoryProjectionInput { entries: HistoryEntry[]; activeId?: string | null; query?: string; snapshot?: ConversationOrganization | null }
 
+import { createHistoryList } from './history-list.ts';
+import type { HistoryBlock } from './history-list.ts';
 import { icon } from '../../icons.ts';
 import { emptyState } from '../../../ui/empty-state.ts';
-import { projectHistory, historySelection, toggleHistorySelection } from './history-model.ts';
+import { projectHistory, historySelection, recentHistory, toggleHistorySelection } from './history-model.ts';
 import { installPressDrag } from './history-press-drag.ts';
 import { createHistoryFeedback } from './history-feedback.ts';
 
@@ -62,7 +64,16 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   const list = drawer.querySelector<HTMLElement>('#history-list')!;
   const feedback = drawer.querySelector<HTMLElement>('#history-feedback')!;
   const batch = drawer.querySelector<HTMLElement>('#history-batch')!;
-  const selectView = drawer.querySelector<HTMLButtonElement>('#history-view')!;
+  const selectView = drawer.querySelector<HTMLElement>('#history-view')!;
+  const input = drawer.querySelector<HTMLInputElement>('#history-search-input')!;
+  const storage = drawer.querySelector<HTMLElement>('[data-storage-label]');
+  const patchList = createHistoryList(list);
+  const searchCollapsed = new Set<string>();
+  let searchBookmarksOpen = true;
+  let beforeSearch = 0;
+  let opening: string | null = null;
+  let savedTop: number | undefined;
+  let highlight: RegExp | undefined;
   const controller = new AbortController();
   const signal = controller.signal;
   const state: ViewState = { entries: [], bookmarks: [], bookmarksOpen: false, organization: null, query: '', activeId: null, busy: false,
@@ -86,10 +97,14 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   const blocked = () => state.busy || state.working || !state.organization || disposed;
   const canReorder = () => state.view === 'groups' && !state.query.trim() && !state.multi && (state.organization?.groups.length || 0) > 1;
   const projection = () => projectHistory(state.entries, state.organization,
-    { query: state.query, view: state.view, collapsed: state.collapsed });
-  const groupName = (id: string) => projection().groups.find(group => group.id === id)?.name || '未分组';
-  const btn = (attrs: string, text = '', symbol = '', extra = '') => `<button type="button" ${attrs} class="${extra}" ${blocked() || state.form ? 'disabled' : ''}>${symbol ? icon(symbol) : ''}${text}</button>`;
-  const focusAttributes = ['id', 'data-open-chat', 'data-collapse', 'data-collapse-bookmarks', 'data-open-bookmark', 'data-remove-bookmark', 'data-menu-id', 'data-new-in-group', 'data-select-chat', 'data-select-group', 'data-action', 'data-move-to', 'data-set-view'];
+    { query: state.query, view: state.view, collapsed: state.collapsed, searchCollapsed });
+  const groupName = (id: string) => state.organization?.groups.find(group => group.id === id)?.name || '未分组';
+  function marked(value: string) {
+    if (!highlight || !value) return escape(value);
+    return value.split(highlight).map((part, i) => i % 2 ? `<mark>${escape(part)}</mark>` : escape(part)).join('');
+  }
+  const btn = (attrs: string, text = '', symbol = '', extra = '') => `<button type="button" ${attrs} class="${extra}" data-list-control>${symbol ? icon(symbol) : ''}${text}</button>`;
+  const focusAttributes = ['id', 'data-open-chat', 'data-recent-chat', 'data-history-hit', 'data-collapse', 'data-collapse-bookmarks', 'data-open-bookmark', 'data-remove-bookmark', 'data-menu-id', 'data-new-in-group', 'data-select-chat', 'data-select-group', 'data-action', 'data-move-to', 'data-set-view'];
   const focusKey = (node: Element | null | undefined): FocusKey | null | undefined => node && focusAttributes.map((name): FocusKey => [name, node.getAttribute?.(name)]).find(([, value]) => value);
   function restoreFocus(key?: FocusKey | null, root = drawer) {
     const node = key && [...root.querySelectorAll<Focusable>('button,input,select')].find(node => node.getAttribute(key[0]) === key[1] && !node.disabled);
@@ -169,13 +184,24 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     return `<section class="ho-group"><header class="ho-group-head">正文匹配 · ${hits.length === 150 ? '前 150 条' : hits.length}</header>`
       + hits.map((hit, index) => {
         const title = titles.get(hit.conversationId) || hit.conversationTitle;
-        const content = `<span class="ho-bookmark-copy"><span class="ho-bookmark-snippet">${escape(hit.preview)}</span><span class="ho-bookmark-meta">${escape(title)}</span></span>`;
+        const content = `<span class="ho-bookmark-copy"><span class="ho-bookmark-snippet">${marked(hit.preview)}</span><span class="ho-bookmark-meta">${marked(title)}</span></span>`;
         return `<article class="ho-row ho-bookmark-row">${btn(`data-history-hit="${index}"`, content, '', 'ho-open ho-bookmark-open')}</article>`;
       }).join('') + '</section>';
   }
+  function changeQuery(value: string) {
+    if (value.trim() !== state.query.trim()) {
+      const query = value.trim();
+      highlight = query ? new RegExp('(' + query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi') : undefined;
+      if (!state.query.trim()) beforeSearch = list.scrollTop;
+      savedTop = value.trim() ? 0 : beforeSearch;
+      searchCollapsed.clear();
+      searchBookmarksOpen = true;
+    }
+    state.query = value;
+  }
   function clearQuery() {
     resetSearch();
-    state.query = '';
+    changeQuery('');
     drawer.querySelector<HTMLInputElement>('#history-search-input')!.value = '';
     drawer.querySelector<HTMLButtonElement>('#history-search-clear')!.hidden = true;
     onQuery('');
@@ -199,10 +225,11 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     const editing = state.form?.kind === 'chat' && state.form.id === entry.id;
     const pinned = state.organization?.pinned?.includes(entry.id);
     const sync = entry.syncStatus === 'pending' ? ' · 待同步' : '';
-    const details = `${entry.title} · ${groupName(entry.group)} · ${formatDate(entry.updatedAt)} · ${entry.messageCount || 0} 条消息${sync}`;
-    return `<article class="ho-row ${state.activeId === entry.id ? 'is-active' : ''} ${state.selected.has(entry.id) ? 'is-selected' : ''} ${state.drag?.ids?.includes(entry.id) ? 'is-drag-source' : ''}" data-chat-id="${escape(entry.id)}" data-context-kind="chat" data-context-id="${escape(entry.id)}">
+    const date = formatDate(entry.updatedAt);
+    const details = `${entry.title} · ${groupName(entry.group)} · ${date} · ${entry.messageCount || 0} 条消息${sync}`;
+    return `<article class="ho-row ${state.activeId === entry.id ? 'is-active' : ''} ${state.selected.has(entry.id) ? 'is-selected' : ''} ${state.drag?.ids?.includes(entry.id) ? 'is-drag-source' : ''}" data-chat-id="${escape(entry.id)}" ${opening === entry.id ? 'aria-busy="true"' : ''} data-context-kind="chat" data-context-id="${escape(entry.id)}">
       ${state.multi ? `<input type="checkbox" data-select-chat="${escape(entry.id)}" aria-label="选择：${escape(entry.title)}" ${state.selected.has(entry.id) ? 'checked' : ''} ${state.working ? 'disabled' : ''}>` : ''}
-      ${editing ? editMarkup() : `${btn(`data-open-chat="${escape(entry.id)}" title="${escape(details)}"${state.activeId === entry.id ? ' aria-current="true"' : ''}`, `<span class="ho-chat-copy"><span class="ho-chat-title">${pinned ? '<span class="ho-pin">置顶</span>' : ''}${escape(entry.title)}</span><span class="ho-date">${escape(formatDate(entry.updatedAt))}${sync}</span></span>`, 'message', 'ho-open')}${!state.multi ? btn(`data-menu-kind="chat" data-menu-id="${escape(entry.id)}" aria-label="对话操作：${escape(entry.title)}" aria-haspopup="menu"`, '', 'ellipsis', 'ho-icon') : ''}`}
+      ${editing ? editMarkup() : `${btn(`data-open-chat="${escape(entry.id)}" aria-label="${escape(details)}" title="${escape(details)}"${state.activeId === entry.id ? ' aria-current="true"' : ''}`, `<span class="ho-chat-copy"><span class="ho-chat-title">${pinned ? '<span class="ho-pin">置顶</span>' : ''}${marked(entry.title)}</span><span class="ho-date">${escape(date)}${sync}</span></span>`, 'message', 'ho-open')}${!state.multi ? btn(`data-menu-kind="chat" data-menu-id="${escape(entry.id)}" aria-label="对话操作：${escape(entry.title)}" aria-haspopup="menu"`, '', 'ellipsis', 'ho-icon') : ''}`}
     </article>`;
   }
   function filteredBookmarks(): BookmarkedMessage[] {
@@ -216,32 +243,53 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     const roleLabel = item.role === 'user' ? '提问' : '回复';
     const tooltip = `${roleLabel} · 来自「${item.conversationTitle}」\n${item.preview}`;
     return `<article class="ho-row ho-bookmark-row" data-bookmark-key="${escape(item.key)}">
-      ${btn(`data-open-bookmark="${escape(item.key)}" title="${escape(tooltip)}"`, `<span class="ho-bookmark-copy"><span class="ho-bookmark-snippet">${escape(item.preview)}</span><span class="ho-bookmark-meta"><span class="ho-bookmark-role is-${item.role}">${roleLabel}</span><span class="ho-bookmark-source">来自「${escape(item.conversationTitle)}」</span></span></span>`, '', 'ho-open ho-bookmark-open')}
+      ${btn(`data-open-bookmark="${escape(item.key)}" title="${escape(tooltip)}"`, `<span class="ho-bookmark-copy"><span class="ho-bookmark-snippet">${marked(item.preview)}</span><span class="ho-bookmark-meta"><span class="ho-bookmark-role is-${item.role}">${roleLabel}</span><span class="ho-bookmark-source">来自「${marked(item.conversationTitle)}」</span></span></span>`, '', 'ho-open ho-bookmark-open')}
       ${!state.multi && onRemoveBookmark ? btn(`data-remove-bookmark="${escape(item.key)}" aria-label="取消收藏" title="取消收藏"`, '', 'close', 'ho-icon ho-bookmark-remove') : ''}
     </article>`;
   }
-  function bookmarksSection(searching: boolean, matched: BookmarkedMessage[]): string {
-    if (!onOpenBookmark) return '';
-    if (searching && !matched.length) return '';
-    if (state.view === 'all' && !state.bookmarks.length) return '';
-    const open = state.bookmarksOpen || (searching && matched.length > 0);
-    const countLabel = searching ? `${matched.length}/${state.bookmarks.length}` : String(state.bookmarks.length);
-    return `<section class="ho-group ho-bookmarks-group" data-system-group="bookmarks"><header class="ho-group-head ho-bookmarks-head">
-      ${btn(`data-collapse-bookmarks aria-expanded="${open}"`, `<span class="ho-bookmark-group-icon" aria-hidden="true">${icon('sparkles')}</span><span class="ho-group-name">消息收藏</span><span class="ho-count">${countLabel}</span>`, open ? 'chevron-down' : 'chevron-right', 'ho-group-toggle')}
-    </header><div class="ho-group-body" ${open ? '' : 'hidden'}>${matched.map(bookmarkRow).join('') || '<div class="ho-empty ho-bookmark-empty">暂无收藏消息，在消息“···”菜单中可收藏单条内容。</div>'}</div></section>`;
+  function bookmarksSection(searching: boolean, matched: BookmarkedMessage[]): HistoryBlock | null {
+    if (!onOpenBookmark || (searching && !matched.length) || (state.view === 'all' && !state.bookmarks.length)) return null;
+    const expanded = searching ? searchBookmarksOpen : state.bookmarksOpen;
+    const count = searching ? `${matched.length}/${state.bookmarks.length}` : String(matched.length);
+    const rows = expanded ? matched.map(item => ({ key: item.key, html: bookmarkRow(item) })) : [];
+    if (expanded && !rows.length) rows.push({ key: 'empty', html: '<div class="ho-empty ho-bookmark-empty">暂无收藏消息，在消息“···”菜单中可收藏单条内容。</div>' });
+    return { key: 'bookmarks', expanded, rows, html:
+      `<section class="ho-group ho-bookmarks-group" data-system-group="bookmarks"><header class="ho-group-head ho-bookmarks-head">
+        ${btn('data-collapse-bookmarks aria-expanded="false"', `<span class="ho-bookmark-group-icon" aria-hidden="true">${icon('sparkles')}</span><span class="ho-group-name">消息收藏</span><span class="ho-count">${count}</span>`, 'chevron-right', 'ho-group-toggle')}
+      </header><div class="ho-group-body" data-history-rows></div></section>` };
   }
-  function groupSection(group: Group, projected: ReturnType<typeof projection>): string {
-    const all = projected.all.filter(entry => entry.group === group.id);
-    const entries = projected.filtered.filter(entry => entry.group === group.id);
-    if (projected.searching && !entries.length) return '';
-    const open = !state.collapsed.has(group.id) || projected.searching;
+  const chatBlock = (entry: ProjectedHistoryEntry) => ({ key: 'chat:' + entry.id, html: row(entry) });
+
+  function recentSection(entries: ProjectedHistoryEntry[]): HistoryBlock {
+    const recent = recentHistory(entries);
+    return { key: 'recent', html: '<section class="ho-recent" aria-label="最近更新"><h3 class="ho-heading">最近更新</h3><div data-history-rows></div></section>',
+      rows: recent.map(({ id, title, updatedAt, syncStatus }) => {
+        const current = state.activeId === id;
+        const meta = formatDate(updatedAt) + (syncStatus === 'pending' ? ' · 待同步' : '');
+        return { key: id, html: `<div class="ho-row${current ? ' is-active' : ''}" ${opening === id ? 'aria-busy="true"' : ''}>
+          ${btn(`data-recent-chat="${escape(id)}" title="${escape(title)}"${current ? ' aria-current="true"' : ''}`,
+            `<span class="ho-chat-copy"><span class="ho-chat-title">${escape(title)}</span><span class="ho-date">${escape(meta)}</span></span>`, 'history', 'ho-open')}
+        </div>` };
+      }) };
+  }
+  function groupSection(group: Group, entries: ProjectedHistoryEntry[], total: number, searching: boolean): HistoryBlock {
+    const expanded = !(searching ? searchCollapsed : state.collapsed).has(group.id);
     const renaming = state.form?.kind === 'group' && state.form.id === group.id;
-    const dragSource = state.drag?.kind === 'group' && state.drag.id === group.id;
     const reorder = canReorder() && group.id !== 'none' ? ' data-reorder-group' : '';
-    return `<section class="ho-group${dragSource ? ' is-drag-source' : ''}" data-group-id="${escape(group.id)}" data-drop-group="${escape(group.id)}"><header class="ho-group-head" data-context-kind="group" data-context-id="${escape(group.id)}">
-      ${state.multi ? `<input type="checkbox" data-select-group="${escape(group.id)}" aria-label="选择${escape(group.name)}中的 ${entries.length} 条对话" ${entries.length && entries.every(entry => state.selected.has(entry.id)) ? 'checked' : ''} ${!entries.length || state.working ? 'disabled' : ''}>` : ''}
-      ${renaming ? editMarkup() : `${btn(`data-collapse="${escape(group.id)}" aria-expanded="${open}"${reorder}`, `<span class="ho-group-name">${escape(group.name)}</span><span class="ho-count">${all.length}</span>`, open ? 'chevron-down' : 'chevron-right', 'ho-group-toggle')}${!state.multi ? `${btn(`data-new-in-group="${escape(group.id)}" aria-label="在${escape(group.name)}新建对话" title="在${escape(group.name)}新建对话"`, '', 'plus', 'ho-icon')}${btn(`data-menu-kind="group" data-menu-id="${escape(group.id)}" aria-label="分组操作：${escape(group.name)}" aria-haspopup="menu"`, '', 'ellipsis', 'ho-icon')}` : ''}`}
-      </header><div class="ho-group-body" ${open ? '' : 'hidden'}>${entries.map(row).join('') || (projected.all.length ? '<div class="ho-empty">暂无对话</div>' : '')}</div></section>`;
+    const count = searching ? `${entries.length}/${total}` : total;
+    const id = escape(group.id), name = escape(group.name);
+    const rows = expanded ? entries.map(chatBlock) : [];
+    if (expanded && !entries.length && state.entries.length) rows.push({ key: 'empty', html: '<div class="ho-empty">暂无对话</div>' });
+    const toggle = btn(`data-collapse="${id}" aria-expanded="false"${reorder}`,
+      `<span class="ho-group-name">${name}</span><span class="ho-count">${count}</span>`, 'chevron-right', 'ho-group-toggle');
+    const actions = state.multi ? '' :
+      btn(`data-new-in-group="${id}" aria-label="在${name}新建对话" title="在${name}新建对话"`, '', 'plus', 'ho-icon')
+      + btn(`data-menu-kind="group" data-menu-id="${id}" aria-label="分组操作：${name}" aria-haspopup="menu"`, '', 'ellipsis', 'ho-icon');
+    return { key: 'group:' + group.id, expanded, rows, html:
+      `<section class="ho-group" data-group-id="${id}" data-drop-group="${id}"><header class="ho-group-head" data-context-kind="group" data-context-id="${id}">
+        ${state.multi ? `<input type="checkbox" data-select-group="${id}" aria-label="选择${name}中的 ${entries.length} 条对话" ${!entries.length || state.working ? 'disabled' : ''}>` : ''}
+        ${renaming ? editMarkup() : toggle + actions}
+      </header><div class="ho-group-body" data-history-rows></div></section>` };
   }
   function render() {
     if (disposed) return;
@@ -257,25 +305,54 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     const oldInput = doc.activeElement?.matches?.('[data-name-input]') ? doc.activeElement as HTMLInputElement : null;
     const previousFocus = list.contains(doc.activeElement) ? focusKey(doc.activeElement) : null;
     const caret: [number | null, number | null] | null = oldInput ? [oldInput.selectionStart, oldInput.selectionEnd] : null;
-    const top = list.scrollTop;
-    const loadErrorMarkup = state.loadError ? `<div class="ho-load-error" role="alert"><span>${escape(state.loadError)}</span><button type="button" data-retry-history ${state.working ? 'disabled' : ''}>重试</button></div>` : '';
-    const matchedBookmarks = filteredBookmarks();
-    const bookmarksMarkup = state.organization ? bookmarksSection(projected.searching, matchedBookmarks) : '';
-    const results = messageResults(projected.all);
-    const empty = !results && state.organization && !state.loadError && !state.form && !projected.filtered.length
-      && (!projected.searching || !matchedBookmarks.length)
-      ? emptyState(projected.searching
-        ? { symbol: 'search', title: '没有匹配的对话', hint: '试试更短的关键词，或清空搜索查看全部。' }
-        : { symbol: 'inbox', title: '还没有历史对话', hint: '保存的对话将在这里归档，可按分组查找。' }) : '';
-    list.innerHTML = loadErrorMarkup + (state.organization ? state.view === 'all'
-      ? `${bookmarksMarkup}${projected.filtered.map(row).join('')}`
-      : `${bookmarksMarkup}${state.form?.kind === 'group' && !state.form.id ? `<div class="ho-group-head">${icon('folder-plus')}${editMarkup()}</div>` : ''}${projected.groups.map(group => groupSection(group, projected)).join('')}`
-      : state.loadError ? '' : '<div class="ho-empty">正在读取历史分组…</div>') + results + empty;
+    const top = savedTop ?? list.scrollTop;
+    savedTop = undefined;
+    const blocks: HistoryBlock[] = [];
+    const matched = filteredBookmarks();
+    const groups = new Map<string, ProjectedHistoryEntry[]>();
+    const totals = new Map<string, number>();
+    if (state.loadError) blocks.push({ key: 'error', html: `<div class="ho-load-error" role="alert"><span>${escape(state.loadError)}</span><button type="button" data-retry-history ${state.working ? 'disabled' : ''}>重试</button></div>` });
+    if (state.organization) {
+      const bookmarks = bookmarksSection(projected.searching, matched);
+      if (bookmarks) blocks.push(bookmarks);
+      if (state.view === 'all') blocks.push(...projected.filtered.map(chatBlock));
+      else {
+        for (const entry of projected.all) totals.set(entry.group, (totals.get(entry.group) ?? 0) + 1);
+        for (const entry of projected.filtered) {
+          if (!groups.has(entry.group)) groups.set(entry.group, []);
+          groups.get(entry.group)!.push(entry);
+        }
+        if (!projected.searching && !state.multi && projected.all.length && !state.form) {
+          const recent = recentSection(projected.all);
+          if (recent.rows?.length) blocks.push(recent);
+          blocks.push({ key: 'heading', html: '<h3 class="ho-heading">我的分组</h3>' });
+        }
+        if (state.form?.kind === 'group' && !state.form.id) blocks.push({ key: 'new', html: `<div class="ho-group-head">${icon('folder-plus')}${editMarkup()}</div>` });
+        for (const group of projected.groups) {
+          const entries = groups.get(group.id) ?? [];
+          if (!projected.searching || entries.length) blocks.push(groupSection(group, entries, totals.get(group.id) ?? 0, projected.searching));
+        }
+      }
+      const results = messageResults(projected.all);
+      if (results) blocks.push({ key: 'results', html: results });
+      else if (!state.loadError && !state.form && !projected.filtered.length && !matched.length) {
+        blocks.push({ key: 'empty', html: emptyState(projected.searching
+          ? { symbol: 'search', title: '没有匹配的对话', hint: '试试更短的关键词，或清空搜索查看全部。' }
+          : { symbol: 'inbox', title: '还没有历史对话', hint: '保存的对话将在这里归档，可按分组查找。' }) });
+      }
+    } else if (!state.loadError) blocks.push({ key: 'loading', html: '<div class="ho-empty">正在读取历史分组…</div>' });
+    patchList(blocks);
+    const disabled = blocked() || Boolean(state.form);
+    list.querySelectorAll<HTMLButtonElement>('[data-list-control]').forEach(button => {
+      if (button.disabled !== disabled) button.disabled = disabled;
+    });
     list.scrollTop = top;
-    const viewLabel = selectView.querySelector('[data-view-label]');
-    if (viewLabel) viewLabel.textContent = state.view === 'all' ? '全部对话' : '按分组';
-    selectView.disabled = state.working || Boolean(state.form) || !state.organization;
-    drawer.querySelector('#history-count')!.textContent = state.query ? `${projected.filtered.length}/${projected.all.length}` : String(projected.all.length);
+    selectView.querySelectorAll<HTMLButtonElement>('[data-set-view]').forEach(button => {
+      const active = String(button.dataset.setView === state.view);
+      if (button.getAttribute('aria-pressed') !== active) button.setAttribute('aria-pressed', active);
+      button.disabled = disabled;
+    });
+    drawer.querySelector('#history-count')!.textContent = projected.searching ? `${projected.filtered.length}/${projected.all.length}` : String(projected.all.length);
     for (const id of ['history-new-chat', 'history-manage']) {
       const node = drawer.querySelector<HTMLButtonElement>('#' + id)!; node.hidden = state.multi;
       node.disabled = blocked() || Boolean(state.form);
@@ -291,13 +368,14 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     batch.innerHTML = `<span class="ho-batch-count" role="status">已选 ${selection.ids.length} 条</span><button type="button" data-batch-move ${!selection.ids.length || blocked() ? 'disabled' : ''}>移至分组${icon('chevron-down')}</button><button type="button" data-batch-delete class="ho-danger" title="${escape(reason || '删除所选对话')}" ${!selection.ids.length || blocked() || reason ? 'disabled' : ''}>${icon('trash')}删除</button>${selection.hidden ? `<span class="ho-batch-note">其中 ${selection.hidden} 条当前未显示</span>` : ''}`;
     renderFeedback();
     list.querySelectorAll<HTMLInputElement>('[data-select-group]').forEach(node => {
-      const entries = projected.filtered.filter(entry => entry.group === node.dataset.selectGroup);
+      const entries = groups.get(node.dataset.selectGroup!) ?? [];
       const count = entries.filter(entry => state.selected.has(entry.id)).length;
+      node.checked = count > 0 && count === entries.length;
       node.indeterminate = count > 0 && count < entries.length;
     });
     renderOverlay();
     if (caret && state.form && !state.working) { const input = list.querySelector<HTMLInputElement>('[data-name-input]'); input?.focus({ preventScroll: true }); input?.setSelectionRange(...caret); }
-    else restoreFocus(previousFocus);
+    else if (previousFocus && !list.contains(doc.activeElement)) restoreFocus(previousFocus);
   }
   const menuItem = (action: string, label: string, symbol: string, { extra = '', disabled = false } = {}) => `<button type="button" role="menuitem" data-action="${action}" class="${extra}"${disabled ? ' disabled' : ''}>${icon(symbol)}<span>${escape(label)}</span>${action === 'move-menu' ? `<span class="ho-menu-end">${icon('chevron-right')}</span>` : ''}</button>`;
   function groupMenu(id: string): string {
@@ -316,29 +394,33 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   function renderOverlay() {
     const previousFocus = overlay?.contains(doc.activeElement) ? focusKey(doc.activeElement) : null;
     overlay?.remove(); overlay = null;
-    selectView.setAttribute('aria-expanded', String(state.menu?.kind === 'view'));
     drawer.querySelector('#history-manage')!.setAttribute('aria-expanded', String(state.menu?.kind === 'global'));
     if (!state.menu && !state.drag) return;
     overlay = doc.createElement('div'); overlay.className = 'ho-overlay-root';
     const menu = state.menu;
     if (menu) {
       let items;
-      if (menu.kind === 'view') {
-        items = [['groups', '按分组', 'folder'], ['all', '全部对话', 'list-checks']].map(([view, label, symbol]) => `<button type="button" role="menuitemradio" aria-checked="${state.view === view}" data-set-view="${view}">${icon(symbol)}<span>${label}</span><span class="ho-menu-end">${state.view === view ? icon('check') : ''}</span></button>`).join('');
-      } else if (menu.page === 'move') {
+      if (menu.page === 'move') {
         const ids = menu.kind === 'chat' ? [menu!.id!] : [...state.selected];
         const entries = projection().all.filter(entry => ids.includes(entry.id));
         items = `${menuItem('back-menu', '返回', 'arrow-left')}<hr><div class="ho-menu-heading">移至分组</div>${projection().groups.map(group => `<button type="button" role="menuitem" data-move-to="${escape(group.id)}" ${entries.length && entries.every(entry => entry.group === group.id) ? 'disabled' : ''}>${icon(group.id === 'none' ? 'inbox' : 'folder')}<span>${escape(group.name)}</span></button>`).join('')}`;
-      } else if (menu.kind === 'global') items = menuItem('new-group', '新建分组', 'folder-plus') + menuItem('select-many', '选择多个', 'list-checks') + (feedbackState.snapshot().undoToken ? '<hr>' + menuItem('undo-last-delete', '撤销上次删除', 'rewind') : '');
+      } else if (menu.kind === 'global') {
+        const ungrouped = projection().all.filter(entry => entry.group === 'none').length;
+        items = menuItem('new-group', '新建分组', 'folder-plus') + menuItem('select-many', '选择多个', 'list-checks')
+          + (ungrouped ? menuItem('organize', `整理未分组（${ungrouped}）`, 'folder-input') : '')
+          + (feedbackState.snapshot().undoToken ? menuItem('undo-last-delete', '撤销上次删除', 'rewind') : '')
+          + '<hr>' + menuItem('github', 'GitHub 项目主页', 'external');
+      }
       else if (menu.kind === 'group') items = groupMenu(menu.id!);
       else if (menu.kind === 'selection') items = `<div class="ho-menu-heading">已选 ${state.selected.size} 条对话</div>` + menuItem('move-menu', '移动所选对话', 'folder-input') + menuItem('delete-chats', '删除所选对话…', 'trash', { extra: 'ho-danger' });
       else items = menuItem('pin', state.organization?.pinned?.includes(menu.id!) ? '取消置顶' : '置顶对话', 'arrow-up')
         + menuItem('rename', '重命名', 'pencil') + menuItem('move-menu', '移至分组', 'folder-input') + menuItem('select-many', '选择多个', 'list-checks') + '<hr>' + menuItem('delete-chats', '删除对话…', 'trash', { extra: 'ho-danger' });
-      overlay.innerHTML = `<div ${menu.kind === 'view' ? 'id="history-view-menu"' : ''} class="ho-menu ui-popover ${menu.kind === 'view' ? 'ho-view-menu' : ''}" role="menu" aria-label="${menu.kind === 'view' ? '对话视图' : menu.kind === 'group' ? '分组操作' : '对话操作'}">${items}</div>`;
+      overlay.innerHTML = `<div class="ho-menu ui-popover" role="menu" aria-label="${menu.kind === 'group' ? '分组操作' : '对话操作'}">${items}</div>`;
       drawer.append(overlay);
       const node = overlay.firstElementChild as HTMLElement;
-      node.style.left = Math.max(8, Math.min(menu.x, drawer.clientWidth - node.offsetWidth - 8)) + 'px';
-      node.style.top = Math.max(8, Math.min(menu.y, drawer.clientHeight - node.offsetHeight - 8)) + 'px';
+      const box = node.getBoundingClientRect();
+      node.style.left = Math.max(8, Math.min(menu.x, drawer.clientWidth - box.width - 8)) + 'px';
+      node.style.top = Math.max(8, Math.min(menu.y, drawer.clientHeight - box.height - 8)) + 'px';
       restoreFocus(previousFocus, overlay);
     } else {
       const drag = state.drag!;
@@ -352,8 +434,8 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (blocked() || state.form || state.drag) return;
     const bounds = drawer.getBoundingClientRect(), rect = anchor.getBoundingClientRect();
     const focusTarget = anchor.matches('button,input,select') ? anchor : anchor.querySelector('[data-open-chat],[data-collapse]') || drawer.querySelector('#history-manage');
-    state.menu = { kind, id, page: 'main', focusKey: focusKey(focusTarget), x: (point?.x ?? (kind === 'view' ? rect.left : rect.right - 220)) - bounds.left, y: (point?.y ?? rect.bottom + 5) - bounds.top };
-    renderOverlay(); (overlay?.querySelector<HTMLElement>('[aria-checked="true"]') || overlay?.querySelector('button:not(:disabled)'))?.focus();
+    state.menu = { kind, id, page: 'main', focusKey: focusKey(focusTarget), x: (point?.x ?? (rect.right - 220)) - bounds.left, y: (point?.y ?? rect.bottom + 5) - bounds.top };
+    renderOverlay(); overlay?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
   }
   function closeMenu(focus = false) { const key = state.menu?.focusKey; state.menu = null; renderOverlay(); if (focus) restoreFocus(key); }
   function beginName(kind: HistoryDragKind, id: string | null = null) {
@@ -390,7 +472,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   function move(ids: string[], group: string) { return run(async () => {
     applyOrganization(await organization.moveConversations(ids, group === 'none' ? null : group));
     if (disposed) return;
-    state.collapsed.delete(group); state.selected.clear(); announce(`已将 ${ids.length} 条对话移至“${groupName(group)}”`); remember();
+    (state.query.trim() ? searchCollapsed : state.collapsed).delete(group); state.selected.clear(); announce(`已将 ${ids.length} 条对话移至“${groupName(group)}”`); remember();
   }); }
   async function saveGroupOrder(change: () => Promise<ConversationOrganization>, restoreKey?: FocusKey | null) {
     await run(async () => {
@@ -456,6 +538,23 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       await onRefresh();
     });
   }
+  function selectGroup(id: string) {
+    clearQuery();
+    state.view = 'groups';
+    state.collapsed.delete(id);
+    selectMany(projection().all.filter(entry => entry.group === id).map(entry => entry.id));
+    const group = [...list.querySelectorAll<HTMLElement>('[data-group-id]')].find(node => node.dataset.groupId === id);
+    group?.querySelector<HTMLElement>('[data-collapse]')?.focus({ preventScroll: true });
+    group?.scrollIntoView({ block: 'nearest' });
+  }
+  function openChat(id: string) {
+    if (blocked()) return;
+    opening = id;
+    void run(async () => {
+      try { await onOpen(id); }
+      finally { if (!disposed && opening === id) opening = null; }
+    });
+  }
   drawer.addEventListener('click', event => {
     const button = (event.target as Element).closest('button');
     if (!button || button.disabled || !drawer.contains(button)) return;
@@ -465,8 +564,17 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (button.id === 'close-history' || button.id === 'open-settings') return;
     if (button.hasAttribute('data-retry-history')) { void run(onRefresh, { allowUninitialized: true }); return; }
     if (blocked() || state.form) return;
-    if (button === selectView) { if (state.menu?.kind === 'view') closeMenu(true); else showMenu('view', null, button); return; }
-    if (button.hasAttribute('data-set-view')) { state.view = button.dataset.setView as HistoryView; closeMenu(true); render(); remember(); return; }
+    if (button.hasAttribute('data-set-view')) {
+      const view = button.dataset.setView;
+      if ((view === 'all' || view === 'groups') && view !== state.view) {
+        state.view = view;
+        state.menu = null;
+        savedTop = 0;
+        render();
+        remember();
+      }
+      return;
+    }
     if (button.id === 'history-manage') { showMenu('global', null, button); return; }
     if (button.id === 'history-new-chat') { void run(() => onNew(null)); return; }
     if (button.id === 'history-selection-done') { exitSelection(); return; }
@@ -485,10 +593,12 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       }
       if (action === 'rename') beginName(menu.kind as HistoryDragKind, menu.id);
       if (action === 'new-group') beginName('group');
+      if (action === 'github') { closeMenu(true); win.open('https://github.com/persomLing/unk-ai', '_blank', 'noopener,noreferrer'); }
+      if (action === 'organize') selectGroup('none');
       if (action === 'new-in-group') void run(() => onNew(menu.id === 'none' ? null : menu.id));
       if (action === 'select-many') selectMany(menu.kind === 'chat' ? [menu.id!] : []);
       if (action === 'undo-last-delete') void restoreDeleted();
-      if (action === 'select-group') { clearQuery(); state.view = 'groups'; state.collapsed.delete(menu.id!); selectMany(projection().all.filter(entry => entry.group === menu.id).map(entry => entry.id)); }
+      if (action === 'select-group') selectGroup(menu.id!);
       if (menu.kind === 'group' && (action === 'move-group-up' || action === 'move-group-down')) {
         void saveGroupOrder(() => organization.moveGroup(menu.id!, action === 'move-group-up' ? 'up' : 'down'), menu.focusKey);
       }
@@ -499,7 +609,13 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (button.hasAttribute('data-move-to')) { const menu = state.menu; void move(menu!.kind === 'chat' ? [menu!.id!] : [...state.selected], button.dataset.moveTo!); return; }
     if (state.menu) { closeMenu(); return; }
     if (button.hasAttribute('data-new-in-group')) { void run(() => onNew(button.dataset.newInGroup === 'none' ? null : button.dataset.newInGroup!)); return; }
-    if (button.hasAttribute('data-collapse-bookmarks')) { state.bookmarksOpen = !state.bookmarksOpen; render(); return; }
+    if (button.hasAttribute('data-recent-chat')) { openChat(button.dataset.recentChat!); return; }
+    if (button.hasAttribute('data-collapse-bookmarks')) {
+      if (state.query.trim()) searchBookmarksOpen = !searchBookmarksOpen;
+      else state.bookmarksOpen = !state.bookmarksOpen;
+      render();
+      return;
+    }
     if (button.hasAttribute('data-history-hit')) {
       const hit = hits[Number(button.dataset.historyHit)];
       if (hit && !blocked()) void onLocateMessage?.(hit.conversationId, hit.messageId);
@@ -517,8 +633,16 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       if (item && onRemoveBookmark) void run(() => onRemoveBookmark(item));
       return;
     }
-    if (button.hasAttribute('data-collapse')) { const id = button.dataset.collapse!; state.collapsed.has(id) ? state.collapsed.delete(id) : state.collapsed.add(id); render(); remember(); return; }
-    if (button.hasAttribute('data-open-chat')) { const id = button.dataset.openChat!; if (state.multi) { state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id); render(); } else void run(() => onOpen(id)); return; }
+    if (button.hasAttribute('data-collapse')) {
+      const id = button.dataset.collapse!;
+      const collapsed = state.query.trim() ? searchCollapsed : state.collapsed;
+      collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
+      if (!state.query.trim()) remember();
+      if (event.detail === 2 && id !== 'none' && !state.multi && (event.target as Element).closest('.ho-group-name')) beginName('group', id);
+      else render();
+      return;
+    }
+    if (button.hasAttribute('data-open-chat')) { const id = button.dataset.openChat!; if (state.multi) { state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id); render(); } else openChat(id); return; }
     if (button.hasAttribute('data-batch-move')) { showMenu('selection', null, button); state.menu!.page = 'move'; renderOverlay(); overlay!.querySelector('button')?.focus(); return; }
     if (button.hasAttribute('data-batch-delete')) { requestDelete('chats', [...state.selected]); return; }
     if (button.hasAttribute('data-undo')) void restoreDeleted();
@@ -539,14 +663,53 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (state.working || state.form) return;
     const node = event.target as HTMLInputElement;
     if (node.hasAttribute('data-select-chat')) { node.checked ? state.selected.add(node.dataset.selectChat!) : state.selected.delete(node.dataset.selectChat!); render(); }
-    if (node.hasAttribute('data-select-group')) { const id = node.dataset.selectGroup!; projection().filtered.filter(entry => entry.group === id).forEach(entry => node.checked ? state.selected.add(entry.id) : state.selected.delete(entry.id)); state.collapsed.delete(id); render(); }
+    if (node.hasAttribute('data-select-group')) { const id = node.dataset.selectGroup!; projection().filtered.filter(entry => entry.group === id).forEach(entry => node.checked ? state.selected.add(entry.id) : state.selected.delete(entry.id)); (state.query.trim() ? searchCollapsed : state.collapsed).delete(id); render(); }
   }, { signal });
   drawer.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.target === selectView && ['ArrowDown', 'ArrowUp'].includes(event.key) && !state.menu) { event.preventDefault(); showMenu('view', null, selectView); return; }
-    if (event.key === 'Escape' && (state.menu || state.form || state.multi || state.working)) {
+    const target = event.target as HTMLElement;
+    if (event.key === 'Escape' && (state.drag || state.working)) {
       event.preventDefault(); event.stopPropagation();
-      if (state.working) return;
+      if (state.drag) pressDrag.cancel();
+      return;
+    }
+    if (!state.menu && !state.form && !state.drag && !state.working && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (event.key === '/' && !target.matches('input,textarea,[contenteditable]')) {
+        event.preventDefault(); input.focus(); input.select(); return;
+      }
+      if (event.key === 'Escape' && state.query) {
+        event.preventDefault(); event.stopPropagation();
+        clearQuery(); render(); input.focus(); return;
+      }
+      if (target.hasAttribute('data-set-view') && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        const view = event.key === 'ArrowLeft' ? 'groups' : 'all';
+        const next = selectView.querySelector<HTMLButtonElement>('[data-set-view="' + view + '"]');
+        next?.focus(); next?.click(); return;
+      }
+      if (event.key === 'F2' && !state.multi) {
+        const row = target.closest<HTMLElement>('[data-context-kind]');
+        const id = row?.dataset.contextId;
+        if (id && id !== 'none') {
+          event.preventDefault();
+          beginName(row?.dataset.contextKind === 'group' ? 'group' : 'chat', id); return;
+        }
+      }
+      if (!state.multi && (target === input || target.matches('.ho-open')) &&
+          (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (target === input && event.key === 'Enter'))) {
+        const rows = [...list.querySelectorAll<HTMLButtonElement>('.ho-open:not(:disabled)')];
+        if (!rows.length) return;
+        event.preventDefault();
+        if (event.key === 'Enter') { rows[0]?.click(); return; }
+        const index = target === input ? (event.key === 'ArrowDown' ? -1 : rows.length) : rows.indexOf(target as HTMLButtonElement);
+        const next = rows[index + (event.key === 'ArrowDown' ? 1 : -1)];
+        if (next) { next.focus({ preventScroll: true }); next.scrollIntoView({ block: 'nearest' }); }
+        else input.focus();
+        return;
+      }
+    }
+    if (event.key === 'Escape' && (state.menu || state.form || state.multi)) {
+      event.preventDefault(); event.stopPropagation();
       if (state.menu) closeMenu(true); else if (state.form) { cancelName(); } else exitSelection(); return;
     }
     if (event.key === 'Enter' && (event.target as Element).matches('[data-name-input]')) { event.preventDefault(); void saveName(); return; }
@@ -605,17 +768,19 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     } else {
       if (state.drag.target !== target) {
         clearTimeout(expandTimer!); state.drag.target = target;
-        if (target && state.view === 'groups' && state.collapsed.has(target)) expandTimer = setTimeout(() => {
+        if (target && state.view === 'groups' && (state.query.trim() ? searchCollapsed : state.collapsed).has(target)) expandTimer = setTimeout(() => {
           if (!state.drag || state.drag.target !== target) return;
-          state.collapsed.delete(target); render(); updateDrag(dragPoint!);
+          (state.query.trim() ? searchCollapsed : state.collapsed).delete(target); render(); updateDrag(dragPoint!);
         }, 600);
       }
       drawer.querySelectorAll<HTMLElement>('[data-drop-group]').forEach(node => node.classList.toggle('is-drop', node.dataset.dropGroup === target));
       hint = target ? `松开移至“${groupName(target as string)}”` : '拖到分组，Esc 取消';
     }
     if (ghost) {
-      ghost.style.left = Math.max(8, Math.min(point.x - bounds.left + 12, drawer.clientWidth - ghost.offsetWidth - 8)) + 'px';
-      ghost.style.top = Math.max(8, Math.min(point.y - bounds.top + 17, drawer.clientHeight - ghost.offsetHeight - 8)) + 'px';
+      const box = ghost.getBoundingClientRect();
+      const x = Math.max(8, Math.min(point.x - bounds.left + 12, bounds.width - box.width - 8));
+      const y = Math.max(8, Math.min(point.y - bounds.top + 17, bounds.height - box.height - 8));
+      ghost.style.transform = `translate(${x}px, ${y}px)`;
       const caption = ghost.querySelector('small')!;
       if (caption.textContent !== hint) caption.textContent = hint;
     }
@@ -629,7 +794,11 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     }
     scrollFrame = win.requestAnimationFrame(autoScroll);
   }
-  function clearDrag() { clearTimeout(expandTimer!); win.cancelAnimationFrame(scrollFrame!); scrollFrame = null; state.drag = null; dragPoint = null; }
+  function clearDrag() {
+    drawer.querySelectorAll('.is-drop, .is-drag-source, .is-drop-before, .is-drop-after').forEach(node =>
+      node.classList.remove('is-drop', 'is-drag-source', 'is-drop-before', 'is-drop-after'));
+    clearTimeout(expandTimer!); win.cancelAnimationFrame(scrollFrame!); scrollFrame = null; state.drag = null; dragPoint = null;
+  }
   const pressDrag = installPressDrag(drawer, {
     canStart: kind => !blocked() && !state.form && !state.menu && !dialog.open && drawer.classList.contains('open') && (kind === 'chat' || canReorder()),
     start: ({ kind, id }, point) => {
@@ -659,8 +828,13 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
   return Object.freeze({
     update({ entries, activeId, query = '', snapshot }: HistoryProjectionInput) {
       if (disposed) return;
+      if (storage && state.entries !== entries) {
+        const pending = entries.filter(entry => entry.syncStatus === 'pending').length;
+        storage.toggleAttribute('data-pending', pending > 0);
+        storage.textContent = pending ? `${pending} 条待同步` : '本地保存';
+      }
       const refresh = state.query !== query || state.entries !== entries || state.activeId !== activeId;
-      state.entries = entries; state.activeId = activeId; state.query = query;
+      state.entries = entries; state.activeId = activeId; changeQuery(query);
       if (refresh) startSearch();
       if (snapshot) { state.loadError = ''; applyOrganization(snapshot, true); } else render();
     },
