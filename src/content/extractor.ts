@@ -4,7 +4,6 @@
   };
   if (root) root.__unkAiPageFigureIndex = index;
   const api = factory(index);
-  if (typeof module === "object" && module.exports) module.exports = api;
   // The worker reinjects this file for a fresh read. Replace an older loaded
   // implementation as well, so retrying after an extension update uses it.
   if (root) root.__unkAiExtractor = api;
