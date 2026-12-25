@@ -165,7 +165,7 @@ export function createWelcomeView(root: HTMLElement, { createCarousel = createTo
   const sky = root.ownerDocument?.querySelector?.('#welcome-sky') || root.querySelector('.welcome-sky')!;
   mountSky(sky);
   const cover = root.querySelector<HTMLElement>('.welcome-cover');
-  const snow = createSeasonalSnow(sky);
+  const snow = createSeasonalSnow(sky, Math.random, cover);
   const pixelDay = createPixelDayStage(cover);
   const globe = createInteractiveGlobe(root.querySelector<SVGSVGElement>('.atlas-planet'));
   const empty = root.querySelector<HTMLElement>('#welcome-topics-empty')!;

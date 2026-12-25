@@ -1,6 +1,7 @@
 @import "../styles/scrollbars.css";
 @import "../styles/interface.css";
 @import "./features/welcome/welcome.css";
+@import "./features/welcome/winter-cover.css";
 @import "./features/messages/conversation-motion.css";
 
 * { box-sizing: border-box; }

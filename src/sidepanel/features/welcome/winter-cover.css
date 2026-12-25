@@ -1,0 +1,227 @@
+/* All controls disappear with the artwork, including from keyboard navigation. */
+.welcome-seasonal-art, .winter-snow-choice { display: none; }
+.seasonal-snow-canvas, .winter-cover-snow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+:root[data-seasonal="winter-spring"] :is(.atlas-planet, .welcome-star) { display: none; }
+:root[data-seasonal="winter-spring"] .welcome-cover::before { content: none; }
+:root[data-seasonal="winter-spring"] .conversation-stage:has(.welcome:not([hidden]))::before { opacity: 0; }
+:root[data-seasonal="winter-spring"] .welcome-sky {
+  background:
+    radial-gradient(ellipse 68% 47% at 76% 22%, color-mix(in srgb, var(--seasonal-gold) 10%, transparent), transparent 76%),
+    radial-gradient(ellipse 60% 33% at 17% 80%, color-mix(in srgb, var(--teal) 6%, transparent), transparent 82%);
+}
+.seasonal-snow-canvas {
+  mask-image: linear-gradient(transparent, #000 14%, #000 93%, #000b);
+}
+:root[data-seasonal="winter-spring"] .welcome-cover.atlas-cover {
+  min-block-size: clamp(158px, 35cqi, 212px);
+  padding: clamp(15px, 4.5cqi, 28px);
+}
+:root[data-seasonal="winter-spring"] .welcome-cover-copy {
+  z-index: 2;
+  width: 61%;
+  pointer-events: none;
+}
+:root[data-seasonal="winter-spring"] .welcome-cover h1 {
+  font-size: clamp(16px, 6.5cqi, 32px);
+  text-wrap: wrap;
+  margin-bottom: 8px;
+}
+:root[data-seasonal="winter-spring"] .welcome-cover p {
+  font-size: clamp(12px, 3.2cqi, 14px);
+  max-width: 100%;
+  word-break: normal;
+  text-wrap: balance;
+}
+:root[data-seasonal="winter-spring"] .welcome-wordmark { margin-bottom: 12px; white-space: nowrap; }
+:root[data-seasonal="winter-spring"] .welcome-seasonal-art {
+  --eave-size: min(145cqh, 60cqw);
+  --branch-size: min(145cqh, 49cqw);
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  container-type: size;
+  isolation: isolate;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 48% 72% at 84% 80%, #ffdaa638, transparent 86%),
+    linear-gradient(174deg, #fffdf8, #faf7ef 48%, #e9eeec);
+}
+:root[data-theme="dark"] .welcome-seasonal-art {
+  background:
+    radial-gradient(ellipse 54% 90% at 90% 92%, #75484945, transparent 93%),
+    linear-gradient(163deg, #212837, #24212a 55%, #302937);
+}
+.welcome-seasonal-art::before, .welcome-seasonal-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #355461;
+}
+.welcome-seasonal-art::before {
+  opacity: .048;
+  mask: url("../../../styles/paper-grain.svg") 0 0 / 130px repeat;
+}
+.welcome-seasonal-art::after {
+  z-index: -1;
+  opacity: .29;
+  mask: url("./winter-ridges.svg") bottom / 100% min(48%, 21cqw) no-repeat;
+}
+:root[data-theme="dark"] .welcome-seasonal-art::before { background: #dee7f6; opacity: .044; }
+:root[data-theme="dark"] .welcome-seasonal-art::after { background: #a8b9ce; opacity: .26; }
+.welcome-seasonal-art button, :root[data-seasonal="winter-spring"] .winter-snow-choice {
+  appearance: none;
+  pointer-events: auto;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: var(--control-transition);
+}
+:root[data-seasonal="winter-spring"] .winter-snow-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  min-height: 25px;
+  margin-inline-start: 3px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--teal) 26%, transparent);
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  font: 500 11px/1.4 var(--body-font, system-ui);
+  letter-spacing: .04em;
+  white-space: nowrap;
+  color: var(--teal-dark);
+}
+:root[data-seasonal="winter-spring"] .winter-snow-choice:disabled { color: var(--muted); cursor: default; }
+.winter-eaves, .welcome-seasonal-art .winter-plum, .winter-petals {
+  position: absolute;
+  top: 0;
+  background-position: right top;
+  background-repeat: no-repeat;
+}
+.winter-eaves {
+  width: var(--eave-size);
+  aspect-ratio: 4 / 3;
+  right: 0;
+  background-image: url("../../../styles/winter-eaves-light.jpg");
+  background-size: 100% auto;
+  mix-blend-mode: multiply;
+}
+:root[data-theme="dark"] .winter-eaves {
+  background-image: url("../../../styles/winter-eaves-dark.jpg");
+  mix-blend-mode: screen;
+}
+/* The daytime lantern is round, the night lantern is long. Dim just the
+   painted light source in the night plate, retaining the colour of the roof. */
+:root[data-theme="dark"] .winter-eaves::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: inherit;
+  mask-image: radial-gradient(ellipse 15% 25% at 71.4% 60%, #000 52%, transparent);
+  filter: brightness(.24) sepia(.7) saturate(2.5) hue-rotate(-30deg);
+  opacity: 0;
+  transition: opacity var(--motion-panel) var(--ease-out);
+}
+:root[data-theme="dark"] .winter-eaves:has([aria-pressed="false"])::before { opacity: 1; }
+.welcome-seasonal-art .winter-lantern {
+  position: absolute;
+  left: 70.4%;
+  top: 51%;
+  translate: -50% -50%;
+  width: 20%;
+  min-width: 34px;
+  height: 32%;
+  min-height: 38px;
+  border-radius: 50%;
+}
+:root[data-theme="dark"] .winter-lantern { left: 71.4%; top: 60%; height: 36%; }
+.winter-lantern::before, .winter-lantern::after {
+  content: "";
+  position: absolute;
+  inset: -52%;
+  border-radius: 50%;
+  pointer-events: none;
+  transition: opacity var(--motion-panel) var(--ease-out);
+}
+.winter-lantern::before {
+  background: radial-gradient(ellipse 22% 17% at 50% 46%, #ac302fbb, #ab292961 55%, transparent 75%);
+}
+.winter-lantern::after {
+  background: radial-gradient(ellipse at 50% 46%, #fffad8 1%, #ffdf7baa 11%, #ffac3a57 27%, transparent 64%);
+  opacity: 0;
+}
+:root[data-theme="dark"] .winter-lantern::before { content: none; }
+.winter-lantern[aria-pressed="true"]::before { opacity: 0; }
+.winter-lantern[aria-pressed="true"]::after { opacity: 1; }
+.welcome-seasonal-art .winter-plum, .winter-petals {
+  right: calc(var(--eave-size) * .44);
+  width: calc(var(--branch-size) * .5);
+  height: calc(var(--branch-size) * .7);
+}
+.welcome-seasonal-art .winter-plum {
+  background-image: url("../../../styles/winter-plum-light.jpg");
+  background-size: 200% auto;
+  transform-origin: 96% 0;
+  mix-blend-mode: multiply;
+  border-radius: 34% 0 30% 40%;
+}
+:root[data-theme="dark"] .winter-plum {
+  background-image: url("../../../styles/winter-plum-dark.jpg");
+  mix-blend-mode: screen;
+}
+.winter-petals i {
+  position: absolute;
+  width: 7px;
+  height: 5px;
+  border-radius: 80% 18% 65% 30%;
+  background: linear-gradient(45deg, #b93944, #f48b86 60%, #ffd7cb);
+}
+.winter-petals .winter-powder {
+  width: 4px;
+  height: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 2px 1px 2px #bcc8d9aa;
+}
+.welcome-seasonal-art button:focus-visible, .winter-snow-choice:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: -2px;
+}
+:root[data-theme="dark"] .welcome-seasonal-art button:focus-visible { outline-color: #ffda92; }
+@media (hover: hover) {
+  :root[data-seasonal="winter-spring"] .winter-snow-choice:hover:not(:disabled) { border-color: var(--teal); }
+  :root[data-seasonal="winter-spring"] .welcome-card:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--seasonal-gold) 52%, var(--line));
+    box-shadow: var(--shadow-sm), 0 0 0 1px color-mix(in srgb, var(--seasonal-gold) 18%, transparent);
+  }
+  .winter-plum:hover { filter: saturate(1.4); }
+  .winter-lantern:hover { box-shadow: 0 0 15px #ecac5661; }
+}
+@media (max-height: 680px) {
+  :root[data-seasonal="winter-spring"] .welcome-cover.atlas-cover { min-block-size: 132px; padding-block: 12px; }
+  :root[data-seasonal="winter-spring"] .welcome-wordmark { margin-bottom: 6px; }
+}
+@container (max-width: 340px) {
+  :root[data-seasonal="winter-spring"] .welcome-cover p { max-width: 9.4em; text-wrap: pretty; }
+}
+@container (max-width: 325px) {
+  :root[data-seasonal="winter-spring"] .welcome-wordmark { gap: 4px; font-size: 10px; letter-spacing: .04em; }
+  :root[data-seasonal="winter-spring"] .winter-snow-choice { padding-inline: 6px; }
+  :root[data-seasonal="winter-spring"] .welcome-cover.atlas-cover { padding-inline: 12px; }
+}
+@container (max-width: 275px) {
+  :root[data-seasonal="winter-spring"] .winter-snow-choice svg { display: none; }
+  :root[data-seasonal="winter-spring"] .welcome-cover h1 { font-size: clamp(15px, 6.3cqi, 17.3px); }
+}
+@media (forced-colors: active) {
+  :root[data-seasonal="winter-spring"] :is(.welcome-seasonal-art, .winter-snow-choice) { display: none; }
+}

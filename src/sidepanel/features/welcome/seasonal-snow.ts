@@ -1,126 +1,80 @@
-type SnowFlakeKind = 'soft' | 'crystal';
-
-interface SnowFlake {
-  x: number;
-  y: number;
-  size: number;
-  vy: number;
-  vx: number;
-  swayAmp: number;
-  swayFreq: number;
-  swayPhase: number;
-  angle: number;
-  spin: number;
-  alpha: number;
-  kind: SnowFlakeKind;
-}
+import { allowsMotion } from '../../core/motion.ts';
+import { createWinterCover } from './winter-cover.ts';
+import { advanceFlake, createFlake, snowBrushes, snowCount } from './winter-flakes.ts';
+import type { SnowFlake, SnowLevel, SnowPointer } from './winter-flakes.ts';
 
 export interface SeasonalSnowController {
   setActive(next: boolean): void;
   dispose(): void;
 }
 
-const SEASONAL_KEY = 'winter-spring';
 const PILE_STEP = 2;
 const MAX_PILE_HEIGHT = 18;
-const TARGET_FLAKES = 64;
+const FRAME_MS = 1000 / 30;
 
-function createFlake(width: number, height: number, spawnAtTop: boolean, random: () => number): SnowFlake {
-  const size = 1.6 + Math.pow(random(), 1.35) * 3.8;
-  const kind: SnowFlakeKind = random() < 0.55 ? 'crystal' : 'soft';
-  return {
-    x: random() * Math.max(width, 1),
-    y: spawnAtTop ? -(6 + random() * 32) : random() * Math.max(height, 1),
-    size,
-    vy: 18 + size * 7.5 + random() * 14,
-    vx: (random() - 0.5) * 14,
-    swayAmp: 8 + random() * 24,
-    swayFreq: 0.45 + random() * 1.15,
-    swayPhase: random() * Math.PI * 2,
-    angle: random() * Math.PI * 2,
-    spin: (random() - 0.5) * 1.6,
-    alpha: 0.45 + random() * 0.48,
-    kind,
-  };
+function fitCanvas(ctx: CanvasRenderingContext2D, width: number, height: number, dpr: number) {
+  const w = Math.round(width * dpr), h = Math.round(height * dpr);
+  if (ctx.canvas.width !== w) ctx.canvas.width = w;
+  if (ctx.canvas.height !== h) ctx.canvas.height = h;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function drawCrystal(ctx: CanvasRenderingContext2D, radius: number): void {
-  const r = radius * 1.45;
-  ctx.beginPath();
-  for (let i = 0; i < 3; i += 1) {
-    const a = (i * Math.PI) / 3;
-    const dx = Math.cos(a) * r;
-    const dy = Math.sin(a) * r;
-    ctx.moveTo(-dx, -dy);
-    ctx.lineTo(dx, dy);
-  }
-  ctx.stroke();
-
-  if (radius >= 2.6) {
-    const branch = r * 0.42;
-    const tip = r * 0.62;
-    ctx.beginPath();
-    for (let i = 0; i < 6; i += 1) {
-      const a = (i * Math.PI) / 3;
-      const bx = Math.cos(a) * tip;
-      const by = Math.sin(a) * tip;
-      const a1 = a + 0.55;
-      const a2 = a - 0.55;
-      ctx.moveTo(bx + Math.cos(a1) * branch, by + Math.sin(a1) * branch);
-      ctx.lineTo(bx, by);
-      ctx.lineTo(bx + Math.cos(a2) * branch, by + Math.sin(a2) * branch);
-    }
-    ctx.stroke();
-  }
-}
-
-export function createSeasonalSnow(container: Element | null | undefined, random = Math.random): SeasonalSnowController {
+export function createSeasonalSnow(
+  container: Element | null | undefined,
+  random = Math.random,
+  cover?: HTMLElement | null,
+): SeasonalSnowController {
   if (!container || typeof container.ownerDocument?.createElement !== 'function') {
     return { setActive() {}, dispose() {} };
   }
   const doc = container.ownerDocument;
   const win = doc.defaultView;
+  if (!win) return { setActive() {}, dispose() {} };
   const root = doc.documentElement;
-  if (!win || typeof win.requestAnimationFrame !== 'function') {
-    return { setActive() {}, dispose() {} };
-  }
-
+  const scope = new AbortController();
+  const { signal } = scope;
   const canvas = doc.createElement('canvas');
   canvas.className = 'seasonal-snow-canvas';
   canvas.setAttribute('aria-hidden', 'true');
   const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return { setActive() {}, dispose() {} };
-  }
+  const winter = createWinterCover(cover, () => sync(false));
+  const front = winter?.canvas.getContext('2d');
   container.append(canvas);
 
   const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-  let active = false;
-  let raf = 0;
-  let lastTime = 0;
-  let elapsed = 0;
-  let width = 0;
-  let height = 0;
-  let dpr = 1;
-  let flakes: SnowFlake[] = [];
+  const contrast = win.matchMedia?.('(forced-colors: active)');
+  let active = false, visible = false, dark = false;
+  let level: SnowLevel = 1;
+  let timer: number | undefined;
+  let lastTime = 0, elapsed = 0;
+  let width = 0, height = 0, coverWidth = 0, coverHeight = 0;
   let pile = new Float32Array(0);
-  let disposed = false;
-
-  function isSeasonalEnabled(): boolean {
-    return root.dataset.seasonal === SEASONAL_KEY;
-  }
-
-  function isDarkMode(): boolean {
-    return root.dataset.theme === 'dark';
-  }
+  const flakes: SnowFlake[] = [], foreground: SnowFlake[] = [];
+  let brushes: ReturnType<typeof snowBrushes> | undefined;
+  let pointer: SnowPointer | undefined;
+  let lastMove = -Infinity, lastInput = -Infinity;
+  let skyLeft = 0, skyTop = 0, coverLeft = 0, coverTop = 0;
+  let quiet = 1;
 
   function resize(): void {
     const rect = container!.getBoundingClientRect();
-    const nextWidth = Math.max(1, Math.round(rect.width));
-    const nextHeight = Math.max(1, Math.round(rect.height));
-    const nextDpr = Math.min(2, win!.devicePixelRatio || 1);
-    if (nextWidth === width && nextHeight === height && nextDpr === dpr) return;
-
+    skyLeft = rect.left;
+    skyTop = rect.top;
+    const nextWidth = Math.round(rect.width);
+    const nextHeight = Math.round(rect.height);
+    const dpr = Math.min(2, win!.devicePixelRatio || 1);
+    if (winter && front) {
+      const bounds = winter.canvas.getBoundingClientRect();
+      coverLeft = bounds.left;
+      coverTop = bounds.top;
+      coverWidth = Math.round(bounds.width);
+      coverHeight = Math.round(bounds.height);
+      winter.measure(bounds);
+      fitCanvas(front, coverWidth, coverHeight, dpr);
+    }
+    fitCanvas(ctx!, nextWidth, nextHeight, dpr);
+    if (!nextWidth || !nextHeight) return;
+    if (width === nextWidth && height === nextHeight) return;
     const prevPile = pile;
     const nextCols = Math.ceil(nextWidth / PILE_STEP) + 1;
     const nextPile = new Float32Array(nextCols);
@@ -143,20 +97,7 @@ export function createSeasonalSnow(container: Element | null | undefined, random
 
     width = nextWidth;
     height = nextHeight;
-    dpr = nextDpr;
     pile = nextPile;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    if (!flakes.length) {
-      flakes = Array.from({ length: TARGET_FLAKES }, () => createFlake(width, height, false, random));
-    } else {
-      for (const flake of flakes) {
-        if (flake.x > width) flake.x = random() * width;
-        if (flake.y > height) flake.y = random() * height;
-      }
-    }
   }
 
   function depositSnow(x: number, radius: number): void {
@@ -260,133 +201,139 @@ export function createSeasonalSnow(container: Element | null | undefined, random
     ctx!.restore();
   }
 
-  function renderFrame(dt: number): void {
-    elapsed += dt;
-    ctx!.clearRect(0, 0, width, height);
-    const dark = isDarkMode();
-    const gust = Math.sin(elapsed * 0.24) * 14 + Math.sin(elapsed * 0.67 + 1.3) * 7;
+  function populate(list: SnowFlake[], w: number, h: number) {
+    const count = snowCount(w, h, level);
+    if (list.length > count) list.length = count;
+    for (let i = 0; i < count; i++) {
+      const f = list[i];
+      if (!f || f.x > w + 9 || f.y > h) list[i] = createFlake(w, h, false, random);
+    }
+  }
 
-    for (let i = 0; i < flakes.length; i += 1) {
-      const flake = flakes[i]!;
-      const sway = Math.sin(elapsed * flake.swayFreq + flake.swayPhase) * flake.swayAmp;
-      flake.x += (flake.vx + gust * (0.45 + flake.size * 0.1) + sway * 0.32) * dt;
-      flake.y += flake.vy * dt;
-      flake.angle += flake.spin * dt;
-
-      if (flake.x < -12) flake.x = width + 10;
-      else if (flake.x > width + 12) flake.x = -10;
-
-      const col = Math.max(0, Math.min(pile.length - 1, Math.round(flake.x / PILE_STEP)));
-      const floorY = height - (pile[col] || 0);
-
-      if (flake.y >= floorY) {
-        depositSnow(flake.x, flake.size);
-        flakes[i] = createFlake(width, height, true, random);
-        continue;
-      }
-
-      ctx!.save();
-      ctx!.translate(flake.x, flake.y);
-      ctx!.globalAlpha = flake.alpha;
-
-      if (flake.kind === 'crystal') {
-        ctx!.rotate(flake.angle);
-        ctx!.strokeStyle = dark ? '#f4eceb' : '#9eb4c4';
-        ctx!.lineWidth = Math.max(0.85, flake.size * 0.28);
-        ctx!.lineCap = 'round';
-        drawCrystal(ctx!, flake.size);
-      } else {
-        const g = ctx!.createRadialGradient(0, 0, 0, 0, 0, flake.size * 1.15);
-        if (dark) {
-          g.addColorStop(0, 'rgba(255, 250, 249, 0.95)');
-          g.addColorStop(0.65, 'rgba(238, 224, 224, 0.52)');
-          g.addColorStop(1, 'rgba(238, 224, 224, 0)');
-        } else {
-          g.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-          g.addColorStop(0.6, 'rgba(182, 200, 214, 0.54)');
-          g.addColorStop(1, 'rgba(182, 200, 214, 0)');
+  function renderLayer(
+    paint: CanvasRenderingContext2D, list: SnowFlake[], w: number, h: number,
+    dt: number, gust: number, cursor?: SnowPointer,
+  ) {
+    const onCover = paint === front;
+    paint.clearRect(0, 0, w, h);
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i]!;
+      if (dt) {
+        const prevY = f.y;
+        advanceFlake(f, w, elapsed, dt, gust, cursor);
+        if (onCover) {
+          if (f.y > h + 7 || (f.shape !== 'blur' && winter?.land(f.x, prevY, f.y))) {
+            list[i] = createFlake(w, h, true, random);
+            continue;
+          }
+        } else if (f.y >= h - (pile[Math.round(f.x / PILE_STEP)] ?? 0)) {
+          depositSnow(f.x, f.size);
+          list[i] = createFlake(w, h, true, random);
+          continue;
         }
-        ctx!.fillStyle = g;
-        ctx!.beginPath();
-        ctx!.arc(0, 0, flake.size * 1.15, 0, Math.PI * 2);
-        ctx!.fill();
       }
-      ctx!.restore();
+      // Keep the title and the snow control clear even during a flurry.
+      const fade = onCover ? Math.min(1, (f.x / w - .46) * 6) : 1;
+      if (fade <= 0) continue;
+      paint.globalAlpha = f.alpha * quiet * fade;
+      const r = f.size, sprite = brushes![f.shape];
+      if (f.shape === 'crystal') {
+        paint.save();
+        paint.translate(f.x, f.y);
+        paint.rotate(f.angle);
+        paint.drawImage(sprite, -r, -r, 2 * r, 2 * r);
+        paint.restore();
+      } else {
+        paint.drawImage(sprite, f.x - r, f.y - r, 2 * r, 2 * r);
+      }
     }
+    paint.globalAlpha = 1;
+  }
 
-    settlePile(dt);
+  function renderFrame(dt: number, now: number) {
+    const step = dt * (level === 2 ? 1.18 : 1);
+    elapsed += step;
+    const gust = Math.sin(elapsed * .34) * 11 + Math.sin(elapsed * .86 + 1.3) * 6;
+    const cursor = now - lastMove < 320 ? pointer : undefined;
+    quiet += ((now - lastInput < 1250 ? .28 : 1) - quiet) * Math.min(1, dt * 5);
+    renderLayer(ctx!, flakes, width, height, step, gust,
+      cursor && { x: cursor.x - skyLeft, y: cursor.y - skyTop });
+    if (dt) settlePile(dt);
     drawPile(dark);
+    if (front && coverWidth && coverHeight) {
+      renderLayer(front, foreground, coverWidth, coverHeight, step, gust,
+        cursor && { x: cursor.x - coverLeft, y: cursor.y - coverTop });
+      winter?.drawSnow(front, dt);
+    }
   }
 
-  function tick(now: number): void {
-    raf = 0;
-    if (!shouldRun()) return;
-    const dt = lastTime ? Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000)) : 0.016;
+  function tick() {
+    timer = undefined;
+    if (!visible || !level || signal.aborted || doc.hidden) return;
+    const now = win!.performance.now();
+    renderFrame(Math.min(.08, (now - lastTime) / 1000), now);
     lastTime = now;
-    renderFrame(dt);
-    raf = win!.requestAnimationFrame(tick);
+    timer = win!.setTimeout(tick, FRAME_MS);
   }
 
-  function shouldRun(): boolean {
-    return !disposed && active && isSeasonalEnabled() && !doc.hidden && !reduced?.matches;
-  }
-
-  function stop(clear = false): void {
-    if (raf) {
-      win!.cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    lastTime = 0;
-    if (clear) {
-      ctx!.clearRect(0, 0, width, height);
-      pile.fill(0);
-    }
-  }
-
-  function sync(): void {
-    const enabled = isSeasonalEnabled();
-    canvas.hidden = !enabled;
-    if (!shouldRun()) {
-      stop(!enabled);
+  function sync(measure = true) {
+    if (signal.aborted) return;
+    if (timer !== undefined) win!.clearTimeout(timer);
+    timer = undefined;
+    visible = active && !doc.hidden && root.dataset.seasonal === 'winter-spring' && !contrast?.matches;
+    canvas.hidden = !visible;
+    const night = root.dataset.theme === 'dark';
+    const still = !!reduced?.matches || !allowsMotion(canvas) || !ctx;
+    level = winter?.sync(visible, night, still) ?? (still ? 0 : 1);
+    if (!visible || !ctx) {
+      pointer = undefined;
+      front?.clearRect(0, 0, coverWidth, coverHeight);
       return;
     }
-    resize();
-    if (!raf) {
-      lastTime = 0;
-      raf = win!.requestAnimationFrame(tick);
-    }
+    if (!brushes || dark !== night) brushes = snowBrushes(doc, night);
+    dark = night;
+    if (measure) resize();
+    if (!canvas.width || !canvas.height) return;
+    populate(flakes, width, height);
+    populate(foreground, coverWidth, coverHeight);
+    lastTime = win!.performance.now();
+    if (!level) quiet = 1;
+    renderFrame(0, lastTime);
+    if (level) timer = win!.setTimeout(tick, FRAME_MS);
   }
 
-  const attrObserver = typeof MutationObserver === 'function'
-    ? new MutationObserver(() => sync())
-    : null;
-  attrObserver?.observe(root, { attributes: true, attributeFilter: ['data-seasonal', 'data-theme'] });
-
-  const resizeObserver = typeof ResizeObserver === 'function'
-    ? new ResizeObserver(() => {
-      if (shouldRun()) resize();
-    })
-    : null;
-  resizeObserver?.observe(container);
-
-  const onVisibility = () => sync();
-  const onReducedMotion = () => sync();
-  doc.addEventListener('visibilitychange', onVisibility);
-  reduced?.addEventListener?.('change', onReducedMotion);
+  const update = () => sync();
+  const attributes = new win.MutationObserver(update);
+  attributes.observe(root, { attributes: true, attributeFilter: ['data-seasonal', 'data-theme'] });
+  const sizes = new win.ResizeObserver(() => { if (visible) sync(); });
+  sizes.observe(container);
+  if (winter) sizes.observe(winter.canvas);
+  doc.addEventListener('visibilitychange', update, { signal });
+  reduced?.addEventListener('change', update, { signal });
+  contrast?.addEventListener('change', update, { signal });
+  container.parentElement?.addEventListener('pointermove', event => {
+    if (!visible || !level || event.pointerType === 'touch') return;
+    pointer = { x: event.clientX, y: event.clientY };
+    lastMove = win.performance.now();
+  }, { signal, passive: true });
+  doc.querySelector('#message-input')?.addEventListener('input', () => {
+    if (visible && level) lastInput = win.performance.now();
+  }, { signal });
   sync();
 
   return {
     setActive(next: boolean) {
-      active = Boolean(next);
+      if (next === active) return;
+      active = next;
       sync();
     },
     dispose() {
-      disposed = true;
-      stop(true);
-      attrObserver?.disconnect();
-      resizeObserver?.disconnect();
-      doc.removeEventListener('visibilitychange', onVisibility);
-      reduced?.removeEventListener?.('change', onReducedMotion);
+      scope.abort();
+      if (timer !== undefined) win.clearTimeout(timer);
+      attributes.disconnect();
+      sizes.disconnect();
+      winter?.dispose();
+      front?.clearRect(0, 0, coverWidth, coverHeight);
       canvas.remove();
     },
   };
