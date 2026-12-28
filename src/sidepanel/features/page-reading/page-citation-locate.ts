@@ -159,7 +159,7 @@ export function decoratePageCitations(container: Element | DocumentFragment | nu
   }
 }
 
-function sourceForAssistantMessage(conversation: Conversation | null | undefined, messageId: string): PageSource | PageContext | null | undefined {
+function sourceForAssistantMessage(conversation: Conversation | null | undefined, messageId: string): PageSource | null {
   const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
   const index = messages.findIndex(item => item?.id === messageId);
   if (index > 0) {
@@ -171,8 +171,9 @@ function sourceForAssistantMessage(conversation: Conversation | null | undefined
       }
     }
   }
-  if (messages[index]?.pageSource?.url) return messages[index]!.pageSource;
-  return conversation?.pageContext?.url ? conversation.pageContext : null;
+  const source = messages[index]?.pageSource;
+  if (source?.url) return source;
+  return null;
 }
 
 /**
@@ -196,30 +197,46 @@ export function createPageCitationNavigator({
   async function handleClick(event: Event): Promise<void> {
     if (disposed) return;
     const button = (event.target as Element | null)?.closest?.<HTMLButtonElement>('button[data-page-citation]');
-    if (!button || !root?.contains?.(button)) return;
+    if (!button || !root?.contains?.(button) || button.dataset.action === 'review-citation') return;
     event.preventDefault();
-    if (inFlight) return;
+    await locate(button);
+  }
+
+  async function locate(button: HTMLButtonElement): Promise<void> {
+    if (inFlight || disposed || !root?.contains(button)) return;
 
     const kind = button.dataset.pageCitation;
     const messageId = button.closest<HTMLElement>('[data-message-id]')?.dataset?.messageId || '';
     const conversation = getConversation?.();
-    const source = sourceForAssistantMessage(conversation, messageId);
-    const expectedUrl = source?.url || '';
-    if (!expectedUrl) {
+    const ownerId = conversation?.id;
+    const available = (source: PageSource | null) => source?.url && !source.unavailable
+      && source.bodyStatus !== 'unavailable' && source.readStatus !== 'search-summary';
+    const bound = sourceForAssistantMessage(conversation, messageId);
+    if (!bound || !available(bound)) {
       onNotice('当前回答未绑定可定位的来源页面。');
       return;
     }
+    const { url: expectedUrl, tabId, documentId, capturedAt } = bound;
 
+    const current = () => {
+      const owner = getConversation?.();
+      const now = sourceForAssistantMessage(owner, messageId);
+      return !disposed && root?.contains(button) && owner?.id === ownerId && now?.url === expectedUrl
+        && available(now) && now.tabId === tabId && now.documentId === documentId && now.capturedAt === capturedAt;
+    };
+    const bounded = <T>(promise: Promise<T>) => awaitWithTimeout(promise, { timeoutMs, message: '定位原文超时，请检查原页面。' });
     inFlight = true;
     try {
-      let tab = await queryActiveTab();
+      let tab = await bounded(queryActiveTab());
+      if (!current()) return;
       const matchesUrl = Boolean(tab?.id && normalizePageUrl(tab.url) === normalizePageUrl(expectedUrl));
-      const matchesTabId = !Number.isInteger(source?.tabId) || tab?.id === source!.tabId;
+      const matchesTabId = !Number.isInteger(tabId) || tab?.id === tabId;
       let sameOriginalTab = matchesUrl && matchesTabId;
       let opened = false;
       if (!sameOriginalTab) {
         if (typeof openOrFocusTab === 'function') {
-          const switched = await openOrFocusTab({ url: expectedUrl, tabId: source?.tabId });
+          const switched = await bounded(openOrFocusTab({ url: expectedUrl, tabId }));
+          if (!current()) return;
           const nextTab = switched?.tab || null;
           if (!nextTab?.id || normalizePageUrl(nextTab.url) !== normalizePageUrl(expectedUrl)) {
             onNotice('无法切换到原来源标签页，请手动打开原页面后再试。');
@@ -242,9 +259,9 @@ export function createPageCitationNavigator({
         if (!Number.isInteger(pageNum) || pageNum < 1) return;
         const currentBase = String(tab!.url || '').replace(/#.*$/, '');
         const baseUrl = String(tab!.url || expectedUrl).replace(/#.*$/, '');
-        await updateTab(tab!.id!, { url: `${baseUrl}#page=${pageNum}` });
-        if (currentBase === baseUrl && typeof reloadTab === 'function') {
-          await reloadTab(tab!.id!);
+        await bounded(updateTab(tab!.id!, { url: `${baseUrl}#page=${pageNum}` }));
+        if (current() && currentBase === baseUrl && typeof reloadTab === 'function') {
+          await bounded(reloadTab(tab!.id!));
         }
         return;
       }
@@ -255,7 +272,7 @@ export function createPageCitationNavigator({
             type: 'LOCATE_PAGE_ANCHOR',
             tabId: tab!.id,
             expectedUrl: tab!.url,
-            ...(sameOriginalTab && source?.documentId ? { documentId: source.documentId } : {}),
+            ...(sameOriginalTab && documentId ? { documentId } : {}),
             ...(typeof accentRgb === 'string' && accentRgb ? { accentRgb } : {}),
             anchorId: button.dataset.anchorId || '',
             snippet: button.dataset.anchorSnippet || '',
@@ -263,7 +280,7 @@ export function createPageCitationNavigator({
           }),
           { timeoutMs, message: '定位网页原文超时，请重试。' },
         ) as LocateResponse | null | undefined;
-        if (result?.ok !== true) {
+        if (current() && result?.ok !== true) {
           if (opened && result?.reason === 'NOT_FOUND') {
             onNotice('已打开原页面，动态内容加载后可再次点击定位。');
             return;
@@ -275,7 +292,7 @@ export function createPageCitationNavigator({
         }
       }
     } catch (error) {
-      onNotice((error as Error)?.message || '定位原文失败，请重试。', 'error');
+      if (current()) onNotice((error as Error)?.message || '定位原文失败，请重试。', 'error');
     } finally {
       inFlight = false;
     }
@@ -284,6 +301,7 @@ export function createPageCitationNavigator({
   root?.addEventListener?.('click', handleClick);
 
   return Object.freeze({
+    locate,
     dispose() {
       disposed = true;
       root?.removeEventListener?.('click', handleClick);

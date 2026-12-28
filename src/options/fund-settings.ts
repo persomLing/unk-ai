@@ -31,6 +31,25 @@ export function installFundSettings(document: Document = globalThis.document) {
   let disposed = false;
   let testController: AbortController | null = null;
   let busy = false;
+  let baseline: ReturnType<typeof currentDraft> | undefined;
+  const saveMode = section.querySelector('#fund-save-mode');
+  const keyLabel = section.querySelector('label[for="fund-api-key"]');
+  const endpointLabel = section.querySelector('label[for="fund-endpoint"]');
+  const summary = section.querySelector('details summary');
+
+  function showChanges() {
+    if (!baseline || disposed) return;
+    const draft = currentDraft();
+    const keyChanged = draft.apiKey !== baseline.apiKey;
+    const endpointChanged = draft.endpoint !== baseline.endpoint;
+    keyLabel?.toggleAttribute('data-setting-modified', keyChanged);
+    endpointLabel?.toggleAttribute('data-setting-modified', endpointChanged);
+    summary?.toggleAttribute('data-setting-modified', endpointChanged);
+    if (saveMode) {
+      saveMode.textContent = keyChanged || endpointChanged ? '有修改 · 请单独保存' : '单独保存 · 只读工具';
+      saveMode.toggleAttribute('data-setting-modified', keyChanged || endpointChanged);
+    }
+  }
 
   function setFeedback(text: string, kind = '') {
     if (disposed || !feedback) return;
@@ -65,6 +84,8 @@ export function installFundSettings(document: Document = globalThis.document) {
     if (disposed) return;
     if (apiKeyInput) apiKeyInput.value = ownConfig.apiKey || '';
     if (endpointInput) endpointInput.value = ownConfig.endpoint || DEFAULT_YINGMI_ENDPOINT;
+    baseline = currentDraft();
+    showChanges();
     await refreshSummary(effectiveConfig);
     if (!hasFundModeApiKey(effectiveConfig)) {
       const syncedConfig = await syncFundModeWithAccount();
@@ -93,7 +114,11 @@ export function installFundSettings(document: Document = globalThis.document) {
   const onSave = async () => {
     if (busy || disposed) return;
     try {
-      const saved = await saveFundModeConfig(currentDraft());
+      const submitted = currentDraft();
+      const saved = await saveFundModeConfig(submitted);
+      if (disposed) return;
+      baseline = submitted;
+      showChanges();
       await refreshSummary(saved);
       const own = await loadOwnFundModeConfig();
       if (hasFundModeApiKey(own)) {
@@ -183,6 +208,8 @@ export function installFundSettings(document: Document = globalThis.document) {
     setFeedback('已清空本地工具清单与今日市场温度缓存；下次进入基金模式时将重新同步。', 'success');
   };
 
+  apiKeyInput?.addEventListener('input', showChanges);
+  endpointInput?.addEventListener('input', showChanges);
   toggleKeyBtn?.addEventListener('click', onToggleKey);
   saveBtn?.addEventListener('click', onSave);
   testBtn?.addEventListener('click', onTest);
@@ -202,6 +229,8 @@ export function installFundSettings(document: Document = globalThis.document) {
     dispose() {
       disposed = true;
       testController?.abort();
+      apiKeyInput?.removeEventListener('input', showChanges);
+      endpointInput?.removeEventListener('input', showChanges);
       toggleKeyBtn?.removeEventListener('click', onToggleKey);
       saveBtn?.removeEventListener('click', onSave);
       testBtn?.removeEventListener('click', onTest);

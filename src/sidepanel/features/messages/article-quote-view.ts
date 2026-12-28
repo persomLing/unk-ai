@@ -38,6 +38,7 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
   const markers = new Map<string, HTMLButtonElement>();
   let quotes: Annotation[] = [];
   let ranges: QuoteRange[] = [];
+  let citations: Element[] = [];
   let expanded = false;
   let previousOwner: string | null = null;
   let rendered = '';
@@ -114,7 +115,9 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start! < 0 || end! <= start!
       || end! > snapshot.text.length || body.isConnected === false) return null;
     const boundary = (position: number): [Node, number] | null => {
-      const entry = snapshot.nodes.find(item => position >= item.start && position <= item.end);
+      const entry = snapshot.nodes.find(item => position === start
+        ? position >= item.start && position < item.end
+        : position > item.start && position <= item.end);
       return entry ? [entry.node, position - entry.start] : null;
     };
     const from = boundary(start!), to = boundary(end!);
@@ -145,6 +148,7 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
       const range = rangeFor(quote, body, snapshot);
       if (range) ranges.push({ quote, range, number: index + 1 });
     });
+    citations = [...snapshots.keys()].flatMap(body => [...body.querySelectorAll('[data-page-citation-decoration="true"]')]);
     try {
       registry?.delete(HIGHLIGHT_NAME);
       if (ranges.length && HighlightType && registry) registry.set(HIGHLIGHT_NAME, new HighlightType(...ranges.map(item => item.range)));
@@ -240,9 +244,12 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
   }
   function placeMarkers() {
     if (disposed) return;
-    const visible = new Set<string>(), occupied: { left: number; top: number }[] = [], bounds = viewport();
-    Object.assign(layer.style, { left: `${bounds.left}px`, top: `${bounds.top}px`,
-      width: `${Math.max(0, bounds.right - bounds.left)}px`, height: `${Math.max(0, bounds.bottom - bounds.top)}px` });
+    const bounds = viewport();
+    const visible = new Map<string, { quote: Annotation; number: number; left: number; top: number }>();
+    // The annotation layer floats above the answer. Reserve the inline controls
+    // at their current positions before writing any marker styles.
+    const occupied: ViewportRect[] = citations.map(node => node.getBoundingClientRect())
+      .filter(rect => rect.right > rect.left && rect.bottom > rect.top && inBounds(rect, bounds));
     for (const { quote, range, number } of ranges) {
       const clip = rangeBounds(range);
       const rect = rectsFor(range).filter(item => inBounds(item, clip)).at(-1);
@@ -250,14 +257,26 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
       const left = Math.min(clip.right - markerSize, Math.max(clip.left, rect.right + 2));
       const top = Math.min(clip.bottom - markerSize, Math.max(clip.top, rect.top - 12));
       const offsets: [number, number][] = [[0, 0], [0, -24], [24, 0], [-24, 0], [0, 24], [24, -24], [-24, -24], [24, 24], [-24, 24], [0, -48], [0, 48]];
-      const position = offsets.map(([x, y]) => ({ left: left + x, top: top + y })).find(candidate =>
-        candidate.left >= clip.left && candidate.left + markerSize <= clip.right
-        && candidate.top >= clip.top && candidate.top + markerSize <= clip.bottom
-        && occupied.every(previous => Math.abs(previous.left - candidate.left) >= markerSize
-          || Math.abs(previous.top - candidate.top) >= markerSize));
+      const box = (x: number, y: number) => ({ left: x, right: x + markerSize, top: y, bottom: y + markerSize });
+      const candidates = offsets.map(([x, y]) => box(left + x, top + y));
+      const adjacent = occupied.filter(item => inBounds(item, candidates[0]!));
+      if (adjacent.length) {
+        // Superscripting both markers can cover the previous line of a wrapped quotation.
+        const edge = adjacent.reduce((a, b) => a.right > b.right ? a : b);
+        const aligned = Math.min(clip.bottom - markerSize, Math.max(clip.top, (edge.top + edge.bottom - markerSize) / 2));
+        candidates.unshift(box(edge.right + 3, aligned));
+      }
+      const position = candidates.find(candidate =>
+        candidate.left >= clip.left && candidate.right <= clip.right
+        && candidate.top >= clip.top && candidate.bottom <= clip.bottom
+        && !occupied.some(item => inBounds(item, candidate)));
       if (!position) continue;
       occupied.push(position);
-      visible.add(quote.id);
+      visible.set(quote.id, { quote, number, left: position.left, top: position.top });
+    }
+    Object.assign(layer.style, { left: `${bounds.left}px`, top: `${bounds.top}px`,
+      width: `${Math.max(0, bounds.right - bounds.left)}px`, height: `${Math.max(0, bounds.bottom - bounds.top)}px` });
+    for (const { quote, number, left, top } of visible.values()) {
       let marker = markers.get(quote.id);
       if (!marker) {
         marker = element('button', 'article-quote-marker');
@@ -266,11 +285,13 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
         layer.append(marker);
         markers.set(quote.id, marker);
       }
-      marker.textContent = String(number);
-      marker.setAttribute('aria-label', `修改第 ${number} 条引用注释`);
-      marker.title = quote.comment || quote.text;
-      marker.style.left = `${position.left - bounds.left}px`;
-      marker.style.top = `${position.top - bounds.top}px`;
+      if (marker.textContent !== String(number)) {
+        marker.textContent = String(number);
+        marker.setAttribute('aria-label', `修改第 ${number} 条引用注释`);
+      }
+      if (marker.title !== (quote.comment || quote.text)) marker.title = quote.comment || quote.text;
+      marker.style.left = `${left - bounds.left}px`;
+      marker.style.top = `${top - bounds.top}px`;
     }
     for (const [id, marker] of markers) if (!visible.has(id)) { marker.remove(); markers.delete(id); }
   }
@@ -330,7 +351,7 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
   listen(view, 'resize', () => schedule(false));
   const observer = view?.MutationObserver ? new view.MutationObserver(() => schedule(true)) : null;
   observer?.observe(root, { childList: true, subtree: true, characterData: true, attributes: true,
-    attributeFilter: ['hidden', 'open'] });
+    attributeFilter: ['hidden', 'open', 'aria-expanded'] });
   const resizeObserver = view?.ResizeObserver ? new view.ResizeObserver(() => schedule(false)) : null;
   if (scrollContainer) resizeObserver?.observe(scrollContainer);
   resizeObserver?.observe(host);
@@ -344,6 +365,7 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
     removers.forEach(remove => remove());
     registry?.delete(HIGHLIGHT_NAME);
     ranges = [];
+    citations = [];
     markers.clear();
     layer.remove();
     host!.replaceChildren();

@@ -53,6 +53,7 @@ import { isMultiVideoTranscript, selectedVideoTranscript, videoTimestamp } from 
 import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
 import { safeDiagnostic } from '../../../utils/diagnostic-observer.ts';
 import { IMAGE_TURN_TIMEOUT_MS } from '../../../utils/image-generation-command.ts';
+import { beginIllustrationProgress } from '../illustration/image-progress.ts';
 import { createIllustrationScope, illustrationFailure, illustrationKey, illustrationStage } from '../illustration/illustration-lifecycle.ts';
 import { createIllustrationPlacement } from '../illustration/illustration-placement.ts';
 import { createIllustrationLayout, illustrationDimensions, illustrationGenerationPrompt,
@@ -873,6 +874,7 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
   async function generateForItem(item: PlannedItem, job: IllustrationJob, effect: ModelRun, profile: RequestProfile): Promise<FrameOutcome | null> {
     if (!job.read()) return null;
     let image;
+    const finishProgress = beginIllustrationProgress(item.id, now());
     try {
       image = await awaitWithAbort(effect.request({ requestId: `generate-${item.cueId}`, purpose: 'image-generation',
         prompt: illustrationGenerationPrompt(generationPrompt(item.description), item.layout), size: 'auto' }), job.signal);
@@ -881,7 +883,7 @@ export function createVideoIllustration({ repository, modelGateway, getConfig, c
       const failure = illustrationFailure(error as FrameError, 'generate', profile);
       return { skipped: { cueId: item.cueId, reason: failure.reason, message: failure.message,
         ...(failure.httpStatus ? { httpStatus: failure.httpStatus } : {}) } };
-    }
+    } finally { finishProgress(); }
     if (!job.read()) return null;
     if (!safeAttachmentDataUrl(image?.dataUrl)) return { skipped: { cueId: item.cueId, reason: 'generate-failed' } };
     return { attachment: { id: item.id, type: 'image', name: item.description.slice(0, 120),

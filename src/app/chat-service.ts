@@ -83,7 +83,7 @@ import { suggestionMessages, parseSuggestionResponse } from '../sidepanel/featur
 import { samePrompt } from './turn-input.ts';
 import { runResearchAnswer, researchContextReserve } from '../sidepanel/features/web-research/research-answer-loop.ts';
 import { createWebResearchTools } from '../sidepanel/features/web-research/research-read-tools.ts';
-import { extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.ts';
+import { createWebResearchBudget, extractUserPublicUrls } from '../sidepanel/features/web-research/research-tools.ts';
 import { runFundResearchAnswer, fundContextReserve } from '../sidepanel/features/fund-mode/fund-answer-loop.ts';
 import { hasSelectedSkill, selectedSkill, SKILL_PROVIDER_ID } from '../sidepanel/features/skills/skill-context.ts';
 import { pluginForMessage, PLUGIN_PROVIDER_ID } from '../sidepanel/features/plugins/plugin-context.ts';
@@ -210,6 +210,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
           fetchEnabled: fixedProfile.webFetchEnabled !== false, userUrls: userResearchUrls, now, createTools: researchTools! });
       }
       const legacyResearch = researchEnabled && !fundModeEnabled && !activePageTools;
+      const webBudget = legacyResearch ? createWebResearchBudget(now) : undefined;
       const readOnlyTools = [...(webTools?.tools ?? []), ...pageReadTools];
       const readOnlySetup = readOnlyTools.length ? { tools: readOnlyTools,
         instructions: [webTools?.instructions, activePageTools?.instructions].filter(Boolean).join('\n'),
@@ -350,7 +351,8 @@ export function createChatService({ repository, runner, modelGateway, contextAss
               if (run.update({ fundMode: true, ...(fundSkillId ? { fundSkillId } : {}), fundSources, fundCharts })) repository.schedule(ref);
             } })
           : legacyResearch
-            ? (runResearchAnswer as unknown as (options: ResearchAnswerArguments) => Promise<AnswerResult>)({ connection: connection!, run, messages: currentMessages, createTools: researchTools!, contextWindow,
+            ? (runResearchAnswer as unknown as (options: ResearchAnswerArguments) => Promise<AnswerResult>)({ connection: connection!, run, messages: currentMessages,
+              createTools: options => researchTools!({ ...options, webBudget }), contextWindow,
               maxTokens: fixedProfile.maxTokens, fetchEnabled: fixedProfile.webFetchEnabled !== false, userUrls: userResearchUrls, now, requestIdPrefix, ...callbacks,
               onToolStart, onSources })
             : readOnlySetup

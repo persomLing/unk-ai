@@ -31,6 +31,7 @@ export function decorateCodeBlocks(fragment: DocumentFragment | Element, { strea
     const document = code.ownerDocument;
     const wrapper = document.createElement('div');
     wrapper.className = 'message-code-block';
+    wrapper.dataset.language = /(?:^|\s)language-([\w.+#-]{1,32})(?:\s|$)/i.exec(code.className)?.[1] || '代码';
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'message-code-copy';

@@ -6,7 +6,7 @@ import { icon } from '../../icons.ts';
 const pending = new WeakMap<HTMLButtonElement, TimeoutHandle>();
 const activeSwaps = new WeakMap<HTMLButtonElement, () => void>();
 
-function findSourceIcon(button: HTMLButtonElement): HTMLElement | null {
+function findSourceIcon(button: HTMLElement): HTMLElement | null {
   const children = button.children as Iterable<Element> | undefined;
   if (children && typeof children[Symbol.iterator] === 'function') {
     for (const child of children) {
@@ -19,14 +19,15 @@ function findSourceIcon(button: HTMLButtonElement): HTMLElement | null {
 function swapIcon(button: HTMLButtonElement, nextHtml: string, { drawCheck = false } = {}): void {
   activeSwaps.get(button)?.();
 
-  const source = findSourceIcon(button);
+  const container = button.querySelector?.<HTMLElement>('[data-copy-icon]') ?? button;
+  const source = findSourceIcon(container);
   if (
     !allowsMotion(button) ||
-    typeof button.append !== 'function' ||
+    typeof container.append !== 'function' ||
     !source ||
     typeof source.cloneNode !== 'function'
   ) {
-    button.innerHTML = nextHtml;
+    container.innerHTML = nextHtml;
     return;
   }
 
@@ -34,9 +35,9 @@ function swapIcon(button: HTMLButtonElement, nextHtml: string, { drawCheck = fal
   outgoing.classList?.add('copy-icon-out');
   outgoing.setAttribute?.('aria-hidden', 'true');
 
-  button.innerHTML = nextHtml;
-  const incoming = findSourceIcon(button);
-  button.append(outgoing);
+  container.innerHTML = nextHtml;
+  const incoming = findSourceIcon(container);
+  container.append(outgoing);
   button.classList?.add('is-copy-swapping');
 
   const outAnim = playMotion(

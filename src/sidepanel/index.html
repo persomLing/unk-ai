@@ -11,6 +11,7 @@
   </head>
   <body>
     <div id="app" class="app-shell">
+      <span id="copy-status" class="sr-only" role="status"></span>
       <header class="app-header">
         <div class="conversation-heading">
           <h1 id="conversation-title" class="header-conversation-title" hidden></h1>
@@ -62,7 +63,7 @@
         <button id="previous-chat-btn" class="previous-chat-btn" type="button" aria-label="返回上一次对话"><i data-icon="arrow-left"></i></button>
         <div id="previous-chat-tip" class="previous-chat-tip ui-popover" role="tooltip" hidden></div>
       </div>
-      <main id="conversation-view" class="conversation-view">
+      <main id="conversation-view" class="conversation-view" tabindex="-1">
         <div id="welcome-sky" class="welcome-sky" aria-hidden="true"></div>
         <div id="setup-required" class="setup-required" hidden>
           <i data-setup-symbol aria-hidden="true"></i><span data-setup-label></span><button type="button">去设置</button>
@@ -154,6 +155,7 @@
         <div id="messages-window-bottom" class="message-window-bar" data-window-edge="bottom" hidden></div>
       </main>
       <aside data-plugin-slot="workbench.pane" aria-label="插件工作台"></aside>
+      <button id="return-reading" class="return-reading" type="button" aria-label="返回刚才的阅读位置" hidden><i data-icon="arrow-left"></i>返回原处</button>
       <div id="scroll-latest" class="scroll-latest" hidden>
         <button class="scroll-latest-button" type="button" aria-label="滚动到最新消息" aria-controls="conversation-view">
           <i class="scroll-latest-arrow" data-icon="arrow-down"></i>
@@ -187,16 +189,26 @@
           <div id="agent-interaction" class="agent-interaction" hidden></div>
         </section>
         <div id="queue-bar" class="queue-bar" hidden>
-          <span class="queue-icon" aria-hidden="true"><i data-icon="layers"></i></span>
-          <div class="queue-leading" role="status">
-            <div class="queue-line"><strong class="queue-tag" id="queue-tag">排队中</strong><span class="queue-preview" id="queue-preview"></span></div>
-            <small id="queue-state" hidden></small>
-          </div>
+          <button id="queue-open" type="button" aria-haspopup="dialog" aria-controls="queue-review" title="管理排队消息">
+            <span class="queue-icon" aria-hidden="true"><i data-icon="layers"></i></span>
+            <span class="queue-leading" role="status">
+              <span class="queue-line"><strong class="queue-tag" id="queue-tag">排队中</strong><span class="queue-preview" id="queue-preview"></span></span>
+              <small id="queue-state" hidden></small>
+            </span>
+            <i data-icon="chevron-up"></i>
+          </button>
           <button id="queue-recall" class="queue-recall-btn" type="button" aria-label="撤回当前显示的排队消息" title="撤回这条到输入框编辑">
             <i data-icon="rewind"></i>
             <span>撤回</span>
           </button>
         </div>
+        <dialog id="queue-review" aria-labelledby="queue-review-title">
+          <header><strong id="queue-review-title">排队消息</strong><span data-total></span>
+            <button type="button" data-finish>完成</button>
+          </header>
+          <p class="queue-hint" role="status"></p>
+          <ol></ol>
+        </dialog>
         <div class="companion-perch">
           <button id="reading-companion" class="reading-companion" type="button" aria-label="轻点阅读搭子小笺">
             <canvas width="336" height="232" aria-hidden="true"></canvas>
@@ -206,7 +218,7 @@
         <div id="composer" class="composer">
           <div data-plugin-slot="composer.above"></div>
           <div id="composer-skill-bar" class="composer-skill-bar" role="region" aria-label="当前启用技能" hidden></div>
-          <div class="composer-draft">
+          <div id="composer-draft" class="composer-draft">
           <div id="context-chip" class="context-chip" hidden></div>
           <div class="composer-tray">
             <div id="composer-image-mode" class="composer-image-mode" hidden>
@@ -223,6 +235,10 @@
             </div>
             <div id="fund-skill-chip" class="fund-skill-chip" hidden></div>
             <div id="fund-page-hint" class="fund-page-hint" hidden></div>
+            <button id="material-toggle" type="button" aria-controls="composer-materials" aria-expanded="false" hidden>
+              <i data-icon="layers"></i><strong></strong><span></span><i data-icon="chevron-down"></i>
+            </button>
+            <div id="composer-materials">
             <div id="article-quote-draft" hidden></div>
             <div id="selection-chip" class="selection-chip" hidden>
               <button id="locate-selection" class="selection-chip-body" type="button" aria-label="定位到页面中的选中内容" title="点击定位页面中选中的内容">
@@ -237,8 +253,18 @@
             </div>
             <div id="attachment-list" class="attachment-list" aria-label="待发送附件" hidden></div>
             <div id="pasted-text-list" class="pasted-text-list" hidden></div>
+            </div>
           </div>
-          <textarea id="message-input" rows="1" maxlength="200000" placeholder="输入消息…" aria-label="输入消息"></textarea>
+          <div id="preparing-attachments" role="status" hidden>正在处理附件…</div>
+          <div class="composer-writing">
+            <textarea id="message-input" rows="1" maxlength="200000" placeholder="输入消息…" aria-label="输入消息"></textarea>
+            <button id="expand-draft" class="icon-button" type="button" title="展开编辑" aria-label="展开编辑" aria-haspopup="dialog" aria-controls="draft-editor" hidden><i data-icon="maximize"></i></button>
+          </div>
+          <div id="draft-action" hidden>
+            <span role="status"></span>
+            <button type="button" data-apply></button>
+            <button class="icon-button" type="button" data-dismiss aria-label="忽略提示" title="忽略提示"><i data-icon="close"></i></button>
+          </div>
           <div id="composer-page-choice" class="composer-page-choice" role="group" aria-labelledby="composer-page-choice-text" hidden>
             <span id="composer-page-choice-text"></span>
             <div class="composer-page-choice-actions">
@@ -251,6 +277,12 @@
             <button id="clear-rewound-command" class="icon-button subtle" type="button" aria-label="退出原视频笔记模式" title="退出原视频笔记模式，保留草稿和附件" hidden><i data-icon="close"></i></button>
           </div>
           </div>
+          <dialog id="draft-editor" aria-labelledby="draft-editor-title">
+            <header><strong id="draft-editor-title">编辑草稿</strong><span data-count></span>
+              <button type="button" data-done>完成<i data-icon="check"></i></button>
+            </header>
+            <footer>Enter 换行 · Esc 收起并保留草稿</footer>
+          </dialog>
           <div class="composer-toolbar">
             <div class="composer-leading">
               <div class="attach-control">
@@ -368,6 +400,7 @@
               </div>
             </div>
           </div>
+          <button id="resume-draft" type="button" title="在空白对话继续上次未发送的草稿" hidden><i data-icon="undo"></i>继续草稿</button>
           <span class="composer-shortcut" aria-hidden="true"><kbd>Enter</kbd> 发送</span>
         </div>
         <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
@@ -410,6 +443,21 @@
         </footer>
       </aside>
     </div>
+
+    <dialog id="reading-dialog" class="app-dialog" aria-labelledby="reading-dialog-title">
+      <section>
+        <header>
+          <h2 id="reading-dialog-title" aria-live="polite"></h2>
+          <div class="citation-nav" role="group" aria-label="切换引用" hidden>
+            <span></span>
+            <button type="button" class="icon-button" data-prev aria-label="上一条引用" title="上一条引用（←）"><i data-icon="chevron-left"></i></button>
+            <button type="button" class="icon-button" data-next aria-label="下一条引用" title="下一条引用（→）"><i data-icon="chevron-right"></i></button>
+          </div>
+          <button type="button" class="icon-button" aria-label="关闭" title="关闭"><i data-icon="close"></i></button>
+        </header>
+        <div class="reading-dialog-body"></div>
+      </section>
+    </dialog>
 
     <dialog id="source-preview" class="app-dialog" aria-labelledby="source-preview-title">
       <form method="dialog">

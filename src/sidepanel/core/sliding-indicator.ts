@@ -29,17 +29,12 @@ export function syncSlidingIndicator(
   const w = activeRect.width;
   const shouldAnimate = Boolean(options?.animate) && track.classList.contains('has-indicator') && allowsMotion(track);
 
-  if (!shouldAnimate) {
-    track.classList.add('is-indicator-instant');
-  }
+  track.style.setProperty('--indicator-duration', shouldAnimate ? 'var(--motion-panel)' : '0s');
   track.style.setProperty('--indicator-x', `${x.toFixed(2)}px`);
   track.style.setProperty('--indicator-w', `${w.toFixed(2)}px`);
+  track.style.setProperty('--indicator-scale', String(w / 100));
   track.style.setProperty('--indicator-opacity', '1');
   track.classList.add('has-indicator');
-  if (!shouldAnimate) {
-    void track.offsetWidth;
-    track.classList.remove('is-indicator-instant');
-  }
   return true;
 }
 

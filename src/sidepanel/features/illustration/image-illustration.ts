@@ -23,6 +23,7 @@ import { IMAGE_SIZES } from '../../../utils/llm-client.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
 import { IMAGE_MODEL_REQUIRED, parseDirectImageCommand } from '../../../utils/image-generation-command.ts';
+import { beginIllustrationProgress } from './image-progress.ts';
 import { createIllustrationScope, illustrationFailure, illustrationKey, illustrationStage } from './illustration-lifecycle.ts';
 import { createIllustrationPlacement } from './illustration-placement.ts';
 import { createIllustrationLayout, illustrationDimensions, illustrationGenerationPrompt, illustrationGenerationSize,
@@ -126,6 +127,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
     if (HAS_STRUCTURED_VISUAL_RE.test(content) && !RASTER_IMAGE_REQUEST_RE.test(question)) return;
     const job = scope.open(ref, initial);
     let effect: ModelRun | undefined, profile: ReturnType<typeof requestProfile> | undefined, phase = 'plan';
+    let finishProgress: (() => void) | undefined;
     try {
       profile = requestProfile(getConfig!());
       if (!profile?.imageProfile?.model) return;
@@ -143,6 +145,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
       const placement = createIllustrationPlacement(content, { anchor: plan.anchor });
       const illustration: IllustrationInfo & { items: IllustrationItem[] } = { version: 1, status: 'generating', phase: 'generate', items: [
         { id, name: plan.caption, placement, layout: plan.layout, status: 'loading', kind: 'generated' }] };
+      finishProgress = beginIllustrationProgress(id);
       if (!commit(job, { illustration }) || !job.read()) return;
       phase = 'generate';
       const image = await awaitWithAbort(effect.request({ requestId: 'image-1', purpose: 'image-generation',
@@ -163,6 +166,7 @@ export function createImageIllustration({ repository, modelGateway, getConfig,
       }
     }
     finally {
+      finishProgress?.();
       effect?.dispose();
       job.finish();
     }

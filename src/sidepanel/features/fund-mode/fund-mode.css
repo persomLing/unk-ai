@@ -434,12 +434,12 @@
 .fund-basket-count[hidden] { display: none; }
 
 .fund-basket-trigger.is-pulsing {
-  animation: fund-basket-pulse 420ms ease-out;
+  animation: fund-basket-pulse var(--motion-panel) var(--ease-out);
 }
 
 @keyframes fund-basket-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 transparent; }
-  35% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--teal) 23%, transparent); background: var(--teal-soft); }
+  from { box-shadow: 0 0 0 2px var(--teal-glow); background-color: var(--teal-soft); }
+  to { box-shadow: 0 0 0 0 transparent; }
 }
 
 /* Floating Quickview Popover anchored below top Fund Mode bar */

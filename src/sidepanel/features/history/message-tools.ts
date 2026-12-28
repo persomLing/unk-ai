@@ -29,6 +29,7 @@ export function createMessageTools(ports: Ports) {
     closeMenu();
     const menu = document.createElement('div');
     menu.className = 'ui-popover message-tools-menu';
+    menu.setAttribute('data-menu-glider', '');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', '消息更多操作');
     menu.innerHTML = `<button type="button" role="menuitem" data-fork>${icon('undo')}<span>从这里分支</span></button>`

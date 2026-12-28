@@ -18,15 +18,15 @@ export function createSendMotion({ send, stop }: { send: HTMLButtonElement; stop
     dot.className = 'send-glyph-dot';
     dot.setAttribute('aria-hidden', 'true');
     button.append(previous, dot);
-    const press = playMotion(button, 'send-rebound', [{ scale: 0.94 }, { scale: 1.045, offset: 0.6 }, { scale: 1 }], { duration: 210 });
+    const press = playMotion(button, 'send-rebound', [{ scale: 0.97 }, { scale: 1 }], { duration: 140 });
     const launch = busy
       ? [{ opacity: 1, transform: 'translate(0, 0) scale(1)' }, { opacity: 0.9, transform: 'translate(2px, -4px) scale(0.55)', offset: 0.65 }, { opacity: 0, transform: 'translate(4px, -8px) scale(0.2)' }]
       : [{ opacity: 1, scale: 1 }, { opacity: 0.85, scale: 0.2, offset: 0.75 }, { opacity: 0, scale: 0.12 }];
-    const shrink = playMotion(previous, 'send-glyph-shrink', launch, { duration: 115 });
+    const shrink = playMotion(previous, 'send-glyph-shrink', launch, { duration: 90 });
     const midpoint = playMotion(dot, 'send-glyph-dot', [{ opacity: 0 }, { opacity: 0.9, offset: 0.45 }, { opacity: 0 }],
-      { delay: 50, duration: 95, fill: 'backwards' });
-    const expand = playMotion(glyph, 'send-glyph-expand', [{ opacity: 0, scale: 0.22 }, { opacity: 1, scale: 1 }],
-      { delay: 102, duration: 118, fill: 'backwards' });
+      { delay: 28, duration: 75, fill: 'backwards' });
+    const expand = playMotion(glyph, 'send-glyph-expand', [{ opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1 }],
+      { delay: 55, duration: 105, fill: 'backwards' });
     const remove = () => { previous.remove(); dot.remove(); };
     expand!.finished.then(remove, remove);
     transition = () => { for (const animation of [press, shrink, midpoint, expand]) animation!.cancel(); remove(); };
@@ -40,7 +40,7 @@ export function createSendMotion({ send, stop }: { send: HTMLButtonElement; stop
     ring.className = 'send-accepted-ring';
     ring.setAttribute('aria-hidden', 'true');
     controls.append(ring);
-    const animation = playMotion(ring, 'send-accepted', [{ opacity: 0.4, scale: 0.98 }, { opacity: 0, scale: 1.2 }], { duration: 340 });
+    const animation = playMotion(ring, 'send-accepted', [{ opacity: 0.32, scale: 1 }, { opacity: 0, scale: 1.08 }], { duration: 180 });
     animation!.finished.then(() => ring.remove(), () => ring.remove());
     halo = () => { animation!.cancel(); ring.remove(); };
   }

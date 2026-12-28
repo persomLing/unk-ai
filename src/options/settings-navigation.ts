@@ -125,7 +125,6 @@ export function installSettingsNavigation(
       if (signal.aborted) return;
       const reduce = typeof win.matchMedia === 'function' && win.matchMedia('(prefers-reduced-motion: reduce)').matches;
       positionRailIndicator(railInstant || reduce);
-      // The shared helper can flush styles when it snaps. Keep that work out of the click handler.
       syncSlidingIndicator(tabs, activeLink, { animate: !tabsInstant && !reduce });
       revealActiveTab(railInstant || reduce ? 'instant' : 'smooth');
     };

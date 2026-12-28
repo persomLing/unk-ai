@@ -47,7 +47,6 @@ type FormatRecommendation = Readonly<{ format: ExportFormat; reason: string; sig
 
 const MAX_TURNS = 50;
 const MAX_TEXT = 120_000;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
 function freeze<T>(value: T): T {
@@ -166,11 +165,6 @@ export function exportSelectionIssue(snapshot: ExportSnapshot | null | undefined
     if (chars > MAX_TEXT) return '所选内容超过 12 万字符，请分批导出。';
     if (includeQuestions) for (const turn of turns) assertImageAttachmentsAvailable(turn.user.attachments);
     for (const turn of turns) assertImageAttachmentsAvailable((turn.assistant?.illustrations || []).map(file => ({ ...file, type: 'image' })));
-    const dataBytes = (file: Pick<ExportPicture, 'dataUrl'>): number => file.dataUrl ? Math.ceil(file.dataUrl.split(',')[1]!.length * 3 / 4) : 0;
-    const bytes = turns.reduce((sum, turn) => sum
-      + (includeQuestions ? turn.user.attachments.reduce((size, file) => size + dataBytes(file), 0) : 0)
-      + (turn.assistant?.illustrations || []).reduce((size, file) => size + dataBytes(file), 0), 0);
-    if (bytes > MAX_IMAGE_BYTES) return '所选图片超过 8 MB，请分批导出。';
     return '';
   } catch (error) { return (error as Error).message; }
 }

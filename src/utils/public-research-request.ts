@@ -5,11 +5,11 @@ interface PublicResearchOptions {
 }
 
 import { awaitWithAbort } from './abortable.ts';
+import { WEB_RESEARCH_BUDGET_MS } from '../app/model-timeouts.ts';
 import { publicResearchUrl } from './public-research-url.ts';
 import { PUBLIC_RESEARCH_RESPONSE_BYTES } from './public-research-limits.ts';
 
 const MAX_BYTES = PUBLIC_RESEARCH_RESPONSE_BYTES;
-const TIMEOUT_MS = 12000;
 const MAX_REDIRECTS = 4;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export const PUBLIC_RESEARCH_REDIRECT_ERROR = 'ERR_PUBLIC_RESEARCH_REDIRECT';
@@ -79,7 +79,7 @@ export async function requestPublicResearchPage(url: unknown, { fetchImpl = glob
   const cancel = () => controller.abort(signal?.reason || new DOMException('公开检索已停止。', 'AbortError'));
   signal?.addEventListener('abort', cancel, { once: true });
   if (signal?.aborted) cancel();
-  const remaining = Math.min(TIMEOUT_MS, deadlineAt === undefined ? Infinity : deadlineAt - Date.now());
+  const remaining = Math.min(WEB_RESEARCH_BUDGET_MS, deadlineAt === undefined ? Infinity : deadlineAt - Date.now());
   if (remaining <= 0) controller.abort(new DOMException('公开检索超时。', 'TimeoutError'));
   const timer = setTimeout(() => controller.abort(new DOMException('公开检索超时。', 'TimeoutError')), Math.max(1, remaining));
   try {

@@ -27,6 +27,7 @@ interface MessageContentOptions {
 }
 
 interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'citationContext' | 'hasImageModel' | 'pluginReplyId'> {
+  allowEdit?: boolean;
   bodyContent?: string;
   showSuggestions?: boolean;
   frameActions?: (MessageFrameActions & { buttons?: readonly { action: string; label: string }[] }) | null;
@@ -36,6 +37,7 @@ interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'c
 }
 
 interface StreamingMessageOptions extends MessageViewOptions {
+  afterPaint?: (article: HTMLElement) => void;
   message?: RenderedMessage | null;
   article?: HTMLElement | null;
   messagesElement: HTMLElement;
@@ -80,6 +82,7 @@ import { bindFundMarkdownInteractions, enhanceFundMarkdown } from '../fund-mode/
 import { agentPanelMarkup, syncAgentPanel } from './agent-message-view.ts';
 import { captureViewPosition, restoreViewPosition } from './scroll-position.ts';
 import { replyElapsedLabel } from './reply-progress.ts';
+import { refreshImageProgress } from '../illustration/image-progress.ts';
 import { replyActivityMarkup, updateReplyActivity } from './reply-activity-view.ts';
 import { appendReplyCursor, finishReplyMotion, revealGeneratedImage, revealSuggestions, syncReplyTextEntrance } from './reply-motion.ts';
 import { allowsMotion, reveal } from '../../core/motion.ts';
@@ -467,8 +470,10 @@ function tryNextMarkup(message: RenderedMessage, { showSuggestions = false } = {
   </div>`;
 }
 
-function assistantParts(message: RenderedMessage, { showSuggestions = false, frameActions, allowImageReference = false, textOnly = false, live = false }: MessageViewOptions = {}) {
+function assistantParts(message: RenderedMessage, { showSuggestions = false, frameActions, allowImageReference = false, textOnly = false, live = false, allowEdit = false }: MessageViewOptions = {}) {
   const status = message.status || 'complete';
+  const interrupted = status === 'error' || status === 'stopped';
+  const partial = interrupted && Boolean(message.content?.trim());
   const stopped = status === 'stopped'
     ? `<div class="message-state">${icon('stop')}已停止，已保留当前回答</div>`
     : '';
@@ -500,8 +505,9 @@ function assistantParts(message: RenderedMessage, { showSuggestions = false, fra
     videoIllustration: textOnly ? '' : videoIllustrationNote(message),
     sources, fundCharts, fundMeta, tryNext, stopped, error,
     actions: `<div class="message-actions"${status === 'streaming' ? ' inert' : ''}>
-      <button class="icon-button" data-action="copy" type="button" aria-label="复制回答" title="选择复制格式" aria-haspopup="menu" aria-expanded="false">${icon('copy')}</button>
+      ${interrupted && !partial ? '' : `<button class="${partial ? 'action-text' : 'icon-button'}" data-action="copy" type="button" aria-label="${partial ? '复制已有内容' : '复制回答'}" title="选择复制格式" aria-haspopup="menu" aria-expanded="false">${partial ? `<span data-copy-icon>${icon('copy')}</span>复制已有内容` : icon('copy')}</button>`}
       ${assistantRetryActionsMarkup(message, { frameActions })}
+      ${allowEdit && interrupted && !message.agent ? `<button class="action-text" data-action="edit-failed-question" type="button" title="回退这一轮，将原问题和附件放回输入框">${icon('rewind')}回退修改</button>` : ''}
       <button class="icon-button" data-action="message-tools" type="button" title="分支、收藏与记忆" aria-label="回复更多操作">${icon('ellipsis')}</button>
       ${reportMenuId ? `
         <button class="fund-report-export" type="button" popovertarget="${reportMenuId}">${icon('download')}导出研报${icon('chevron-up')}</button>
@@ -528,11 +534,13 @@ export function createReplyClock({ root, getConversation, getRun, isVisible = ()
   function sync() {
     const ref = getRun()?.ref;
     const conversation = getConversation();
-    const message = ref && conversation?.id === ref.conversationId && isVisible()
+    if (!conversation || !isVisible()) { stop(); return; }
+    const message = ref && conversation.id === ref.conversationId
       ? conversation.messages.find(item => item.id === ref.assistantId && item.runId === ref.runId) : null;
     const article = message?.status === 'streaming' && root.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`);
-    if (!article) { stop(); return; }
-    updateReplyActivity(article, message!);
+    const pendingImages = refreshImageProgress(root);
+    if (article) updateReplyActivity(article, message!);
+    else if (!pendingImages) { stop(); return; }
     timer ??= setInterval(sync, 1000);
   }
   return Object.freeze({ sync, stop });
@@ -578,7 +586,10 @@ function updateLiveReply(article: HTMLElement, message: RenderedMessage, imageLa
   const activity = article.querySelector('.message-activity');
   const pending = activity!.querySelector('[data-image-reply-placeholder]');
   if (message.status === 'streaming' && message.requestPhase === 'generating-image') {
-    if (!pending) activity!.append(nodeFromMarkup(article.ownerDocument, imageReplyPlaceholder(imageLayout))!);
+    if (!pending) {
+      activity!.append(nodeFromMarkup(article.ownerDocument, imageReplyPlaceholder(imageLayout, message.phaseStartedAt))!);
+      refreshImageProgress(activity!);
+    }
   } else pending?.remove();
 }
 
@@ -666,6 +677,7 @@ export function paintConversationMessage(article: HTMLElement, message: Rendered
 
 export function updateStreamingMessage({
   message,
+  allowEdit,
   bodyContent,
   frameActions,
   allowImageReference,
@@ -679,18 +691,20 @@ export function updateStreamingMessage({
   hasImageModel = false,
   citationContext = null,
   pluginReplyId,
+  afterPaint,
 }: StreamingMessageOptions) {
   if (!message || !article) return false;
   if ((message.status || 'complete') !== 'streaming') {
     const position = captureViewPosition(conversationView, messagesElement);
     if (articlePaints.has(article)) {
-      paintConversationMessage(article, message, { showSuggestions, frameActions, allowImageReference, imageLayout, hasImageModel, citationContext, pluginReplyId });
+      paintConversationMessage(article, message, { showSuggestions, frameActions, allowEdit, allowImageReference, imageLayout, hasImageModel, citationContext, pluginReplyId });
+      afterPaint?.(article);
       restoreViewPosition(conversationView, messagesElement, position, followToPage, followBottom);
       return true;
     }
     disposeChartsIn(article);
     article.outerHTML = messageMarkup(message, { showSuggestions, frameActions, allowImageReference });
-    const rendered = messagesElement.querySelector(`[data-message-id="${message.id}"]`);
+    const rendered = messagesElement.querySelector<HTMLElement>(`[data-message-id="${message.id}"]`);
     if (!rendered) return false;
     renderMessageContent(rendered.querySelector<HTMLElement>('[data-message-content]'), message.content, false, {
       fundMode: Boolean(message.fundMode),
@@ -699,6 +713,7 @@ export function updateStreamingMessage({
       pluginReplyId,
     });
     (hydrateIcons as (root: ParentNode) => void)(rendered);
+    afterPaint?.(rendered);
     restoreViewPosition(conversationView, messagesElement, position, followToPage, followBottom);
     return true;
   }

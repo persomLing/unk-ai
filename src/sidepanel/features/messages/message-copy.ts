@@ -2,6 +2,7 @@ interface MessageCopyOptions {
   document?: Document;
   writeText?: (text: string) => unknown;
   notify?: (message: string, level?: 'error') => void;
+  announce?: (message: string) => void;
   timeoutMs?: number;
 }
 
@@ -28,7 +29,7 @@ let nextMenuId = 0;
 /** Owns only the copy menu and its clipboard wait. Closing cannot undo a
  * clipboard write that the browser has already accepted. */
 export function createMessageCopy({ document = globalThis.document, writeText,
-  notify = () => {}, timeoutMs = 3000 }: MessageCopyOptions = {}) {
+  notify = () => {}, announce = notify, timeoutMs = 3000 }: MessageCopyOptions = {}) {
   if (!document?.body || typeof writeText !== 'function') {
     throw new TypeError('Message copy needs a document and a clipboard writer.');
   }
@@ -84,7 +85,7 @@ export function createMessageCopy({ document = globalThis.document, writeText,
       const subject = entry.content.reasoningOnly ? '思考过程' : '回答';
       close({ restoreFocus: true });
       showCopied(entry.button);
-      notify(`已复制${subject}（${format === 'markdown' ? 'Markdown' : '纯文本'}）`);
+      announce(`已复制${subject}（${format === 'markdown' ? 'Markdown' : '纯文本'}）`);
     } catch (error) {
       if (!isCurrent(entry)) { if (current === entry) close(); return; }
       close({ restoreFocus: true });
@@ -102,6 +103,7 @@ export function createMessageCopy({ document = globalThis.document, writeText,
     const menu = document.createElement('div');
     menu.id = `message-copy-menu-${++nextMenuId}`;
     menu.className = 'message-copy-menu ui-popover';
+    menu.setAttribute('data-menu-glider', '');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', content.reasoningOnly ? '复制思考过程' : '复制回答');
     const entry: MessageCopySession = { menu, button, content, conversationId, messageId: message?.id,

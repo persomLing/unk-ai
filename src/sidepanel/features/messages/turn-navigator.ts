@@ -23,6 +23,7 @@ interface TurnNavigatorOptions {
   getConversation: () => Conversation | null | undefined;
   openSource?: (url: string) => void;
   onNavigate?: (turn: ConversationTurn) => void;
+  beforeNavigate?: () => void;
   ensureTurnVisible?: ((turn: ConversationTurn) => unknown) | null;
   requestFrame?: (callback: FrameRequestCallback) => number;
   cancelFrame?: (frame: number) => void;
@@ -166,6 +167,7 @@ export function createTurnNavigator({
   getConversation,
   openSource = () => {},
   onNavigate = () => {},
+  beforeNavigate = () => {},
   ensureTurnVisible = null,
   requestFrame = callback => requestAnimationFrame(callback),
   cancelFrame = frame => cancelAnimationFrame(frame),
@@ -232,8 +234,7 @@ export function createTurnNavigator({
     if (preview.hidden || !button?.isConnected) return;
     const stageRect = stage.getBoundingClientRect();
     const itemRect = button.getBoundingClientRect();
-    const cardHeight = preview.offsetHeight;
-    const cardWidth = preview.offsetWidth;
+    const { height: cardHeight, width: cardWidth } = preview.getBoundingClientRect();
     const panel = button.closest?.('.turn-directory-panel');
     if (panel) {
       const panelRect = panel.getBoundingClientRect();
@@ -453,7 +454,8 @@ export function createTurnNavigator({
   }
 
   function navigateToTurn(turn: ConversationTurn | undefined) {
-    if (!turn) return;
+    if (!turn || !conversationCurrent()) return;
+    beforeNavigate();
     let jumped = false;
     let article = messages.querySelector(`[data-message-id="${CSS.escape(turn.userId)}"]`);
     if (!article && typeof ensureTurnVisible === 'function') {

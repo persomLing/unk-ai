@@ -19,7 +19,7 @@ export function bindProviderRoutes(
   root.innerHTML = `<div class="section-heading">
       <span class="section-symbol">${icon('plug')}</span>
       <div>
-        <h2 id="providers-title">其他模型服务 <span class="section-badge">需保存生效</span></h2>
+        <h2 id="providers-title">其他模型服务 <span class="section-badge" data-save-mode>保存后生效</span></h2>
         <p>为单个模型绑定独立接口、密钥与远端模型 ID；所有模型均有独立服务时主服务地址可留空。</p>
       </div>
     </div>

@@ -79,15 +79,15 @@ export function createConversationMotion({ view, messages, welcome }: { view: HT
 
   function finish({ scene, arrivals, next }: SceneMotion): boolean {
     if (scene === 'history') {
-      incoming = reveal(next.count ? messages : welcome, 'history-enter', { distance: 7, delay: 42, duration: 220 });
+      incoming = reveal(next.count ? messages : welcome, 'history-enter', { distance: 4, duration: 160 });
     }
     const hasUser = arrivals.some(message => message.role === 'user');
     for (const message of arrivals) {
       const article = messages.querySelector(`:scope > [data-message-id="${CSS.escape(message.id)}"]`);
       const assistant = message.role === 'assistant';
       reveal(article, assistant ? 'assistant-enter' : 'user-enter', {
-        distance: assistant ? 6 : 10, scale: assistant ? 1 : 0.98,
-        delay: (scene === 'first' ? 76 : 0) + (assistant && hasUser ? 100 : 0), duration: 220,
+        distance: assistant ? 4 : 12,
+        delay: assistant && hasUser ? 40 : 0, duration: assistant ? 135 : 165,
       });
     }
     return hasUser;

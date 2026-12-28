@@ -1,6 +1,6 @@
 import type { ConversationState, SubmissionOptions } from '../../../app/conversation-service.ts';
 
-type SummaryState = Pick<ConversationState, 'generatingId' | 'isSubmitting' | 'compressing' | 'preparingAttachments' | 'ready' | 'disablePageContext' | 'activePageSignal' | 'draftSource' | 'rewoundCommand' | 'lastSentFingerprint'>;
+type SummaryState = Pick<ConversationState, 'generatingId' | 'isSubmitting' | 'compressing' | 'preparingAttachments' | 'ready' | 'disablePageContext' | 'activePageSignal' | 'draftSource' | 'rewoundCommand' | 'lastSentFingerprint' | 'lastQueuedSendId'>;
 type SummaryPorts = { state: SummaryState; getDraft(): string; consumeSlash?(): void; send(prompt: string, options: SubmissionOptions): unknown; notify(text: string, kind?: string): void; modeBlockReason(mode: 'summary'): string | null | undefined; isAgentBusy(): boolean; now?: () => number };
 
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
@@ -33,6 +33,7 @@ export function createPageSummaryCommand({ state, getDraft, consumeSlash = () =>
     state.draftSource = null;
     state.rewoundCommand = null;
     state.lastSentFingerprint = '';
+    state.lastQueuedSendId = '';
     await send(custom || PROMPT, { requirePage: true, pageSummary: true });
   };
 }

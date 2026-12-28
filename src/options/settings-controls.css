@@ -1,0 +1,210 @@
+/* Local search uses the existing settings cards, including their live drafts. */
+#settings-search-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  color: var(--ink-secondary);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  white-space: nowrap;
+  font-size: 12px;
+  transition: var(--control-transition);
+}
+#settings-search-open:hover { border-color: var(--line-strong); color: var(--teal); }
+#settings-search-open .icon { width: 15px; height: 15px; }
+#settings-search-open kbd {
+  min-width: 18px;
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+#settings-search-dialog {
+  width: min(510px, 94vw);
+  padding: 0;
+  margin: min(13vh, 115px) auto auto;
+  max-height: 80dvh;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+#settings-search-dialog[open] { display: flex; flex-direction: column; }
+.settings-search-box {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--teal);
+}
+.settings-search-close {
+  flex: none;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  background: var(--surface-alt);
+  transition: var(--control-transition);
+}
+.settings-search-close:hover { color: var(--teal); background: var(--teal-soft); }
+#settings-query {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  font-size: 14px;
+  color: var(--ink);
+}
+#settings-results {
+  max-height: min(48dvh, 390px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 7px;
+}
+#settings-results:empty { padding: 0; }
+#settings-results [role="option"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  transition: var(--control-transition);
+}
+#settings-results [aria-selected="true"] { color: var(--teal); background: var(--teal-soft); }
+#settings-results [aria-selected="false"]:hover { background: var(--surface-alt); }
+#settings-results small { color: var(--muted); white-space: nowrap; }
+#settings-search-info {
+  margin: 0;
+  padding: 11px 18px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+.is-setting-target { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 7px; }
+
+.appearance-sample {
+  padding: calc(12px * var(--density-factor)) 16px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: linear-gradient(115deg, var(--teal-soft), var(--surface-card));
+  color: var(--ink);
+  font-family: var(--interface-font);
+}
+.appearance-sample > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--teal);
+  font-size: 12px;
+}
+#appearance-sample-caption { font-size: 11px; color: var(--ink-secondary); }
+.appearance-sample p {
+  margin: calc(6px * var(--density-factor)) 0 0;
+  font-size: var(--chat-font-size);
+  line-height: calc(1.72 * var(--density-factor));
+}
+.setting-field-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 23px;
+  margin-bottom: 4px;
+}
+.setting-field-title > label {
+  flex: 1;
+  display: flex;
+  gap: 3px 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+.setting-field-title > label > span { color: var(--muted); font-size: 10px; font-weight: 400; }
+.setting-default {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  vertical-align: middle;
+  width: 23px;
+  height: 23px;
+  margin-left: 4px;
+  border: 0;
+  padding: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  transition: var(--control-transition);
+}
+.setting-default .icon { width: 14px; height: 14px; }
+.setting-default:hover:enabled { color: var(--teal); background: var(--teal-soft); }
+.setting-default:disabled { opacity: .35; }
+.field:has(:is(input,select):disabled) .setting-default { display: none; }
+.field > label[data-setting-modified], .setting-field-title label[data-setting-modified],
+.settings-details summary[data-setting-modified], .section-badge[data-setting-modified] { color: var(--teal); }
+label[data-setting-modified]:not(.toggle-card)::before, .toggle-card[data-setting-modified] strong::after,
+[data-setting-modified] .library-current::before, .settings-details summary[data-setting-modified]::after {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--teal);
+  vertical-align: middle;
+}
+label[data-setting-modified]:not(.toggle-card)::before { align-self: center; }
+.toggle-card[data-setting-modified] strong::after { margin-left: 6px; }
+[data-setting-modified] .library-current::before { margin-right: 4px; }
+.section-badge[data-setting-modified] { border-color: var(--teal); background: var(--teal-soft); }
+.model-capabilities { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.model-capabilities:empty { display: none; }
+.model-capabilities span {
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--teal);
+  border: 1px solid color-mix(in srgb, var(--teal) 22%, var(--line));
+  background: var(--surface);
+  border-radius: 5px;
+}
+.advanced-controls { margin: 18px 0; }
+.settings-content .advanced-controls > summary { justify-content: flex-start; gap: 7px; }
+.advanced-controls > summary .icon { order: 1; margin-inline-start: auto; flex: none; }
+.advanced-controls > .field-row { margin-top: 12px; }
+#parameters-section .capability-row { margin-top: 16px; }
+@media (max-width: 760px) {
+  .header-actions .local-badge { display: none; }
+}
+@media (max-width: 480px) {
+  #settings-search-open kbd, .brand-caption { display: none; }
+  .header-actions { gap: 6px; }
+  .settings-header { gap: 8px; }
+  .appearance-sample { padding-inline: 10px; }
+}
+@media (max-width: 345px) {
+  #settings-search-open span { display: none; }
+}

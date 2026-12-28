@@ -1,7 +1,10 @@
 interface SavedPanel { id?: string; selector: string; index: number; top: number; left: number; atBottom: boolean }
 export interface ViewPosition { top: number; anchorId?: string; offset: number; panels: SavedPanel[] }
 
-const PANELS = ['.thinking-content', '.message-agent-body', '.message-error-detail', '.md-table-scroll'];
+const PANELS = ['.thinking-content', '.message-agent-body', '.message-error-detail', '.md-table-scroll', '.message-code-block > pre'];
+// User action buttons repeat their parent's message ID. An off-screen article
+// and a visible button must never resolve to different origins on restore.
+const MESSAGE_ROOTS = ':scope > [data-message-id]';
 
 export function markViewScroll(view: HTMLElement): void {
   view.dataset.scrollRestoringUntil = String(Date.now() + 100);
@@ -27,7 +30,7 @@ function collapsedError(selector: string, panel: Element): boolean {
 export function captureViewPosition(view: HTMLElement, messages: Element): ViewPosition {
   const top = view.scrollTop;
   const viewportTop = view.getBoundingClientRect?.().top || 0;
-  const articles = [...messages.querySelectorAll<HTMLElement>('[data-message-id]')];
+  const articles = [...messages.querySelectorAll<HTMLElement>(MESSAGE_ROOTS)];
   const anchor = articles.find(article => article.getBoundingClientRect?.().bottom > viewportTop);
   const panels: SavedPanel[] = [];
   for (const article of articles) {
@@ -50,7 +53,7 @@ export function restoreViewPosition(
   followBottom?: () => void,
 ): void {
   if (!saved) return;
-  const articles = [...messages.querySelectorAll<HTMLElement>('[data-message-id]')];
+  const articles = [...messages.querySelectorAll<HTMLElement>(MESSAGE_ROOTS)];
   for (const item of saved.panels) {
     const article = articles.find(node => node.dataset.messageId === item.id);
     const panel = article?.querySelectorAll(item.selector)[item.index];

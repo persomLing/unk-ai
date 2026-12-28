@@ -167,7 +167,8 @@ export async function runResearchAnswer({ connection, run, messages, createTools
     for (let round = 0; ; round++) {
       run.assertCurrent();
       if (now() >= run.deadlineAt) throw new DOMException('本轮检索超时。', 'TimeoutError');
-      const exhausted = stalledRounds >= MAX_STALLED_ROUNDS || !session.tools.length;
+      const exhausted = stalledRounds >= MAX_STALLED_ROUNDS || !session.tools.length || session.webBudget?.exhausted();
+      if (exhausted && lastToolMessage) attachBudgetNotice(lastToolMessage, FINAL_NOTICE);
       const tools = exhausted ? [] : session.tools;
       fitToolContext(history, tools, budget);
       for (const message of history) {
@@ -280,7 +281,6 @@ export async function runResearchAnswer({ connection, run, messages, createTools
         }
         onSources?.([...sources.values()]);
       }
-      if (lastToolMessage && stalledRounds >= MAX_STALLED_ROUNDS) attachBudgetNotice(lastToolMessage, FINAL_NOTICE);
     }
   } finally { session.dispose(); }
 }

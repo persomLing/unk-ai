@@ -226,7 +226,7 @@ export default defineUnkPlugin({
 - `getCapabilities()`：返回 `{ chat, vision, image, contextLength }`（受当前配置及插件权限共同约束）。
 - `completeText(input)` / `streamText(input, onDelta)`：
   - 需要 `model` 权限；若传入 `imageAssetIds`，同时需要 `vision` 权限及支持视觉的模型。
-  - 硬性边界：超时 `30s`；`messages` 1–24 条且 `role` 仅允许 `'user' | 'assistant'`，字符总数 `<= 12,000`；`temperature` 范围 `0..2`；`maxTokens` 实际封顶不超过 `min(1200, profile.maxTokens)`；`imageAssetIds` 1–4 张互异图片且总量 `<= 16 MiB`，最后一条消息必须是 `user`。
+  - 硬性边界：超时 `30s`；`messages` 1–24 条且 `role` 仅允许 `'user' | 'assistant'`，字符总数 `<= 12,000`；`temperature` 范围 `0..2`；`maxTokens` 实际封顶不超过 `min(1200, profile.maxTokens)`；`imageAssetIds` 1–4 张互异图片，最后一条消息必须是 `user`。
 
 ### 5.4 `ctx.page`（网页阅读与主体图提取）
 
@@ -240,12 +240,12 @@ export default defineUnkPlugin({
 ### 5.5 `ctx.image` 与 `ctx.assets`（图片资产、生图与回传）
 
 - **`ctx.assets`**：管理当前激活周期内的内存图片（退出工作台自动释放并 `revokeObjectURL`）：
-  - `put(blob)`：仅接收 PNG/JPEG/WebP，单张 `<= 8 MiB`、分辨率 `<= 24,000,000` 像素；同时最多保留 **24 张**（替换旧图请调用 `release(assetId)` 避免超限）。
+  - `put(blob)`：仅接收非空 PNG/JPEG/WebP 图片，客户端不再设单张体积或像素上限；同时最多保留 **24 张**（替换旧图请调用 `release(assetId)` 避免超限）。
   - `getBlob(assetId)` / `release(assetId)`。
 - **`ctx.image`**：
   - `generate({ prompt, size?, signal? })`（需 `image-generation`）：`size` 仅接受 `'auto' | '1024x1024' | '1536x1024' | '1024x1536'`，返回注册后的 `PluginImage`。
   - `edit({ prompt, referenceAssetId, size?, signal? })`（需 `image-generation`）：以 `assets` 中已有图片作参考生图。
-  - `saveCanvas(canvas, { mime?, quality? })`：将 Canvas 导出为 `'image/png' | 'image/jpeg' | 'image/webp'` 资产（像素上限 `16,777,216`、大小 `<= 8 MiB`，10s 超时）。
+  - `saveCanvas(canvas, { mime?, quality? })`：将 Canvas 导出为 `'image/png' | 'image/jpeg' | 'image/webp'` 资产（画布像素上限 `16,777,216`，客户端不再设导出体积上限，10s 超时）。
   - `attachToReply(source, filename)`（需 `save-image`）：将 `assetId` 或 `HTMLCanvasElement` 附到当前工作台归属的助手回复中，返回 `'saved' | 'pending'`（30s 超时）。
 
 ### 5.6 `ctx.research`（公开资料联网检索，需 `research`）
@@ -297,7 +297,7 @@ export default defineUnkPlugin({
 
 ### 6.3 按钮与交互动效强制规范
 
-- **统一动效令牌与曲线**：插件交互过渡统一使用 `var(--unk-transition)`、`var(--unk-motion-press)`（`50ms`）、`var(--unk-motion-tap)`（`85ms`）、`var(--unk-motion-panel)`（`140ms`）与单调减速曲线 `var(--unk-ease-out)`，禁止使用 `transition: all`、布局属性过渡（`width`/`height`/`padding`/`margin`）和慢起步或末尾过冲回弹曲线。
+- **统一动效令牌与曲线**。插件交互过渡统一使用 `var(--unk-transition)`、`var(--unk-motion-press)`（`60ms`）、`var(--unk-motion-tap)`（`100ms`）、`var(--unk-motion-panel)`（`140ms`）与单调减速曲线 `var(--unk-ease-out)`，禁止使用 `transition: all`、布局属性过渡（`width`/`height`/`padding`/`margin`）和慢起步或末尾过冲回弹曲线。
 - **热路径零同步重排与零重渲染**：禁止在悬停/点击热路径读取 `offsetWidth`、`getBoundingClientRect` 后立刻触发同步重排，禁止为常规控件引入 WebGL2、整树 DOM 截图或无休止的 `requestAnimationFrame` 循环。
 - **复用宿主触感与分段/菜单控件**：
   - `.unk-plugin-root` 下的普通按钮及主按钮（`.button-primary` 或 `[data-variant="primary"]`）自动继承宿主按压缩放与落点内发光；其他自定义强调按钮可加 `data-press-glow` 复用落点内发光。

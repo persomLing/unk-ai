@@ -30,7 +30,17 @@ export function syncNode(current: Node | null | undefined, next: Node | null | u
     return true;
   }
   if ([TEXT_NODE, CDATA_SECTION_NODE, COMMENT_NODE].includes(current.nodeType)) {
-    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+    const before = current.nodeValue;
+    const after = next.nodeValue;
+    if (before === after) return true;
+    // Replacing a text node's whole value collapses live Ranges inside it.
+    // A growing Markdown tail can keep the existing selection intact.
+    if (current.nodeType === TEXT_NODE && before && after?.startsWith(before)
+      && typeof (current as Text).appendData === 'function') {
+      (current as Text).appendData(after.slice(before.length));
+    } else {
+      current.nodeValue = after;
+    }
   }
   return true;
 }

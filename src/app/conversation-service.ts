@@ -127,6 +127,7 @@ export interface ConversationState {
   isSubmitting?: boolean;
   lastSentAt?: number;
   lastSentFingerprint?: string;
+  lastQueuedSendId?: string;
   messageQueue: QueueItem[];
   pageContextPreference?: boolean;
   pageSelection?: Selection | null;
@@ -433,6 +434,11 @@ export function createConversationService(deps: ConversationDependencies) {
   async function processQueue() {
     conversationQueue.process();
   }
+  function recordSend(fingerprint: string, queuedId = '') {
+    state.lastSentFingerprint = fingerprint;
+    state.lastSentAt = Date.now();
+    state.lastQueuedSendId = queuedId;
+  }
   async function sendMessage(text = draft.value, options: SubmissionOptions = {}): Promise<boolean | void> {
     if (disposed) return;
     const deliveryId = options.commandId || options.id;
@@ -596,7 +602,7 @@ export function createConversationService(deps: ConversationDependencies) {
       fingerprint,
       lastFingerprint: state.lastSentFingerprint,
       lastSentAt: state.lastSentAt,
-    })) return;
+    }) && conversationQueue.ownsLastClick()) return;
 
     // A replacement owns a fresh submission lifecycle. Discard stale queued prompts
     // and invalidate the previous sender before starting this replacement.
@@ -646,8 +652,7 @@ export function createConversationService(deps: ConversationDependencies) {
         createdAt: now(),
       };
       conversationQueue.enqueue(queueItem);
-      state.lastSentFingerprint = fingerprint;
-      state.lastSentAt = Date.now();
+      recordSend(fingerprint, queueItem.id);
       consumeDraft();
       resizeInput();
       renderAttachments();
@@ -664,14 +669,16 @@ export function createConversationService(deps: ConversationDependencies) {
     state.submissionController = submissionController;
     state.submissionOwner = submissionOwner;
     if (command || (!agentTask && pageContextEnabled && readingPolicy.scope !== 'none')) pagePreparations.add(submissionOwner);
-    state.lastSentFingerprint = fingerprint;
-    state.lastSentAt = Date.now();
+    // Dispatch is not a new click. Keep a later queued click guarded while
+    // this older item is running, even if review changed their positions.
+    if (!options.fromQueue || !state.lastQueuedSendId || state.lastQueuedSendId === options.id) {
+      recordSend(fingerprint);
+    }
     const releaseSendLocks = () => {
       state.sendInFlight = false;
-      state.lastSentFingerprint = '';
+      if (!state.lastQueuedSendId) state.lastSentFingerprint = '';
     };
     state.sendInFlight = true;
-    state.lastSentAt = Date.now();
     state.isSubmitting = true;
     let earlyConversation: Conversation | null | undefined = null;
     let earlyUserMessage: Message | null = null;
@@ -1387,8 +1394,8 @@ export function createConversationService(deps: ConversationDependencies) {
       clearReplacedPrompts();
       // Leave editable input intact until preflight succeeds and the old answer is replaced.
       if (resend) {
-        state.lastSentFingerprint = resend.fingerprint;
-        state.lastSentAt = Date.now();
+        // Preflight may have admitted a newer queued click in the meantime.
+        if (!state.lastQueuedSendId) recordSend(resend.fingerprint);
         preparingResend = undefined;
         resend.consume();
       }
@@ -1495,7 +1502,7 @@ export function createConversationService(deps: ConversationDependencies) {
         state.submissionController = null;
         state.isSubmitting = false;
         state.sendInFlight = false;
-        if (resend && state.lastSentFingerprint === resend.fingerprint) state.lastSentFingerprint = '';
+        if (resend && !state.lastQueuedSendId && state.lastSentFingerprint === resend.fingerprint) state.lastSentFingerprint = '';
         const interrupted = !next || submissionOwner.status === 'cancelled';
         if (interrupted) conversationQueue.holdForRecall(conversation.id);
         updateComposer();

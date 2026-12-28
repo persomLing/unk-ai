@@ -14,6 +14,8 @@ type TestConfig = ProviderConfig | ReturnType<typeof readForm>;
 type ExportDownloadOptions = chrome.downloads.DownloadOptions;
 
 
+let appearanceSaving = false;
+
 async function initTheme() {
   try {
     const { theme = 'light', interfacePreferences } = await chrome.storage.local.get(['theme', 'interfacePreferences']);
@@ -36,7 +38,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && (changes.providerConfig || changes.accountSession)) {
     void syncAccountOptionsState?.();
   }
-  if (area === 'local' && changes.interfacePreferences) {
+  if (area === 'local' && changes.interfacePreferences && !appearanceSaving) {
     applySettingsAppearance(changes.interfacePreferences.newValue || DEFAULT_APPEARANCE);
   }
 });
@@ -67,6 +69,7 @@ import {
   saveAgentSettings,
 } from '../utils/agent-permissions.ts';
 import { icon, hydrateIcons } from '../sidepanel/icons.ts';
+import { attachControlFeedback } from '../ui/control-feedback.ts';
 import { createPixelClock } from '../sidepanel/features/welcome/pixel-clock.ts';
 import { paintTheme, transitionTheme } from '../ui/theme-control.ts';
 import { applyAppearance, DEFAULT_APPEARANCE, normalizeAppearance } from '../ui/appearance-control.ts';
@@ -74,6 +77,9 @@ import { emptyState } from '../ui/empty-state.ts';
 import { createModelSelection, updateModelDraft } from './model-selection.ts';
 import { createModelCatalog } from './model-catalog.ts';
 import { installSettingsNavigation, shouldShowSetupBanner } from './settings-navigation.ts';
+import { capabilityLabels, paintSettingsChanges, settingsChanges } from './settings-changes.ts';
+import { installSettingsSearch, revealSetting } from './settings-search.ts';
+import { installSettingDefaults, previewAppearance } from './settings-defaults.ts';
 import { validateModelGeneration } from './model-validation.ts';
 import { installAgentSettings } from './agent-settings.ts';
 import { createTemplateLibrary } from '../sidepanel/features/composer/template-library.ts';
@@ -148,7 +154,8 @@ const modelSelection = createModelSelection({
 const autofilledFields = new Set<Element>();
 let settingsReady = false;
 let settingsRevision = 0;
-let savedRevision = 0;
+let savedSettings: ReturnType<typeof readForm> | undefined;
+let settingsDirty = false;
 let hasSavedConfig = false;
 let disposed = false;
 let configBusy = false;
@@ -190,6 +197,7 @@ document.querySelector<HTMLButtonElement>('#flush-diagnostics')!.addEventListene
 });
 
 hydrateIcons();
+const controlFeedback = attachControlFeedback();
 let setupBannerRequired = false;
 let setupBannerTarget = '';
 let storageSpotlightTimer: number | null = null;
@@ -209,8 +217,6 @@ function spotlightStorageControl() {
     storageSpotlightTimer = null;
   }
   if (storagePanel) {
-    storagePanel.classList.remove('is-spotlight');
-    void storagePanel.offsetWidth;
     storagePanel.classList.add('is-spotlight');
     storageSpotlightTimer = window.setTimeout(() => {
       storagePanel.classList.remove('is-spotlight');
@@ -233,6 +239,7 @@ const navigation = installSettingsNavigation(document, {
   },
 });
 
+const settingsSearch = installSettingsSearch(document, navigation.show);
 let pluginManager: Awaited<ReturnType<typeof installPluginSettings>> | undefined;
 let pendingPluginTab: 'discover' | undefined;
 
@@ -381,10 +388,12 @@ function applySettingsAppearance(value: unknown): void {
   });
   document.querySelector('.appearance-texture-fieldset')?.classList.toggle('is-seasonal-overridden', seasonalActive);
   document.querySelector('.appearance-accent-fieldset')?.classList.toggle('is-seasonal-overridden', seasonalActive);
+  previewAppearance(document, appearancePreferences);
 }
 
 function updateAppearance(update: AppearanceDraft): Promise<void> {
   const revision = ++appearanceRevision;
+  appearanceSaving = true;
   const next = normalizeAppearance({ ...appearancePreferences, ...update, version: 1 });
   applySettingsAppearance(next);
   appearanceSaveQueue = appearanceSaveQueue.then(() => withPreferenceLock('interfacePreferences', signal => {
@@ -396,6 +405,8 @@ function updateAppearance(update: AppearanceDraft): Promise<void> {
   }).catch(() => {
     const status = document.querySelector('#appearance-status')!;
     if (revision === appearanceRevision) status.textContent = '保存失败，外观仅暂时应用；请重试。';
+  }).finally(() => {
+    if (revision === appearanceRevision) appearanceSaving = false;
   });
   return appearanceSaveQueue;
 }
@@ -424,6 +435,7 @@ document.querySelector('.accent-options')?.addEventListener('click', event => {
   if (button) void updateAppearance({ accent: button.dataset.appearanceAccent, seasonalTheme: 'none' });
 });
 const pixelClock = createPixelClock(document, document.querySelector('#settings-theme'));
+const settingDefaults = installSettingDefaults(document, updateAppearance);
 applySettingsAppearance(appearancePreferences);
 initTheme();
 
@@ -442,13 +454,19 @@ document.querySelector<HTMLButtonElement>('#settings-theme')?.addEventListener('
 function renderSaveState() {
   const node = document.querySelector<HTMLElement>('#save-state');
   if (!node) return;
+  const draft = savedSettings ? readForm() : null;
+  const changes = !accountManaged && savedSettings && draft ? settingsChanges(savedSettings, draft) : null;
+  settingsDirty = changes?.dirty ?? false;
+  paintSettingsChanges(document, changes, accountManaged);
+  const selected = draft?.models.find(model => model.id === draft.selectedModelId);
+  renderCapabilities(selected);
   if (accountManaged) {
     document.body.dataset.settingsDirty = 'false';
     node.dataset.state = 'saved';
     node.textContent = '当前由账号登录托管（只读）';
     return;
   }
-  const dirty = settingsRevision !== savedRevision;
+  const dirty = settingsDirty;
   document.body.dataset.settingsDirty = dirty ? 'true' : 'false';
   node.dataset.state = dirty ? 'dirty' : 'saved';
   node.textContent = !settingsReady ? '正在读取配置…' : dirty ? '有未保存的修改' : hasSavedConfig ? '模型配置已保存' : '配置后保存以开始使用';
@@ -614,7 +632,7 @@ function currentGenerationSettings(): ModelGenerationSettings {
 
 function applyModelKindVisibility() {
   const isImage = modelKind.value === 'image';
-  for (const selector of ['#generation-fields', '.temperature-field', '.capability-row']) {
+  for (const selector of ['#generation-advanced', '.capability-row']) {
     const node = document.querySelector<HTMLElement>(selector);
     if (node) node.hidden = isImage;
   }
@@ -684,7 +702,7 @@ function renderLibrary() {
   modelLibrary.innerHTML = profileLibrary.map((profile, index) => `
     <article class="library-item ${profile.id === selectedId ? 'is-selected' : ''}" data-library-model-id="${escapeHtml(profile.id)}" data-library-index="${index}" draggable="${total > 1 && !accountManaged ? 'true' : 'false'}" tabindex="0" role="button" aria-label="${accountManaged ? '查看模型' : '编辑模型'} ${escapeHtml(profile.name)}">
       ${total > 1 && !accountManaged ? '<span class="library-drag-handle" aria-hidden="true" title="拖动调整顺序">⋮⋮</span>' : ''}
-      <div class="library-item-body"><strong>${escapeHtml(profile.name)}</strong><span class="library-kind${profile.kind === 'image' ? ' is-image' : ''}">${profile.kind === 'image' ? '生图' : '对话'}</span><small>${escapeHtml(profile.id)} · ${profile.kind === 'image' ? '生图模型，不参与对话' : profile.contextLength ? `${Number(profile.contextLength).toLocaleString('zh-CN')} 上下文` : '上下文跟随服务商'}</small></div>
+      <div class="library-item-body"><strong>${escapeHtml(profile.name)}</strong><span class="library-kind${profile.kind === 'image' ? ' is-image' : ''}">${profile.kind === 'image' ? '生图' : '对话'}</span><div class="model-capabilities">${capabilitiesMarkup(profile)}</div><small>${escapeHtml(profile.id)} · ${profile.kind === 'image' ? '生图模型，不参与对话' : profile.contextLength ? `${Number(profile.contextLength).toLocaleString('zh-CN')} 上下文` : '上下文跟随服务商'}</small></div>
       <div class="library-actions">
         ${total > 1 ? `<div class="library-order-group" role="group" aria-label="调整顺序">
           <button class="library-move" type="button" data-move-model="${escapeHtml(profile.id)}" data-move-dir="-1" aria-label="上移 ${escapeHtml(profile.name)}" title="上移"${accountManaged || index === 0 ? ' disabled' : ''}>${icon('chevron-up')}</button>
@@ -707,6 +725,20 @@ function renderImageModelSelect() {
   imageModelSelect.disabled = accountManaged || !imageModels.length;
 }
 
+function capabilitiesMarkup(profile: ModelProfile) {
+  if (profile.kind === 'image') return '';
+  return capabilityLabels(profile).map(label => `<span>${label}</span>`).join('');
+}
+
+function renderCapabilities(profile?: ModelProfile) {
+  const markup = profile ? capabilitiesMarkup(profile) : '';
+  const cards = [document.getElementById('parameters-capabilities'),
+    modelLibrary.querySelector('.is-selected .model-capabilities')];
+  for (const node of cards) {
+    if (node && node.innerHTML !== markup) node.innerHTML = markup;
+  }
+}
+
 function renderParametersModelName(profile: ModelProfile | null) {
   parametersModelName.hidden = !profile;
   parametersModelName.textContent = profile ? `正在编辑：${profile.name}` : '';
@@ -714,7 +746,7 @@ function renderParametersModelName(profile: ModelProfile | null) {
 function renderModelMeta(model: DiscoveredModel | null | undefined) {
   modelMeta.hidden = !model;
   if (!model) return;
-  const details = [model.description, model.contextLength ? `上下文 ${Number(model.contextLength).toLocaleString(`zh-CN`)}` : ``, model.maxOutputTokens ? `输出 ${Number(model.maxOutputTokens).toLocaleString(`zh-CN`)}` : ``, model.temperature !== undefined && model.temperature !== null ? `Temperature ${model.temperature}` : ``, model.supportsReasoning ? `思考` : ``, model.supportsVision ? `视觉` : ``].filter(Boolean);
+  const details = [model.description, model.contextLength ? `上下文 ${Number(model.contextLength).toLocaleString(`zh-CN`)}` : ``, model.maxOutputTokens ? `输出 ${Number(model.maxOutputTokens).toLocaleString(`zh-CN`)}` : ``, model.temperature !== undefined && model.temperature !== null ? `Temperature ${model.temperature}` : ``, ...capabilityLabels(model)].filter(Boolean);
   modelMeta.innerHTML = `<strong>${escapeHtml(model.name)}</strong><span>${escapeHtml(model.id)}</span><small>${escapeHtml(details.join(` · `))}</small>`;
 }
 
@@ -752,7 +784,7 @@ function renderDiscoveredModels() {
     return;
   }
   modelSelect.innerHTML = '<option value="">选择要添加的模型</option>' + discoveredModels.map((model) => {
-      const tags = [model.kind === 'image' ? '生图' : '', model.supportsReasoning ? '思考' : '', model.supportsVision ? '视觉' : ''].filter(Boolean).join(' / ');
+      const tags = capabilityLabels(model).join(' / ');
       return `<option value="${escapeHtml(model.id)}">${escapeHtml(`${model.name}${model.name !== model.id ? ` · ${model.id}` : ''}${tags ? ` · ${tags}` : ''}`)}</option>`;
     }).join('');
   modelSelect.disabled = accountManaged || !discoveredModels.length;
@@ -843,7 +875,10 @@ function readForm() {
 
 function validate(config: TestConfig): void {
   form.querySelectorAll('[aria-invalid]').forEach((input) => input.removeAttribute('aria-invalid'));
-  if (!config.models.length) throw new Error('请先获取模型并添加到模型库。');
+  if (!config.models.length) {
+    navigation.show('models-section');
+    throw new Error('请先获取模型并添加到模型库。');
+  }
   if (!providerConfigUsable(config)) {
     if (!config.endpointUrl) {
       navigation.show('providers-section');
@@ -856,6 +891,8 @@ function validate(config: TestConfig): void {
   for (const [name, label] of [['webSearchEndpoint', '搜索接口名'], ['webFetchEndpoint', '抓取接口名']] as const) {
     if (config[name] && (!/^[a-z0-9][a-z0-9_./-]*$/i.test(config[name]) || config[name].includes('..'))) {
       form.elements[name]?.setAttribute('aria-invalid', 'true');
+      navigation.show('research-section');
+      revealSetting(form.elements[name]);
       throw new Error(`${label}只能包含路径字符，且不能包含 ..。`);
     }
   }
@@ -868,7 +905,8 @@ function validate(config: TestConfig): void {
     const field = form.elements[(error as { field: NumericField }).field as NumericField];
     field?.setAttribute('aria-invalid', 'true');
     navigation.show('parameters-section');
-    field?.focus();
+    if (field) revealSetting(field);
+    renderSaveState();
     throw error;
   }
 }
@@ -879,7 +917,7 @@ async function persist({ quiet = false } = {}) {
   validate(config);
   const saved = await saveProviderConfig(config);
   hasSavedConfig = true;
-  savedRevision = revision;
+  savedSettings = config;
   if (settingsRevision === revision) profileLibrary = saved.models;
   renderSaveState();
   if (!quiet) setStatus(settingsRevision === revision ? '设置已保存，可以在侧边栏切换模型和强度。' : '已保存刚才提交的配置；新的修改仍未保存。', 'success');
@@ -1272,6 +1310,9 @@ form.addEventListener('input', (event) => {
   }
 });
 window.addEventListener('pagehide', () => {
+  settingsSearch.dispose();
+  settingDefaults.dispose();
+  controlFeedback.dispose();
   reducedCompanionMotion.removeEventListener('change', syncCompanionControls);
   disposed = true;
   if (storageSpotlightTimer !== null) {
@@ -1379,7 +1420,8 @@ async function loadProviderConfigIntoForm() {
     renderModelMeta(null);
   }
   renderDiscoveredModels();
-  savedRevision = settingsRevision;
+  // Capture the controls as presented (including legacy selection and defaults).
+  savedSettings = readForm();
   renderSaveState();
 }
 
@@ -1447,7 +1489,7 @@ async function refreshOptionsForAccountState(session: AccountSession | null = nu
   if (disposed || syncingAccountOptions) return;
   const nextSession = session || await getAccountSession();
   if (disposed) return;
-  if (!force && !accountManaged && nextSession?.mode !== 'account' && (configBusy || settingsRevision !== savedRevision)) {
+  if (!force && !accountManaged && nextSession?.mode !== 'account' && (configBusy || settingsDirty)) {
     return;
   }
   syncingAccountOptions = true;

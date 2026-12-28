@@ -6,7 +6,7 @@ export const MAGNETIC_PULL_SELECTOR = '#new-chat, .send-button, #previous-chat-b
 const MAX_TRAVEL = 4;
 const RESISTANCE = 0.35;
 const DRAG_DEADZONE = 2;
-const RELEASE_SPRING = { omega: 34, zeta: 0.85 };
+const RELEASE_SPRING = { omega: 85, zeta: 1 };
 
 type PullTarget = HTMLElement & { disabled?: boolean };
 type SettlingEntry = { sx: Spring; sy: Spring; unsub: () => void };
@@ -21,7 +21,7 @@ function formatTranslate(x: number, y: number): string {
 }
 
 /**
- * Attaches restrained rubber-band drag pull with spring rebound to isolated primary controls.
+ * Keep a small drag response on primary controls with a critically damped release.
  */
 export function attachMagneticPull(root: Document = document): { dispose(): void } {
   const view = root.defaultView ?? null;

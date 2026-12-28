@@ -26,7 +26,7 @@ export function bindUsage() {
       <div class="usage-kpi-card"><span>参考费用</span><strong data-kpi="fee">—</strong><small data-kpi="fee-note">按完成时单价</small></div>
     </div>
     <details class="settings-details usage-rate-details">
-      <summary><span>配置模型单价</span>${icon('chevron-down')}</summary>
+      <summary><span>配置模型单价 · 单独保存</span>${icon('chevron-down')}</summary>
       <div class="usage-rate-panel">
         <div class="field-grid">
           <div class="field"><label for="rate-model">模型</label><select id="rate-model"></select></div>
@@ -98,12 +98,29 @@ export function bindUsage() {
     clearCancel.hidden = !active;
   }
 
+  function showPriceChanges() {
+    const price = prices[model.value];
+    function mark(input: HTMLInputElement | HTMLSelectElement, modified: boolean) {
+      root.querySelector(`label[for="${input.id}"]`)?.toggleAttribute('data-setting-modified', modified);
+    }
+    mark(currency, currency.value !== (price?.currency || 'CNY'));
+    fields.forEach((field, index) => {
+      const value = field.value ? field.valueAsNumber : undefined;
+      mark(field, field.validity.badInput || value !== price?.[keys[index]!]);
+    });
+    root.querySelector('.usage-rate-details summary')?.toggleAttribute('data-setting-modified',
+      !!root.querySelector('label[data-setting-modified]'));
+  }
+  currency.addEventListener('input', showPriceChanges);
+  fields.forEach(field => field.addEventListener('input', showPriceChanges));
+
   function fill() {
     const price = prices[model.value];
     currency.value = price?.currency || 'CNY';
     fields.forEach((field, index) => {
       field.value = String(price?.[keys[index]!] ?? '');
     });
+    showPriceChanges();
   }
 
   function updateKpis() {
@@ -253,6 +270,7 @@ export function bindUsage() {
       signal.throwIfAborted();
       await chrome.storage.local.set({ [RATES]: { ...values, [id]: price } });
       prices = { ...values, [id]: price };
+      showPriceChanges();
       setStatus('单价已保存，仅对后续请求生效。', 'success');
     }).catch(report);
   };

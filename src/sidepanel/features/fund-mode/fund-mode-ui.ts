@@ -769,10 +769,9 @@ export function createFundModeController({
     if (!active || doc?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const button = fundBar?.querySelector<HTMLButtonElement>('[data-fund-action="toggle-basket"]');
     if (!button) return;
-    stopBasketPulse();
-    void button.offsetWidth;
+    if (basketPulseTimer !== null) clearTimeout(basketPulseTimer);
     button.classList.add('is-pulsing');
-    basketPulseTimer = setTimeout(stopBasketPulse, 450);
+    basketPulseTimer = setTimeout(stopBasketPulse, 180);
   }
 
   function queueBasketUpdate(operation: () => Promise<BasketUpdate>, interactive = false) {

@@ -279,7 +279,6 @@ export function createPluginHostContext(manifest: PluginManifest, scope: PluginE
         || new Set(ids).size !== ids.length || safe.at(-1)?.role !== 'user') throw new Error('请选择 1–4 张不同的工作台图片。');
     }
     const photos = (ids ?? []).map(key => ({ key, blob: assets.getBlob(key) }));
-    if (photos.reduce((sum, item) => sum + item.blob.size, 0) > 16 * 1024 * 1024) throw new Error('视觉请求的图片总量超过 16 MiB。');
     return modelOperation('model', signal, async () => {
       const run = ports.modelGateway.createRun({ runId: `plugin-${id}-${crypto.randomUUID()}`, profile, signal });
       try {

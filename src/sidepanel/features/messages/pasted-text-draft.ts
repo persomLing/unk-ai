@@ -1,4 +1,12 @@
 interface PastedTextPart { id: string; at: number; text: string }
+export interface PastedTextSnapshot {
+  visible: string;
+  parts: readonly PastedTextPart[];
+  start: number;
+  end: number;
+  direction: HTMLTextAreaElement['selectionDirection'];
+  scrollTop: number;
+}
 export type PastedTextAnchor = Pick<PastedTextPart, 'id' | 'at'>;
 export interface EditableDraft {
   text: string;
@@ -19,6 +27,8 @@ interface PastedTextDraftOptions {
   notify?: (message: string) => void;
   getScope?: () => unknown;
   canEdit?: () => boolean;
+  onFold?: (id: string, text: string) => void;
+  beforeRemove?: (snapshot: PastedTextSnapshot) => () => void;
 }
 
 export const PASTED_TEXT_CHAR_THRESHOLD = 1000;
@@ -44,7 +54,7 @@ function changedRange(previous: string, next: string) {
 /** Fold only the view of pasted text. The application still submits one complete
  * user string through its existing draft and queue path; no attachment is made. */
 export function createPastedTextDraft({ input, container, onChange = () => {},
-  onPreview = () => {}, notify = () => {}, getScope = () => null, canEdit = () => true }: PastedTextDraftOptions) {
+  onPreview = () => {}, notify = () => {}, getScope = () => null, canEdit = () => true, onFold, beforeRemove }: PastedTextDraftOptions) {
   const document = input.ownerDocument;
   let scope = getScope() ?? null;
   let visible = String(input.value || '');
@@ -106,6 +116,23 @@ export function createPastedTextDraft({ input, container, onChange = () => {},
   }
 
   function changed() { onChange(compose()); }
+
+  // Keep folded spans separate from the native textarea's normalized newlines.
+  function snapshot(): PastedTextSnapshot {
+    reconcile();
+    return { visible, parts: parts.map(part => ({ ...part })), start: input.selectionStart,
+      end: input.selectionEnd, direction: input.selectionDirection, scrollTop: input.scrollTop };
+  }
+
+  function restore(saved?: PastedTextSnapshot) {
+    if (disposed) return;
+    beforeInput = null;
+    visible = saved?.visible ?? '';
+    parts = saved?.parts.map(part => ({ ...part })) ?? [];
+    input.value = visible;
+    input.setSelectionRange(saved?.start ?? 0, saved?.end ?? 0, saved?.direction);
+    render();
+  }
 
   function titleFor(part: PastedTextPart) {
     const firstLine = part.text.split(/\r\n?|\n/).find(line => line.trim()) || '粘贴的文本';
@@ -178,13 +205,15 @@ export function createPastedTextDraft({ input, container, onChange = () => {},
     for (const part of parts) {
       if (part.at > start) part.at = part.at >= end ? part.at - (end - start) : start;
     }
-    parts.splice(insertion < 0 ? parts.length : insertion, 0, { id: `pasted-text-${++nextId}`, at: start, text });
+    const id = `pasted-text-${++nextId}`;
+    parts.splice(insertion < 0 ? parts.length : insertion, 0, { id, at: start, text });
     visible = visible.slice(0, start) + visible.slice(end);
     input.value = visible;
     input.setSelectionRange(start, start);
     beforeInput = null;
     render();
     changed();
+    onFold?.(id, text);
     return true;
   }
 
@@ -214,6 +243,7 @@ export function createPastedTextDraft({ input, container, onChange = () => {},
     }
     if (!canEdit()) { notify('当前暂时无法修改输入，请稍后再试。'); return; }
     reconcile();
+    const removed = button!.dataset.pastedTextAction === 'remove' && beforeRemove ? beforeRemove(snapshot()) : null;
     parts.splice(index, 1);
     if (button!.dataset.pastedTextAction === 'edit') {
       // Native textarea editing normalizes line endings. Use that length before
@@ -230,6 +260,7 @@ export function createPastedTextDraft({ input, container, onChange = () => {},
     beforeInput = null;
     render();
     changed();
+    removed?.();
   }
 
   input.addEventListener('beforeinput', onBeforeInput);
@@ -237,6 +268,33 @@ export function createPastedTextDraft({ input, container, onChange = () => {},
   render();
 
   return {
+    snapshot, restore,
+    foldedCount: () => parts.length,
+    replaceRange(start: number, end: number, text: string) {
+      if (disposed || !canEdit()) return false;
+      reconcile();
+      if (visible.length - (end - start) + text.length > PASTED_TEXT_CHAR_LIMIT) {
+        notify('处理后超过 200,000 字符，请先缩短内容。');
+        return false;
+      }
+      beforeInput = { value: visible, start, end };
+      input.setRangeText(text, start, end, 'end');
+      handleInput();
+      return true;
+    },
+    replaceFolded(id: string, replacement: string) {
+      if (disposed || !canEdit()) return false;
+      const part = parts.find(item => item.id === id);
+      if (!part) return false;
+      if (replacement.length + parts.reduce((n, item) => n + (item === part ? 0 : item.text.length), 0) > PASTED_TEXT_CHAR_LIMIT) {
+        notify('处理后超过 200,000 字符，请先缩短内容。');
+        return false;
+      }
+      part.text = replacement;
+      render();
+      changed();
+      return true;
+    },
     handlePaste,
     handleInput,
     getValue() {

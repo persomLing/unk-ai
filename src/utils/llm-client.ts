@@ -1,6 +1,7 @@
 import { awaitWithAbort } from './abortable.ts';
 import { PUBLIC_RESEARCH_TEXT_CHARS } from './public-research-limits.ts';
 import { IMAGE_PROMPT_LIMIT, imageReferenceData } from './image-generation-command.ts';
+import { createImageEncoder, decodeImageBase64 } from './image-base64.ts';
 
 const MAX_ERROR_LENGTH = 1000;
 const ENDPOINT_SUFFIX = /\/(?:chat\/completions|images\/(?:generations|edits)|models|web_search|web_fetch)\/?$/i;
@@ -8,7 +9,6 @@ export const DEFAULT_WEB_SEARCH_ENDPOINT = 'web_search';
 export const DEFAULT_WEB_FETCH_ENDPOINT = 'web_fetch';
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 0;
 export const IMAGE_SIZES = Object.freeze(['auto', '1024x1024', '1536x1024', '1024x1536']);
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const RESEARCH_ENDPOINT_CANDIDATES = Object.freeze({
   search: Object.freeze(['tools/search', 'web_search', 'search', 'web/search', 'tools/web_search']),
   fetch: Object.freeze(['tools/fetch', 'web_fetch', 'fetch', 'web/fetch', 'tools/web_fetch']),
@@ -188,10 +188,12 @@ type ResearchProbe = { supported: boolean; endpoint: string; endpointName: strin
 
 type ModelPayload = Partial<Record<'id' | 'name' | 'display_name' | 'description' | 'reasoning_efforts'
   | 'reasoning_default_effort' | 'supports_images' | 'supports_reasoning' | 'input_modalities' | 'output_modalities'
+  | 'supports_tools' | 'supports_tool_calling' | 'supported_parameters'
   | 'temperature' | 'default_temperature' | 'context_length' | 'context_window' | 'max_allowed_size'
   | 'input_token_limit' | 'max_output_tokens' | 'max_output' | 'max_completion_tokens' | 'output_token_limit', unknown>> & {
   modalities?: { input?: unknown; output?: unknown };
-  capabilities?: { input_modalities?: unknown; output_modalities?: unknown; reasoning?: unknown; vision?: unknown };
+  capabilities?: { input_modalities?: unknown; output_modalities?: unknown; reasoning?: unknown; vision?: unknown;
+    tools?: unknown; tool_calling?: unknown; function_calling?: unknown };
   generation_parameters?: { temperature?: unknown };
   generation?: { temperature?: unknown };
 };
@@ -952,6 +954,12 @@ export function normalizeModel(item: ModelPayload | null | undefined) {
   const supportsVision = booleanValue(item.supports_images)
     ?? booleanValue(item.capabilities?.vision)
     ?? includesImageModality(modalities);
+  const supportsTools = booleanValue(item.supports_tools)
+    ?? booleanValue(item.supports_tool_calling)
+    ?? booleanValue(item.capabilities?.tools)
+    ?? booleanValue(item.capabilities?.tool_calling)
+    ?? booleanValue(item.capabilities?.function_calling)
+    ?? (Array.isArray(item.supported_parameters) && item.supported_parameters.includes('tools'));
   const temperature = numericValue(
     item.temperature
     ?? item.default_temperature
@@ -979,6 +987,7 @@ export function normalizeModel(item: ModelPayload | null | undefined) {
     ),
     supportsReasoning: kind === 'image' ? false : supportsReasoning,
     supportsVision: kind === 'image' ? false : supportsVision,
+    ...(kind === 'chat' && supportsTools ? { supportsTools: true as const } : {}),
     temperature,
     reasoningEfforts,
     reasoningDefaultEffort: String(item.reasoning_default_effort || ''),
@@ -1537,15 +1546,14 @@ async function textCompletion({
 
 function generatedImageDataUrl(value: string): string {
   const base64 = value.replace(/\s/g, '');
-  if (base64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) throw new Error('生成的图片超过 8 MiB 上限。');
-  if (!/^[a-z0-9+/]+={0,2}$/i.test(base64)) throw new Error('生图服务返回的图片 Base64 数据已损坏。');
-  let binary;
-  try { binary = atob(base64); } catch { throw new Error('生图服务返回的图片 Base64 数据已损坏。'); }
-  if (!binary.length) throw new Error('生图服务返回了空图片。');
-  if (binary.length > MAX_IMAGE_BYTES) throw new Error('生成的图片超过 8 MiB 上限。');
-  const mime = binary.startsWith('\xff\xd8\xff') ? 'image/jpeg'
-    : binary.startsWith('RIFF') && binary.slice(8, 12) === 'WEBP' ? 'image/webp'
-      : binary.startsWith('GIF8') ? 'image/gif' : 'image/png';
+  if (!base64) throw new Error('生图服务返回了空图片。');
+  if (!/^[a-z0-9+/]+={0,2}$/i.test(base64) || base64.length % 4 === 1
+    || (base64.endsWith('=') && base64.length % 4 !== 0)) throw new Error('生图服务返回的图片 Base64 数据已损坏。');
+  // The encoded data is already in the required form. Decode only the signature.
+  const header = atob(base64.slice(0, 16));
+  const mime = header.startsWith('\xff\xd8\xff') ? 'image/jpeg'
+    : header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP' ? 'image/webp'
+      : header.startsWith('GIF8') ? 'image/gif' : 'image/png';
   return `data:${mime};base64,${base64}`;
 }
 
@@ -1560,36 +1568,24 @@ async function fetchImageAsDataUrl(url: string, signal: AbortSignal | undefined,
   const type = String(response.headers.get('content-type') || 'image/png').split(';')[0]!.trim().toLowerCase().replace('image/jpg', 'image/jpeg');
   const rejectDownload = (message: string): never => { void response.body?.cancel().catch(() => {}); throw new Error(message); };
   if (!/^image\/(?:png|jpeg|webp|gif)$/.test(type)) rejectDownload('生图结果的图片格式不受支持，需为 PNG、JPEG、WebP 或 GIF。');
-  const declaredBytes = Number(response.headers.get('content-length'));
-  if (declaredBytes > MAX_IMAGE_BYTES) rejectDownload('生成的图片超过 8 MiB 上限。');
   if (!response.body) throw new Error('生图服务返回了空图片。');
-  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
-  let total = 0, completed = false;
+  const reader = response.body.getReader(), encoder = createImageEncoder();
+  let completed = false;
   try {
     while (true) {
       const part = await awaitWithAbort(reader.read(), signal);
       signal?.throwIfAborted();
       if (part.done) { completed = true; break; }
-      total += part.value.byteLength;
-      if (total > MAX_IMAGE_BYTES) throw new Error('生成的图片超过 8 MiB 上限。');
-      chunks.push(part.value);
+      encoder.append(part.value);
     }
   } finally {
     if (!completed) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  const bytes = new Uint8Array(total);
-  let copied = 0;
-  for (const part of chunks) { bytes.set(part, copied); copied += part.byteLength; }
   signal?.throwIfAborted();
-  if (!bytes.byteLength) throw new Error('生图服务返回了空图片。');
-  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('生成的图片超过 8 MiB 上限。');
-  let binary = '';
-  const chunk = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunk) as unknown as number[]);
-  }
-  return `data:${type};base64,${btoa(binary)}`;
+  const encoded = encoder.finish();
+  if (!encoded) throw new Error('生图服务返回了空图片。');
+  return `data:${type};base64,${encoded}`;
 }
 
 /**
@@ -1622,7 +1618,7 @@ async function imageGeneration({
   let payloadBody;
   if (referenceImage !== undefined) {
     const { mime, encoded } = imageReferenceData(referenceImage);
-    const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+    const bytes = decodeImageBase64(encoded);
     payloadBody = new FormData();
     for (const [key, value] of Object.entries(body)) payloadBody.set(key, String(value));
     payloadBody.set('image', new Blob([bytes], { type: mime }), `reference.${mime.split('/')[1]}`);

@@ -119,16 +119,15 @@ export function revealSuggestions(node: Element | null | undefined, delay: numbe
 export function revealGeneratedImage(image: HTMLImageElement, { delay = 0, reservedHeight = 0 } = {}) {
   if (!allowsMotion(image)) return;
   const media = image.parentElement!;
-  const height = media.offsetHeight;
-  if (reservedHeight > 0 && height > 0 && Math.abs(height - reservedHeight) > 1) {
+  if (reservedHeight > 0) {
     playMotion(media, 'image-resize', [
-      { height: `${reservedHeight}px`, overflow: 'clip' }, { height: `${height}px`, overflow: 'clip' },
-    ], { duration: 210 });
+      { opacity: 0.65 }, { opacity: 1 },
+    ], { duration: 160 });
   }
   function revealImage() {
     media.classList.remove('is-decoding');
     if (!image.isConnected || !image.naturalWidth) return;
-    const fade = reveal(image, 'image-ready', { duration: 230, delay });
+    const fade = reveal(image, 'image-ready', { duration: 180, delay });
     if (!fade) return;
     media.classList.add('is-revealing');
     const finish = () => media.classList.remove('is-revealing');

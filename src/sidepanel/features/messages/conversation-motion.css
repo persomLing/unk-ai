@@ -63,7 +63,7 @@
   .message-sources.is-open .source-popover-item:nth-child(6) { animation-delay: 125ms; }
 
   .generated-image-placeholder, .generated-image-media:is(.is-decoding, .is-revealing) { overflow: clip; }
-  .generated-image-placeholder::before, .generated-image-media:is(.is-decoding, .is-revealing)::before {
+  .generated-image-placeholder:not(.direct-image-placeholder)::before, .generated-image-media:is(.is-decoding, .is-revealing)::before {
     content: '';
     position: absolute;
     inset: 0;

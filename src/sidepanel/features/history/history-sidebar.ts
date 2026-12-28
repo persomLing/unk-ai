@@ -13,7 +13,18 @@ type ErrorNotice = { message?: string };
 type DeletionResult = Awaited<ReturnType<typeof trashSavedConversations>>;
 type RestoreResult = Awaited<ReturnType<typeof restoreTrashedConversations>>;
 type MenuKind = 'chat' | 'group' | 'global' | 'selection';
-type Menu = { kind: MenuKind; id: string | null; page: 'main' | 'move'; focusKey?: FocusKey | null; x: number; y: number };
+type Menu = { kind: MenuKind; id: string | null; page: 'main' | 'move'; focusKey?: FocusKey | null; x: number; y: number; cursor: boolean };
+
+export function historyMenuPosition({ x, y, cursor }: Pick<Menu, 'x' | 'y' | 'cursor'>,
+  box: Pick<DOMRect, 'width' | 'height'>, drawer: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>) {
+  const maxX = drawer.clientWidth - box.width - 8;
+  const maxY = drawer.clientHeight - box.height - 8;
+  const flipX = cursor && x + 3 > maxX && x - box.width >= 8;
+  const flipY = cursor && y + 3 > maxY && y - box.height >= 8;
+  const left = Math.max(8, Math.min(maxX, flipX ? x - box.width - 3 : x + (cursor ? 3 : 0)));
+  const top = Math.max(8, Math.min(maxY, flipY ? y - box.height - 3 : y + (cursor ? 3 : 0)));
+  return { left, top, offset: y > top + box.height / 2 ? '3px' : '-3px' };
+}
 type EditForm = { kind: HistoryDragKind; id: string | null; value: string; error: string };
 type GroupDrop = { id: string; side: 'before' | 'after' };
 type Drag = { kind: 'group'; id: string; target: GroupDrop | null; origin: HistoryDragPoint | null; ids?: never }
@@ -415,12 +426,13 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
       else if (menu.kind === 'selection') items = `<div class="ho-menu-heading">已选 ${state.selected.size} 条对话</div>` + menuItem('move-menu', '移动所选对话', 'folder-input') + menuItem('delete-chats', '删除所选对话…', 'trash', { extra: 'ho-danger' });
       else items = menuItem('pin', state.organization?.pinned?.includes(menu.id!) ? '取消置顶' : '置顶对话', 'arrow-up')
         + menuItem('rename', '重命名', 'pencil') + menuItem('move-menu', '移至分组', 'folder-input') + menuItem('select-many', '选择多个', 'list-checks') + '<hr>' + menuItem('delete-chats', '删除对话…', 'trash', { extra: 'ho-danger' });
-      overlay.innerHTML = `<div class="ho-menu ui-popover" role="menu" aria-label="${menu.kind === 'group' ? '分组操作' : '对话操作'}">${items}</div>`;
+      overlay.innerHTML = `<div class="ho-menu ui-popover" data-menu-glider role="menu" aria-label="${menu.kind === 'group' ? '分组操作' : '对话操作'}">${items}</div>`;
       drawer.append(overlay);
       const node = overlay.firstElementChild as HTMLElement;
-      const box = node.getBoundingClientRect();
-      node.style.left = Math.max(8, Math.min(menu.x, drawer.clientWidth - box.width - 8)) + 'px';
-      node.style.top = Math.max(8, Math.min(menu.y, drawer.clientHeight - box.height - 8)) + 'px';
+      const position = historyMenuPosition(menu, node.getBoundingClientRect(), drawer);
+      node.style.left = position.left + 'px';
+      node.style.top = position.top + 'px';
+      node.style.setProperty('--popover-offset-y', position.offset);
       restoreFocus(previousFocus, overlay);
     } else {
       const drag = state.drag!;
@@ -434,7 +446,8 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (blocked() || state.form || state.drag) return;
     const bounds = drawer.getBoundingClientRect(), rect = anchor.getBoundingClientRect();
     const focusTarget = anchor.matches('button,input,select') ? anchor : anchor.querySelector('[data-open-chat],[data-collapse]') || drawer.querySelector('#history-manage');
-    state.menu = { kind, id, page: 'main', focusKey: focusKey(focusTarget), x: (point?.x ?? (rect.right - 220)) - bounds.left, y: (point?.y ?? rect.bottom + 5) - bounds.top };
+    state.menu = { kind, id, page: 'main', focusKey: focusKey(focusTarget), cursor: Boolean(point),
+      x: (point?.x ?? (rect.right - 220)) - bounds.left, y: (point?.y ?? rect.bottom + 5) - bounds.top };
     renderOverlay(); overlay?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
   }
   function closeMenu(focus = false) { const key = state.menu?.focusKey; state.menu = null; renderOverlay(); if (focus) restoreFocus(key); }
@@ -735,6 +748,7 @@ export function createHistorySidebar({ drawer, organization, onOpen, onNew, onRe
     if (state.form && !state.working && !(event.target as Element | null)?.closest?.('.ho-inline')) cancelName();
   }, { signal, capture: true });
   list.addEventListener('scroll', () => { if (state.menu) closeMenu(); }, { signal });
+  win.addEventListener('resize', () => { if (state.menu) renderOverlay(); }, { signal });
 
   function groupDrop(point: HistoryDragPoint, target: HTMLElement | null | undefined): GroupDrop | null {
     if (!canReorder() || !target || !list.contains(target)) return null;

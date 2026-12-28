@@ -70,19 +70,22 @@ function readyFigure(item: ImageAttachment, index: number, total: number, allowI
   </figure>`;
 }
 
-export function imageReplyPlaceholder(layout: IllustrationLayout | null | undefined): string {
+function progressMeter(startedAt?: number): string {
+  return `<div class="image-progress-meter" data-image-progress="${Number.isFinite(startedAt) ? startedAt : ''}" role="progressbar" aria-label="预估生图进度" aria-live="off">
+    <span class="image-progress-dial">
+      <svg viewBox="0 0 80 80" aria-hidden="true" fill="none">
+        <circle class="image-progress-track" cx="40" cy="40" r="37"/>
+        <circle class="image-progress-arc" cx="40" cy="40" r="37" pathLength="100" transform="rotate(-90 40 40)"/>
+      </svg>
+      <span class="image-progress-value"><b>0</b><span>%</span></span>
+    </span>
+    <span class="image-progress-caption">预估进度</span>
+  </div>`;
+}
+
+export function imageReplyPlaceholder(layout: IllustrationLayout | null | undefined, startedAt = Date.now()): string {
   return `<div class="generated-image-placeholder direct-image-placeholder" data-image-reply-placeholder style="${illustrationLayoutStyle(layout)}" role="status" aria-label="正在生成图片">
-    <div class="direct-image-aurora" aria-hidden="true"></div>
-    <div class="direct-image-shimmer" aria-hidden="true"></div>
-    <div class="direct-image-loading-stage" aria-hidden="true">
-      <div class="direct-image-orb">
-        <span class="direct-image-ring"></span>
-        <span class="direct-image-icon">${icon('sparkles')}</span>
-      </div>
-      <span class="direct-image-loading-title">正在绘制画面</span>
-      <span class="direct-image-loading-sub">构图与细节渲染中，完成后将自动呈现</span>
-      <div class="direct-image-loading-bar"><i></i></div>
-    </div>
+    ${progressMeter(startedAt)}
   </div>`;
 }
 
@@ -90,8 +93,12 @@ function pendingFigure(item: IllustrationItem, index: number, total: number): st
   const caption = escapeHtml(item.name || '配图');
   const label = item.phase === 'planning' ? '正在判断图片布局…' : item.kind === 'frame' ? '正在截取视频画面并审阅…' : '正在生成图片…';
   const style = illustrationLayoutStyle(item.layout, { videoFrame: item.kind === 'frame' ? {} : null });
+  const generating = item.kind === 'generated' && item.phase !== 'planning';
   return `<figure class="generated-image is-loading" ${locationAttributes(item, index, total)} style="${style}" aria-busy="true">
-    <div class="generated-image-placeholder" role="status"><div class="generated-image-progress"><span class="illustration-progress-label"><span class="illustration-spinner" aria-hidden="true"></span><span>${label}</span></span><button class="illustration-cancel" data-action="cancel-illustration" type="button" title="取消本轮剩余配图">取消配图</button></div></div>
+    <div class="generated-image-placeholder${generating ? ' direct-image-placeholder' : ''}" role="status" aria-label="${label}"><div class="generated-image-progress">
+      ${generating ? progressMeter() : `<span class="illustration-progress-label"><span class="illustration-spinner" aria-hidden="true"></span><span>${label}</span></span>`}
+      <button class="illustration-cancel" data-action="cancel-illustration" type="button" title="取消本轮剩余配图">取消配图</button>
+    </div></div>
     <figcaption><span class="generated-image-badge">${escapeHtml(item.kind === 'frame' ? `视频配图 · ${timestamp(item.time)}` : badge(item))}</span><span class="generated-image-caption">${caption}</span></figcaption>
   </figure>`;
 }

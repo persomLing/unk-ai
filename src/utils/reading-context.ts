@@ -275,6 +275,36 @@ function normalizeAnchors(value: unknown) {
   });
 }
 
+/** One budget for the page index in model context and the reply's paragraph links. */
+function pageAnchorsForModel(anchors: ReturnType<typeof normalizeAnchors>) {
+  const included = [];
+  let size = 0;
+  for (const anchor of anchors.slice(0, 60)) {
+    size += anchor.id.length + anchor.text.length + 4; // "[id] text\n"
+    if (size > 5000) break;
+    included.push(anchor);
+  }
+  return included;
+}
+
+/** Apply presentation restrictions only after the model's normalization and
+ * budget. Removing an invalid item first could promote an unseen paragraph. */
+export function citationAnchorsForPage(value: unknown) {
+  const anchors = normalizeAnchors(value);
+  const counts = new Map<string, number>();
+  for (const { id } of anchors) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return pageAnchorsForModel(anchors).filter(({ id }) => /^p[1-9]\d{0,5}$/.test(id) && counts.get(id) === 1);
+}
+
+/** A document's total page count alone is not evidence of the pages read. */
+export function pdfCitationPageCount(pdf: unknown) {
+  if (!pdf || typeof pdf !== 'object' || !('pageCount' in pdf) || !('pagesRead' in pdf)) return 0;
+  const { pageCount, pagesRead } = pdf;
+  return typeof pageCount === 'number' && Number.isSafeInteger(pageCount)
+    && typeof pagesRead === 'number' && Number.isSafeInteger(pagesRead) && pagesRead > 0 && pagesRead <= pageCount
+    ? pagesRead : 0;
+}
+
 function formatVideoTimestamp(totalSeconds: unknown): string {
   const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
   const hrs = Math.floor(seconds / 3600);
@@ -446,7 +476,7 @@ export function pageContextForModel(page: PageContextInput | null | undefined): 
     ? normalized.structure.pdf
     : null;
   const pdfPages = Number(pdf?.pageCount) || 0;
-  const pdfPagesRead = Number(pdf?.pagesRead) || 0;
+  const pdfPagesRead = pdfCitationPageCount(pdf);
   const outline = outlineText(normalized.outline);
   const tree = normalized.semanticTree
     .map((node) => `${'  '.repeat(Math.max(0, node.level - 1))}[${node.type}] ${node.text}`)
@@ -483,15 +513,7 @@ export function pageContextForModel(page: PageContextInput | null | undefined): 
     ? normalized.pageComments.items.map((item, index) => `${index + 1}. ${item.text}`).join('\n') : '';
   let anchorIndex = '';
   if (!pdf && normalized.bodyStatus !== 'unavailable' && normalized.anchors?.length) {
-    const anchorLines = [];
-    let anchorChars = 0;
-    for (const anchor of normalized.anchors.slice(0, 60)) {
-      const line = `[${anchor.id}] ${anchor.text}`;
-      if (anchorChars + line.length + 1 > 5000) break;
-      anchorLines.push(line);
-      anchorChars += line.length + 1;
-    }
-    if (anchorLines.length) anchorIndex = anchorLines.join('\n');
+    anchorIndex = pageAnchorsForModel(normalized.anchors).map(anchor => `[${anchor.id}] ${anchor.text}`).join('\n');
   }
   return [
     normalized.bodyStatus === 'unavailable'
@@ -504,7 +526,7 @@ export function pageContextForModel(page: PageContextInput | null | undefined): 
     networkReadingForModel(normalized.networkReading, normalized),
     researchContextForModel(normalized.structure?.research, normalized.url),
     outline ? `<page_outline>\n${outline}\n</page_outline>` : '',
-    pdf ? `<pdf_document pages="${pdfPages}" pages_read="${pdfPagesRead}"${pdf?.truncated || normalized.truncated ? ' truncated="true"' : ''}>PDF 文本按页提取，可能缺失表格、图形与扫描页内容。${pdfPages > 0 ? `引用 PDF 具体页码作为依据时，可在句末附带页码标记（格式如 [[pdf:p3]]，范围 1–${pdfPages}）。` : ''}</pdf_document>` : '',
+    pdf ? `<pdf_document pages="${pdfPages}" pages_read="${pdfPagesRead}"${pdf?.truncated || normalized.truncated ? ' truncated="true"' : ''}>PDF 文本按页提取，可能缺失表格、图形与扫描页内容。${pdfPagesRead > 0 ? `引用 PDF 具体页码作为依据时，可在句末附带页码标记（格式如 [[pdf:p1]]，范围 1–${pdfPagesRead}）。` : ''}</pdf_document>` : '',
     tree && !pdf ? `<semantic_tree${normalized.semanticTreeSource !== 'provided' ? ` source="${normalized.semanticTreeSource}"` : ''}>\n${tree}\n</semantic_tree>` : '',
     tables ? `<table_index>\n${tables}\n</table_index>` : '',
     links ? `<links_index>\n${links}\n</links_index>` : '',

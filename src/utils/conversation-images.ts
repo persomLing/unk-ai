@@ -18,10 +18,10 @@ type ImageScan = (ImageSweepReport & { imagesDir?: undefined }) | ImageSweepCand
 
 import { awaitWithAbort, awaitWithTimeout } from './abortable.ts';
 import { stripAutoVisualFromConversation } from './attachments.ts';
+import { decodeImageBase64, encodeImageBase64 } from './image-base64.ts';
 
 export const IMAGE_STORAGE_VERSION = 1;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const IMAGE_WAIT_MS = 5000;
+const IMAGE_WAIT_MS = 15000;
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 const MIME_TYPES = Object.fromEntries(Object.entries(EXTENSIONS).map(([mime, extension]) => [extension, mime]));
 const IMAGE_PATH = /^images\/([a-f0-9]{64})\.(png|jpg|webp|gif)$/;
@@ -64,30 +64,39 @@ async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
+function hasValidHeader(mime: string, bytes: Uint8Array): boolean {
+  if (mime === 'image/png') {
+    return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+      && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  }
+  if (mime === 'image/jpeg') {
+    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mime === 'image/gif') {
+    return bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46
+      && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61;
+  }
+  return bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+}
+
 export function decodeImage(dataUrl: string, { verifyHeader = false } = {}) {
   const matched = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([a-z0-9+/=\s]+)$/i.exec(String(dataUrl || ''));
   if (!matched) throw new Error('图片数据格式无效。');
   const encoded = matched[2]!.replace(/\s/g, '');
-  if (encoded.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) throw new Error('本地图片不能超过 8 MiB。');
-  let binary;
-  try { binary = atob(encoded); } catch { throw new Error('图片 Base64 数据已损坏。'); }
-  if (!binary.length || binary.length > MAX_IMAGE_BYTES) throw new Error('本地图片为空或超过 8 MiB。');
+  if (!encoded) throw new Error('本地图片为空。');
+  if (!/^[a-z0-9+/]+={0,2}$/i.test(encoded) || encoded.length % 4 === 1
+    || (encoded.endsWith('=') && encoded.length % 4 !== 0)) throw new Error('图片 Base64 数据已损坏。');
+  let bytes: Uint8Array<ArrayBuffer>;
+  try { bytes = decodeImageBase64(encoded); } catch { throw new Error('图片 Base64 数据已损坏。'); }
+  if (!bytes.byteLength) throw new Error('本地图片为空。');
   const mime = matched[1]!.toLowerCase().replace('image/jpg', 'image/jpeg');
-  const header = binary.slice(0, 16);
-  const valid = mime === 'image/png' ? header.startsWith('\x89PNG\r\n\x1a\n')
-    : mime === 'image/jpeg' ? header.startsWith('\xff\xd8\xff')
-      : mime === 'image/gif' ? /^GIF8[79]a/.test(header)
-        : header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP';
-  if (verifyHeader && !valid) throw new Error('图片内容与格式声明不匹配。');
-  return { mime, bytes: Uint8Array.from(binary, character => character.charCodeAt(0)) };
+  if (verifyHeader && !hasValidHeader(mime, bytes)) throw new Error('图片内容与格式声明不匹配。');
+  return { mime, bytes };
 }
 
 function encodeImage(bytes: Uint8Array, mime: string): string {
-  const chunks = [];
-  for (let offset = 0; offset < bytes.length; offset += 32768) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32768)));
-  }
-  return `data:${mime};base64,${btoa(chunks.join(''))}`;
+  return `data:${mime};base64,${encodeImageBase64(bytes)}`;
 }
 
 function parsedPath(attachment: ImageAttachment): ImagePath {
@@ -100,7 +109,7 @@ function parsedPath(attachment: ImageAttachment): ImagePath {
 async function readImage(directory: FileSystemDirectoryHandle, path: ImagePath) {
   const handle = await directory.getFileHandle(path.filename);
   const file = await handle.getFile();
-  if (!file.size || file.size > MAX_IMAGE_BYTES) throw new Error('本地图片为空或超过 8 MiB。');
+  if (!file.size) throw new Error('本地图片为空。');
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (await digest(bytes) !== path.hash) throw new Error('本地图片内容已变化或损坏。');
   return { bytes, mime: path.mime };

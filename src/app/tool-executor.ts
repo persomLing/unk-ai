@@ -100,11 +100,13 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
   const searchLimit = budget.maxSearches ?? Infinity;
   const independent = (tool: ReadOnlyToolDefinition) => budget.independentWeb && tool.scope === 'web';
   const remainingCalls = () => Math.max(0, budget.maxToolCalls - callsUsed);
-  const remainingSearches = () => Math.max(0, searchLimit - searchesUsed);
+  const webBudget = tools.find(tool => tool.scope === 'web' && tool.webBudget)?.webBudget;
+  const remainingSearches = () => webBudget?.exhausted() ? 0 : Math.max(0, searchLimit - searchesUsed);
   const remainingToolMs = (at = now()) => Math.max(0, Math.min(context.deadlineAt - at,
     budget.toolTimeMs - toolMs - (active ? Math.max(0, at - activeSince) : 0)));
 
   function availableMs(tool: ReadOnlyToolDefinition, at = now()) {
+    if (tool.scope === 'web' && tool.webBudget?.exhausted()) return 0;
     if (tool.countsAgainstSearchBudget && !remainingSearches()) return 0;
     if (independent(tool)) return Math.max(0, context.deadlineAt - at);
     return remainingCalls() ? remainingToolMs(at) : 0;
@@ -170,7 +172,8 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
       if (active++ === 0) activeSince = startedAt;
     }
     if (tool.countsAgainstSearchBudget) searchesUsed++;
-    const timeoutMs = Math.min(tool.timeoutMs, Math.ceil(remaining));
+    const webEnd = tool.scope === 'web' ? tool.webBudget?.start(startedAt) : undefined;
+    const timeoutMs = Math.min(tool.timeoutMs, Math.ceil(remaining), (webEnd ?? Infinity) - startedAt);
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
     const pending = Promise.resolve().then(async () => {
       report('started', tool);
@@ -199,7 +202,12 @@ export function createReadOnlyToolExecutor({ tools, context, budget, reservedNam
         const timeout = signal.aborted || failure?.name === 'TimeoutError';
         const outcome = { ok: false, payload: {}, errorCode: timeout ? 'TOOL_TIMEOUT' : 'TOOL_FAILED' };
         report('failed', tool, outcome, now() - startedAt, false, timeout ? 'timeout' : 'unavailable');
-        // The research session already distinguishes a recoverable source result from a failed request.
+        // The outer timer can fire before the session's timer at the same
+        // deadline. Keep sibling evidence and finish the parent answer.
+        if (timeout && webEnd !== undefined && webEnd < context.deadlineAt
+          && (tool.webBudget?.exhausted() || (signal.aborted && startedAt + timeoutMs >= webEnd))) {
+          return { ...outcome, payload: { notice: '联网检索已达到时限，本次未取得新资料。请明确说明证据缺口。' } };
+        }
         if (tool.scope === 'web') throw error;
         return outcome;
       } finally {

@@ -2,6 +2,9 @@ import type { Conversation, Message, Attachment } from '../types/domain.ts';
 import { awaitWithTimeout } from '../utils/abortable.ts';
 import { getConversationDirectoryHandle } from '../utils/local-directory.ts';
 import { listSavedConversations, loadConversation, saveLocalConversation } from '../utils/conversation-store.ts';
+import { CONVERSATION_ORGANIZATION_KEY, normalizeConversationOrganization } from '../utils/conversation-organization.ts';
+import { projectHistory } from '../sidepanel/features/history/history-model.ts';
+import type { HistoryEntry } from '../sidepanel/features/history/history-model.ts';
 import { decodeImage } from '../utils/conversation-images.ts';
 import { isTurnScopedTabReference } from '../utils/tab-reference.ts';
 import { sourceRangeLabel } from '../utils/source-document.ts';
@@ -10,6 +13,15 @@ import { copyIllustrationLayout } from '../sidepanel/features/illustration/illus
 import { icon } from '../sidepanel/icons.ts';
 
 const MAX = 48 * 1024 * 1024;
+const MAX_RECORDS = 100;
+
+export function archiveGroups(entries: HistoryEntry[], organization: unknown) {
+  const { all, groups } = projectHistory(entries, normalizeConversationOrganization(organization));
+  const buckets = new Map(groups.map(group => [group.id, { name: group.name, entries: [] as typeof all }]));
+  for (const entry of all) buckets.get(entry.group)!.entries.push(entry);
+  return [...buckets.values()].filter(group => group.entries.length);
+}
+
 function plain(value: unknown, limit = 500000) {
   if (typeof value !== 'string' || value.length > limit) throw new Error('会话文字损坏或超过长度限制。');
   return value;
@@ -99,7 +111,7 @@ export async function packArchive(records: ReturnType<typeof archiveRecord>[]) {
 export async function unpackArchive(text: string) {
   if (text.length > MAX) throw new Error('文件超过 48 MB。');
   const file = JSON.parse(text) as { format: string; version: number; records: Conversation[]; sha256: string };
-  if (file?.format !== 'unk-history' || file.version !== 1 || !Array.isArray(file.records) || !file.records.length || file.records.length > 100) {
+  if (file?.format !== 'unk-history' || file.version !== 1 || !Array.isArray(file.records) || !file.records.length || file.records.length > MAX_RECORDS) {
     throw new Error('请选择 UNK AI 会话备份 v1。');
   }
   if (await digest(JSON.stringify(file.records)) !== file.sha256) throw new Error('文件不完整或校验失败。');
@@ -125,15 +137,15 @@ export function bindArchive() {
   const root = document.querySelector<HTMLElement>('#archive-controls')!;
   root.innerHTML = `<fieldset class="backup-panel">
     <div class="backup-panel-head">
-      <div><strong>会话与图片迁移</strong><small>每包最多 100 个会话、48 MB。含全部轮次的提问、回答、思考、普通文档与图片，排除单轮引用与执行状态。</small></div>
+      <div><strong>会话与图片迁移</strong><small>每包最多 ${MAX_RECORDS} 个会话、48 MB。含全部轮次的提问、回答、思考、普通文档与图片，排除单轮引用与执行状态。</small></div>
       <div class="backup-panel-actions">
-        <button type="button" class="inline-action" data-archive-export>${icon('download')}选择会话导出</button>
+        <button type="button" class="inline-action" data-archive-export aria-expanded="false" aria-controls="archive-items">${icon('download')}选择会话导出</button>
         <button type="button" class="inline-action" data-archive-import>${icon('folder-input')}导入预览</button>
         <input type="file" accept=".json" hidden />
       </div>
     </div>
     <output class="inline-feedback" role="status" hidden></output>
-    <div class="archive-items"></div>
+    <div class="archive-items" id="archive-items"></div>
   </fieldset>`;
   root.oninput = event => event.stopPropagation();
   const start = root.querySelector<HTMLButtonElement>('[data-archive-export]')!;
@@ -142,6 +154,7 @@ export function bindArchive() {
   const list = root.querySelector<HTMLElement>('.archive-items')!;
   const field = root.querySelector<HTMLFieldSetElement>('fieldset')!;
   const status = root.querySelector<HTMLOutputElement>('output')!;
+  let opener: HTMLButtonElement | undefined;
   const wait = <T>(p: Promise<T>) => awaitWithTimeout(p, { timeoutMs: 15000, message: '操作等待超时，请核对本机记录后再继续。' });
 
   function setStatus(message: string, kind: '' | 'success' | 'error' = '') {
@@ -149,6 +162,28 @@ export function bindArchive() {
     status.className = `inline-feedback ${kind}`.trim();
     status.hidden = !message;
   }
+
+  function clearChoices() {
+    list.replaceChildren();
+    start.setAttribute('aria-expanded', 'false');
+    start.innerHTML = `${icon('download')}选择会话导出`;
+    opener = undefined;
+  }
+
+  function closeChoices() {
+    if (field.disabled || !opener) return;
+    const target = opener;
+    clearChoices();
+    setStatus('');
+    target.focus();
+  }
+
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !opener || field.disabled
+      || root.closest('[hidden]') || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    closeChoices();
+  });
 
   async function run(work: () => Promise<void>) {
     if (field.disabled) return;
@@ -163,14 +198,16 @@ export function bindArchive() {
     labels: string[],
     action: string,
     submit: (rows: { box: HTMLInputElement; label: HTMLLabelElement; index: number }[]) => Promise<void>,
+    groups?: ReturnType<typeof archiveGroups>,
   ) {
-    list.replaceChildren();
     if (!labels.length) {
-      const empty = document.createElement('p');
-      empty.className = 'routes-empty-hint';
-      empty.textContent = '当前暂无可导出的本地会话。';
-      list.append(empty);
+      setStatus('当前暂无可导出的本地会话。');
       return;
+    }
+    opener = groups ? start : load;
+    if (groups) {
+      start.setAttribute('aria-expanded', 'true');
+      start.innerHTML = `${icon('close')}退出选择`;
     }
 
     const scrollBox = document.createElement('div');
@@ -178,16 +215,25 @@ export function bindArchive() {
 
     const countSpan = document.createElement('span');
     countSpan.className = 'archive-selected-count';
-    countSpan.textContent = '已选 0 项';
+    countSpan.setAttribute('role', 'status');
 
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'button button-primary';
     button.textContent = action;
 
+    const refreshGroups: (() => void)[] = [];
+    const all = document.createElement('button');
     const updateSelectionCount = () => {
       const checked = rows.filter(row => row.box.checked && !row.box.disabled).length;
-      countSpan.textContent = `已选 ${checked} / ${rows.length} 项`;
+      const available = rows.filter(row => !row.box.disabled).length;
+      const over = checked > MAX_RECORDS;
+      countSpan.textContent = `已选 ${checked} / ${rows.length} 项` + (over ? `，请减少 ${checked - MAX_RECORDS} 项` : '');
+      countSpan.classList.toggle('is-over', over);
+      button.disabled = !checked || over;
+      all.disabled = !available;
+      all.textContent = checked && checked === available ? '取消全选' : '全选';
+      for (const refresh of refreshGroups) refresh();
     };
 
     const rows = labels.map((text, index) => {
@@ -197,16 +243,59 @@ export function bindArchive() {
       box.onchange = updateSelectionCount;
       label.className = 'archive-item-row';
       label.append(box, text);
-      scrollBox.append(label);
       return { label, box, index };
     });
 
+    if (groups) {
+      let offset = 0;
+      for (const group of groups) {
+        const members = rows.slice(offset, offset + group.entries.length);
+        offset += members.length;
+        const section = document.createElement('div');
+        section.className = 'archive-group';
+        const header = document.createElement('div');
+        header.className = 'archive-group-head';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.setAttribute('aria-label', `选择整组：${group.name}`);
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.innerHTML = icon('chevron-right');
+        const count = document.createElement('span');
+        toggle.append(group.name, count);
+        const body = document.createElement('div');
+        body.className = 'archive-group-items';
+        body.id = `archive-group-${offset}`;
+        body.hidden = groups.length > 1;
+        body.append(...members.map(row => row.label));
+        toggle.setAttribute('aria-controls', body.id);
+        toggle.setAttribute('aria-expanded', String(!body.hidden));
+        toggle.onclick = () => {
+          body.hidden = !body.hidden;
+          toggle.setAttribute('aria-expanded', String(!body.hidden));
+        };
+        check.onchange = () => {
+          for (const row of members) row.box.checked = check.checked;
+          updateSelectionCount();
+        };
+        refreshGroups.push(() => {
+          const selected = members.filter(row => row.box.checked).length;
+          check.checked = selected === members.length;
+          check.indeterminate = selected > 0 && !check.checked;
+          count.textContent = selected ? `${selected} / ${members.length}` : String(members.length);
+        });
+        header.append(check, toggle);
+        section.append(header, body);
+        scrollBox.append(section);
+      }
+    } else {
+      scrollBox.append(...rows.map(row => row.label));
+    }
+
     const toolbar = document.createElement('div');
     toolbar.className = 'archive-toolbar';
-    const all = document.createElement('button');
     all.type = 'button';
     all.className = 'inline-action is-compact';
-    all.textContent = '全选 / 取消';
     all.onclick = () => {
       const value = rows.some(r => !r.box.disabled && !r.box.checked);
       for (const r of rows) if (!r.box.disabled) r.box.checked = value;
@@ -216,29 +305,39 @@ export function bindArchive() {
 
     const footer = document.createElement('div');
     footer.className = 'backup-preview-actions';
-    footer.append(button);
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'inline-action';
+    cancel.textContent = '取消';
+    cancel.onclick = closeChoices;
+    footer.append(cancel, button);
 
     button.onclick = () => void run(async () => {
       const picked = rows.filter(row => row.box.checked && !row.box.disabled);
-      if (!picked.length || picked.length > 100) throw new Error('请选择 1 至 100 个会话。');
-      await submit(picked);
+      if (!picked.length || picked.length > MAX_RECORDS) throw new Error(`请选择 1 至 ${MAX_RECORDS} 个会话。`);
+      try { await submit(picked); }
+      finally { updateSelectionCount(); }
     });
 
+    updateSelectionCount();
     list.append(toolbar, scrollBox, footer);
   }
 
-  start.onclick = () => void run(async () => {
-    list.replaceChildren();
-    const entries = await wait(listSavedConversations());
-    const titles = (await wait(chrome.storage.local.get('conversationOrganization'))).conversationOrganization as { titles?: Record<string, string> } | undefined;
-    setStatus(`本机历史共 ${entries.length} 个会话。`);
-    choices(entries.map(e => titles?.titles?.[e.id] || e.title), '导出所选', async rows => {
+  start.onclick = () => opener === start ? closeChoices() : void run(async () => {
+    clearChoices();
+    const saved = await wait(listSavedConversations());
+    const data = await wait(chrome.storage.local.get(CONVERSATION_ORGANIZATION_KEY));
+    const groups = archiveGroups(saved, data[CONVERSATION_ORGANIZATION_KEY]);
+    const entries = groups.flatMap(group => group.entries);
+    setStatus('');
+    choices(entries.map(e => e.title), '导出所选', async rows => {
       const records = [];
       let size = 0;
       for (const { index } of rows) {
-        const record = await wait(loadConversation(entries[index]!.id));
+        const entry = entries[index]!;
+        const record = await wait(loadConversation(entry.id));
         if (!record) throw new Error('会话已变化，请重新选择。');
-        const item = archiveRecord({ ...record, title: titles?.titles?.[record.id] || record.title });
+        const item = archiveRecord({ ...record, title: entry.title });
         size += new Blob([JSON.stringify(item)]).size;
         if (size > MAX) throw new Error('超过 48 MB，请分批备份。');
         records.push(item);
@@ -249,12 +348,12 @@ export function bindArchive() {
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
       setStatus(`已请求下载 ${records.length} 个会话。`, 'success');
-    });
+    }, groups);
   });
 
   load.onclick = () => input.click();
   input.onchange = () => void run(async () => {
-    list.replaceChildren();
+    clearChoices();
     const file = input.files?.[0];
     input.value = '';
     if (!file || file.size > MAX) throw new Error('请选择 48 MB 以内的备份。');

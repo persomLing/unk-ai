@@ -12,6 +12,7 @@
    match an ancestor :hover selector in Chromium. */
 * { --scrollbar-visible-color: transparent; }
 *:hover,
+*[data-scrolling="true"],
 *:focus-visible { --scrollbar-visible-color: var(--scrollbar-thumb-color); }
 
 /* Do not mix non-auto scrollbar-color/width with these WebKit rules:

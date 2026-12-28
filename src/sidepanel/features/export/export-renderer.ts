@@ -44,7 +44,6 @@ const katexCss = embedKatexFonts(katexStylesheet, katexFonts);
 
 const MAX_TEXT_CHARS = 500_000;
 const MAX_FUND_REPORT_CHARS = 2_000_000;
-const MAX_IMAGE_DATA = 32 * 1024 * 1024;
 const RASTER_DATA = /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i;
 
 function textElement<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, className: string, text: unknown): HTMLElementTagNameMap[K] {
@@ -79,19 +78,16 @@ function appendExportSources(doc: Document, answer: HTMLElement, sources: Export
 function validateSnapshot(snapshot: ExportSnapshot | null | undefined, includeQuestions: boolean, fundReport = false): asserts snapshot is ExportSnapshot {
   if (!Array.isArray(snapshot?.turns) || !snapshot.turns.length) throw new Error('请至少选择一个问答回合。');
   let characters = String(snapshot.title || '').length;
-  let imageData = 0;
   for (const turn of snapshot.turns) {
     characters += String(turn.assistant?.content || '').length + String(turn.assistant?.errorMessage || '').length;
     for (const source of turn.assistant?.sources || []) characters += String(source.title || '').length + String(source.url || '').length;
-    for (const illustration of turn.assistant?.illustrations || []) imageData += String(illustration.dataUrl || '').length;
     if (includeQuestions) {
       characters += String(turn.user?.content || '').length;
       for (const attachment of turn.user?.attachments || []) {
         characters += String(attachment.name || '').length;
-        imageData += String(attachment.dataUrl || '').length;
       }
     }
-    if (characters > (fundReport ? MAX_FUND_REPORT_CHARS : MAX_TEXT_CHARS) || imageData > MAX_IMAGE_DATA || snapshot.turns.length > 400) {
+    if (characters > (fundReport ? MAX_FUND_REPORT_CHARS : MAX_TEXT_CHARS) || snapshot.turns.length > 400) {
       throw new Error('所选内容超过单次导出上限，请减少所选回合后分批导出。');
     }
   }
@@ -440,7 +436,6 @@ export async function renderConversationExport(snapshot: ExportSnapshot, { forma
       try {
         await img.decode();
         active();
-        if (img.naturalWidth * img.naturalHeight > 24_000_000) throw new Error('图片尺寸过大');
       } catch (error) {
         active();
         img.replaceWith(textElement(frameDoc, 'p', 'export-image-placeholder', `［图片无法嵌入：${img.alt || '附件图片'}］`));

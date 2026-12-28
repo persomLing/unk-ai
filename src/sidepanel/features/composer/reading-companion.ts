@@ -524,6 +524,9 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     if (animated && !dozing && !hovering && button.matches(':focus-visible')) focusTimer = waitNearby();
   }, listener);
   button.addEventListener('blur', () => win.clearTimeout(focusTimer), listener);
+  button.addEventListener('animationend', event => {
+    if (event.animationName === 'companion-poke') button.classList.remove('is-poked');
+  }, listener);
   button.addEventListener('pointerdown', event => {
     if (event.button === 0 && document.activeElement === input) event.preventDefault();
   }, listener);
@@ -535,8 +538,6 @@ export function createReadingCompanion({ button, panel, input, messages, view, o
     pokeCount += 1;
     win.clearTimeout(pokeResetTimer);
     pokeResetTimer = win.setTimeout(() => { pokeCount = 0; }, 15000);
-    button.classList.remove('is-poked');
-    void button.offsetWidth;
     button.classList.add('is-poked');
     showWhisper(pickWhisper(pokeCount));
   }, listener);

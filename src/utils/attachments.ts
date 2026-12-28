@@ -57,7 +57,6 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif
 const TEXT_EXTENSIONS = new Set([
   'txt', 'md', 'markdown', 'csv', 'html', 'htm', 'log',
 ]);
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_EDGE = 1600;
 
@@ -92,8 +91,7 @@ function loadImage(source: string): Promise<DecodedImage> {
 }
 
 async function prepareImage(file: File): Promise<ImageAttachment & { size: number }> {
-  const error = tooLarge(file.size, MAX_IMAGE_BYTES, '图片');
-  if (error) throw error;
+  if (!file.size) throw new Error('这张图片为空。');
   const original = await readAsDataUrl(file);
   const image = await loadImage(original);
   const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(image.naturalWidth, image.naturalHeight));

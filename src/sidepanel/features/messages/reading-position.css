@@ -1,0 +1,64 @@
+.return-reading {
+  width: max-content;
+  padding-inline: 10px;
+  border-radius: 999px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--teal);
+  background: var(--surface-card);
+  position: absolute;
+  z-index: 10;
+  left: var(--workspace-gutter, 16px);
+  bottom: 14px;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+  transition: var(--control-transition);
+}
+.return-reading .icon { width: 13px; height: 13px; }
+.return-reading:hover, .scroll-latest .scroll-latest-button:hover { border-color: var(--teal); }
+#reading-dialog {
+  padding: 0;
+  width: calc(100vw - 28px);
+  max-width: 480px;
+  overflow: hidden;
+}
+#reading-dialog > section { display: flex; flex-direction: column; max-height: min(78dvh, 710px); }
+#reading-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px 10px 18px;
+}
+#reading-dialog h2 { margin: 0; font-size: 15px; }
+.reading-dialog-body { padding: 8px; overflow: auto; overscroll-behavior: contain; }
+.return-reading:not([hidden]) + .scroll-latest .scroll-latest-button { inset-inline: 90px 0; }
+.is-reading-target {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, transparent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.assistant-message:is([data-response-status="error"], [data-response-status="stopped"]) > .message-actions {
+  flex-wrap: wrap;
+  gap: 4px;
+  opacity: 1;
+}
+.message-actions [data-copy-icon] { display: inline-flex; position: relative; }
+.message-actions [data-action="edit-failed-question"], .message-actions .action-text[data-action="copy"] {
+  font-size: 12px;
+  gap: 4px;
+  padding-inline: 5px;
+}
+#preparing-attachments {
+  padding: 4px 9px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+@media (forced-colors: active) {
+  .is-reading-target { outline-color: Highlight; }
+}

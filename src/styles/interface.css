@@ -86,23 +86,28 @@
   /* Smooth physical motion */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-tactile: cubic-bezier(0.22, 1.16, 0.36, 1);
-  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --ease-tactile: var(--ease-out);
+  --ease-press: var(--ease-out);
   --ease-spring-tactile: var(--ease-out);
   --ease-spring-popover: var(--ease-out);
-  --motion-press: 50ms;
-  --motion-tap: 85ms;
+  --motion-press: 60ms;
+  --motion-tap: 100ms;
   --motion-panel: 140ms;
   --motion-scene: 180ms;
   --motion-spring-tactile: 140ms;
   --motion-spring-popover: 150ms;
   --press-glow-color: color-mix(in srgb, var(--ink) 11%, transparent);
   --control-transition:
-    background-color var(--motion-tap) ease,
-    border-color var(--motion-tap) ease,
-    color var(--motion-tap) ease,
+    background-color var(--motion-tap) var(--ease-out),
+    border-color var(--motion-tap) var(--ease-out),
+    color var(--motion-tap) var(--ease-out),
     box-shadow var(--motion-panel) var(--ease-out),
-    transform var(--motion-spring-tactile) var(--ease-spring-tactile);
+    transform var(--motion-panel) var(--ease-out);
+  --control-press:
+    background-color var(--motion-press) var(--ease-out),
+    border-color var(--motion-press) var(--ease-out),
+    color var(--motion-press) var(--ease-out),
+    transform var(--motion-press) var(--ease-out);
 }
 
 :root[data-theme="dark"] {
@@ -712,15 +717,16 @@
   content: ""; position: absolute; inset: var(--switch-inset) auto var(--switch-inset) var(--switch-inset);
   width: calc(var(--switch-height) - var(--switch-inset) * 2);
   border-radius: var(--radius-pill); background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-  transition: transform 160ms var(--ease-out), width 110ms var(--ease-out), background-color var(--motion-tap) ease;
+  transform-origin: left;
+  transition: transform var(--motion-panel) var(--ease-out), background-color var(--motion-tap) var(--ease-out);
 }
 .ui-switch input:active:not(:disabled) + *::before {
-  width: calc(var(--switch-height) - var(--switch-inset) * 2 + 4px);
+  transform: scaleX(1.1);
 }
 .ui-switch input:checked + * { background: var(--teal); }
 .ui-switch input:checked + *::before { transform: translateX(calc(var(--switch-width) - var(--switch-height))); background: var(--on-teal); }
 .ui-switch input:checked:active:not(:disabled) + *::before {
-  transform: translateX(calc(var(--switch-width) - var(--switch-height) - 4px));
+  transform: translateX(calc(var(--switch-width) - var(--switch-height))) translateX(-10%) scaleX(1.1);
 }
 .ui-switch input:focus-visible + * { outline: 2px solid var(--teal); outline-offset: 3px; }
 .ui-switch input:disabled { cursor: not-allowed; }
@@ -732,12 +738,8 @@
   transition: var(--control-transition);
 }
 :where(button, [role="button"], .button):active:not(:disabled):not([aria-disabled="true"]) {
-  transform: scale(0.97);
-  transition:
-    background-color var(--motion-press) ease,
-    border-color var(--motion-press) ease,
-    color var(--motion-press) ease,
-    transform var(--motion-press) var(--ease-press);
+  transform: scale(0.98);
+  transition: var(--control-press);
 }
 :where(button, [role="button"], .button):disabled,
 :where(button, [role="button"], .button)[aria-disabled="true"] {
@@ -747,21 +749,34 @@
 .icon-button {
   display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0;
   border-radius: var(--radius-sm); background: transparent; color: var(--ink-secondary);
-  transition:
-    background-color var(--motion-tap) ease,
-    color var(--motion-tap) ease,
-    box-shadow var(--motion-panel) var(--ease-out),
-    transform 130ms var(--ease-out);
+  transition: var(--control-transition);
 }
 .icon-button:hover:not(:disabled), .icon-button[aria-expanded="true"] { background: var(--teal-soft); color: var(--teal); }
 .icon-button:active:not(:disabled) {
-  transform: scale(.94);
-  transition:
-    background-color var(--motion-press) ease,
-    color var(--motion-press) ease,
-    transform var(--motion-press) var(--ease-press);
+  transform: scale(.96);
+  transition: var(--control-press);
 }
 .icon-button:disabled { opacity: .42; }
+
+#unk-control-tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  background: var(--surface);
+  color: var(--ink);
+  max-width: min(264px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  font: 500 11.5px/1.5 var(--interface-font);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #unk-control-tip:popover-open { animation: ui-fade var(--motion-tap) var(--ease-out); }
+}
 
 /* Tactile stamp confirmation (copy / save feedback) */
 .is-copied {
@@ -774,13 +789,13 @@
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
   transform-origin: var(--popover-origin, top center);
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
   transition:
     opacity var(--motion-tap) var(--ease-out),
-    transform var(--motion-spring-popover) var(--ease-spring-popover),
+    transform var(--motion-panel) var(--ease-out),
     display var(--motion-tap) allow-discrete,
     overlay var(--motion-tap) allow-discrete;
 }
@@ -789,7 +804,7 @@
 .ui-popover[popover]:not(:popover-open) {
   display: none;
   opacity: 0;
-  transform: translateY(var(--popover-offset-y, 4px)) scale(0.97);
+  transform: translateY(var(--popover-offset-y, 3px));
   pointer-events: none;
   transition:
     opacity var(--motion-tap) var(--ease-out),
@@ -802,13 +817,15 @@
   .ui-popover:not([hidden]):not([popover]),
   .ui-popover[popover]:popover-open {
     opacity: 0;
-    transform: translateY(var(--popover-offset-y, 4px)) scale(0.97);
+    transform: translateY(var(--popover-offset-y, 3px));
   }
 }
 
 dialog {
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
   opacity: 0;
-  transform: translateY(6px) scale(0.975);
+  transform: translateY(4px);
   transition:
     opacity var(--motion-tap) var(--ease-out),
     transform var(--motion-tap) var(--ease-out),
@@ -818,10 +835,10 @@ dialog {
 
 dialog[open] {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
   transition:
     opacity var(--motion-tap) var(--ease-out),
-    transform var(--motion-spring-popover) var(--ease-spring-popover),
+    transform var(--motion-panel) var(--ease-out),
     display var(--motion-tap) allow-discrete,
     overlay var(--motion-tap) allow-discrete;
 }
@@ -829,14 +846,15 @@ dialog[open] {
 @starting-style {
   dialog[open] {
     opacity: 0;
-    transform: translateY(6px) scale(0.975);
+    transform: translateY(4px);
   }
 }
 
 dialog::backdrop {
+  background: var(--scrim);
   opacity: 0;
   transition:
-    opacity var(--motion-tap) ease,
+    opacity var(--motion-tap) var(--ease-out),
     display var(--motion-tap) allow-discrete,
     overlay var(--motion-tap) allow-discrete;
 }
@@ -844,9 +862,9 @@ dialog::backdrop {
 dialog[open]::backdrop {
   opacity: 1;
   transition:
-    opacity 160ms ease,
-    display 160ms allow-discrete,
-    overlay 160ms allow-discrete;
+    opacity var(--motion-panel) var(--ease-out),
+    display var(--motion-panel) allow-discrete,
+    overlay var(--motion-panel) allow-discrete;
 }
 
 @starting-style {
@@ -991,14 +1009,12 @@ dialog[open]::backdrop {
   pointer-events: none;
   z-index: 0;
   transition:
-    transform 115ms var(--ease-out),
-    width 115ms var(--ease-out),
-    height 115ms var(--ease-out),
-    opacity 75ms ease-out;
+    transform var(--motion-tap) var(--ease-out),
+    opacity var(--motion-press) var(--ease-out);
 }
 
 :where(.dropdown-model-list, .composer-add-menu, .conversation-export-menu, .sources-popover-list, [data-menu-glider]).is-glider-instant::before {
-  transition: opacity 75ms ease-out;
+  transition: opacity var(--motion-press) var(--ease-out);
 }
 
 :where(.dropdown-model-list, .composer-add-menu, .conversation-export-menu, .sources-popover-list, [data-menu-glider]).has-glider > * {
@@ -1041,17 +1057,17 @@ dialog[open]::backdrop {
   position: absolute;
   inset-block: 3px;
   left: 0;
-  width: var(--indicator-w, 0px);
+  width: 100px;
+  transform-origin: left center;
   border-radius: calc(var(--radius-sm) - 3px);
   background: var(--surface);
   box-shadow: var(--shadow-xs);
-  transform: translateX(var(--indicator-x, 0px));
+  transform: translateX(var(--indicator-x, 0px)) scaleX(var(--indicator-scale, 1));
   opacity: var(--indicator-opacity, 0);
   pointer-events: none;
   transition:
-    transform var(--motion-panel) var(--ease-out),
-    width var(--motion-panel) var(--ease-out),
-    opacity var(--motion-tap) ease;
+    transform var(--indicator-duration, 0s) var(--ease-out),
+    opacity var(--motion-tap) var(--ease-out);
 }
 :where(.unk-segmented, [data-segmented]).has-indicator.is-indicator-instant::before {
   transition: none;
@@ -1090,6 +1106,7 @@ dialog[open]::backdrop {
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, dialog::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  :where(button, [role="button"], .button, .composer-page-pill):active { transform: none !important; }
 }
 @media (forced-colors: active) {
   .ui-switch input { opacity: 1; appearance: auto; }

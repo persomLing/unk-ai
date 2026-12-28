@@ -1,6 +1,6 @@
 type MotionElement = Pick<Element, 'ownerDocument' | 'animate'>;
 
-const EASE_OUT = 'cubic-bezier(.2,.75,.25,1)';
+const EASE_OUT = 'cubic-bezier(.16,1,.3,1)';
 
 export function allowsMotion(node: MotionElement | null | undefined) {
   const view = node?.ownerDocument?.defaultView;

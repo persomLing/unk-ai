@@ -651,6 +651,7 @@
 }
 
 #history-drawer .ho-menu {
+  --glide-bg: var(--teal-soft);
   position: absolute;
   z-index: 5;
   width: 220px;
@@ -674,6 +675,7 @@
   background: var(--teal-soft);
   outline-offset: -2px;
 }
+#history-drawer .ho-menu.is-glider-visible button:not(:disabled):is(:hover, :focus-visible) { background: transparent; }
 
 #history-drawer .ho-menu button > span:not(.ho-menu-end) {
   min-width: 0;
@@ -957,14 +959,13 @@
 }
 
 @keyframes ho-bookmark-pop {
-  0% { transform: scale(.75); }
-  55% { transform: scale(1.22); }
-  100% { transform: scale(1); }
+  from { opacity: .5; transform: scale(.92); }
+  to { opacity: 1; transform: scale(1); }
 }
 @media (prefers-reduced-motion: no-preference) {
   #history-drawer .ho-pin-mark,
   #history-drawer [data-action="pin"][aria-pressed="true"] .icon {
-    animation: ho-bookmark-pop 280ms var(--ease-tactile);
+    animation: ho-bookmark-pop var(--motion-panel) var(--ease-out);
   }
 }
 

@@ -14,6 +14,7 @@ interface RawProfile {
   supportsReasoning?: unknown;
   reasoningEnabled?: unknown;
   supportsVision?: unknown;
+  supportsTools?: unknown;
   visionEnabled?: unknown;
   reasoningEfforts?: unknown;
   reasoningDefaultEffort?: unknown;
@@ -149,6 +150,7 @@ export function normalizeProfile(profile: RawProfile | null | undefined): ModelP
       : null,
     supportsReasoning: capability(profile.supportsReasoning ?? profile.reasoningEnabled),
     supportsVision: capability(profile.supportsVision ?? profile.visionEnabled),
+    ...(profile.kind !== 'image' && profile.supportsTools === true ? { supportsTools: true } : {}),
     reasoningEfforts: efforts.length ? efforts : DEFAULT_REASONING_EFFORTS,
     reasoningDefaultEffort: normalizeEffort(profile.reasoningDefaultEffort || profile.reasoningEffort),
   };

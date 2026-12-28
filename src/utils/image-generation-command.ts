@@ -23,7 +23,6 @@ export const IMAGE_MODEL_REQUIRED = '未配置生图模型，请先在设置中�
 export const IMAGE_PROMPT_LIMIT = 4000;
 export const IMAGE_TURN_TIMEOUT_MS = 20 * 60 * 1000;
 export const IMAGE_DRAFT_PREFIX = '生成图片：\n';
-const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 
 export function parseDirectImageCommand(question: unknown): ImageCommand | null {
   const source = String(question || '').trim();
@@ -39,15 +38,15 @@ export function directImageForMessage(message: ImageMessage | null | undefined):
 }
 
 export function imageReferenceData(value: unknown): { mime: string; encoded: string } {
-  if (typeof value !== 'string' || value.length > Math.ceil(MAX_REFERENCE_BYTES / 3) * 4 + 32) {
-    throw new Error('参考图不可用或超过 8 MiB，请重新添加。');
+  if (typeof value !== 'string') {
+    throw new Error('参考图不可用，请重新添加。');
   }
   const match = /^data:(image\/(?:png|jpe?g|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(value);
   if (!match) throw new Error('参考图必须是可读取的 PNG、JPEG 或 WebP 图片。');
   const [, mediaType, encoded] = match as RegExpExecArray & { 1: string; 2: string };
   const bytes = Math.floor(encoded.length * 3 / 4) - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
-  if (!bytes || bytes > MAX_REFERENCE_BYTES || encoded.length % 4 === 1 || (encoded.endsWith('=') && encoded.length % 4 !== 0)) {
-    throw new Error('参考图不可用或超过 8 MiB，请重新添加。');
+  if (!bytes || encoded.length % 4 === 1 || (encoded.endsWith('=') && encoded.length % 4 !== 0)) {
+    throw new Error('参考图不可用，请重新添加。');
   }
   return { mime: mediaType.toLowerCase().replace('image/jpg', 'image/jpeg'), encoded };
 }

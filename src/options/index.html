@@ -7,6 +7,7 @@
     <title>设置 · UNK AI</title>
     <link rel="icon" href="/icons/icon-32.png" />
     <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./settings-controls.css" />
     <script src="/src/sidepanel/theme-boot.js"></script>
   </head>
   <body>
@@ -17,6 +18,9 @@
           <span>UNK AI<span class="brand-caption">你的阅读与思考空间</span></span>
         </a>
         <div class="header-actions">
+          <button id="settings-search-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="/" aria-label="搜索设置">
+            <i data-icon="search"></i><span>搜索设置</span><kbd>/</kbd>
+          </button>
           <span class="local-badge"><i data-icon="shield"></i><span>配置保存在此浏览器</span></span>
           <button id="settings-theme" class="icon-button theme-button" type="button" aria-label="切换明暗主题" title="切换明暗主题"><i data-icon="moon"></i></button>
         </div>
@@ -63,7 +67,11 @@
           <section id="appearance-section" class="form-section appearance-section" data-settings-section aria-labelledby="appearance-title">
             <div class="section-heading">
               <span class="section-symbol"><i data-icon="palette"></i></span>
-              <div><h2 id="appearance-title">界面外观</h2></div>
+              <div><h2 id="appearance-title">界面外观 <span class="section-badge">即时生效 · 自动保存</span></h2></div>
+            </div>
+            <div class="appearance-sample" aria-label="对话效果预览" role="group">
+              <div><strong>UNK AI</strong><span id="appearance-sample-caption"></span></div>
+              <p>窗外刚下过雪，第一枝梅花开了。<br />从这里开始，记下今天的所见。</p>
             </div>
             <div class="field-row appearance-fields">
               <div class="field">
@@ -178,9 +186,9 @@
               <summary>小笺的陪读细节<i data-icon="chevron-down"></i></summary>
               <fieldset id="companion-details" class="companion-details appearance-accent" aria-label="小笺的陪读细节">
                 <div>
-                  <label><input type="checkbox" data-companion-setting="companionDoze" checked />空闲打盹</label>
-                  <label><input type="checkbox" data-companion-setting="companionScroll" checked />长文随读</label>
-                  <label><input type="checkbox" data-companion-setting="companionAccents" checked />基金研究与视频笔记微光</label>
+                  <label><input id="companion-doze" type="checkbox" data-companion-setting="companionDoze" checked />空闲打盹</label>
+                  <label><input id="companion-scroll" type="checkbox" data-companion-setting="companionScroll" checked />长文随读</label>
+                  <label><input id="companion-accents" type="checkbox" data-companion-setting="companionAccents" checked />基金研究与视频笔记微光</label>
                 </div>
               </fieldset>
             </details>
@@ -304,7 +312,7 @@
             <section id="connection-section" class="form-section" data-settings-section aria-labelledby="connection-title">
               <div class="section-heading">
                 <span class="section-symbol"><i data-icon="plug"></i></span>
-                <div><h2 id="connection-title">连接服务</h2><p>支持兼容 OpenAI Chat Completions 的模型服务。</p></div>
+                <div><h2 id="connection-title">连接服务 <span class="section-badge" data-save-mode>保存后生效</span></h2><p>支持兼容 OpenAI Chat Completions 的模型服务。</p></div>
               </div>
               <div class="field">
                 <label for="endpoint-url">主服务地址 <span>API Base URL · 可选</span></label>
@@ -330,7 +338,7 @@
             <section id="models-section" class="form-section" data-settings-section aria-labelledby="models-title">
               <div class="section-heading">
                 <span class="section-symbol"><i data-icon="cpu"></i></span>
-                <div><h2 id="models-title">模型库</h2><p>添加常用模型；选中已添加的模型，可编辑它的生成参数。</p></div>
+                <div><h2 id="models-title">模型库 <span class="section-badge" data-save-mode>保存后生效</span></h2><p>选择模型可编辑参数。标签来自当前配置和服务商声明。</p></div>
               </div>
               <div class="field">
                 <label for="model-select">从服务添加模型 <span>每次选择一个</span></label>
@@ -355,7 +363,7 @@
             <section id="parameters-section" class="form-section" data-settings-section aria-labelledby="parameters-title">
               <div class="section-heading">
                 <span class="section-symbol"><i data-icon="settings"></i></span>
-                <div><h2 id="parameters-title">生成参数</h2><p>留空时跟随模型或服务商默认值。</p><span id="parameters-model-name" class="parameters-model-name" hidden></span></div>
+                <div><h2 id="parameters-title">生成参数 <span class="section-badge" data-save-mode>保存后生效</span></h2><p>留空时跟随模型或服务商默认值。</p><span id="parameters-model-name" class="parameters-model-name" hidden></span><div id="parameters-capabilities" class="model-capabilities"></div></div>
               </div>
               <div class="field" id="model-kind-field">
                 <label for="model-kind">模型用途</label>
@@ -366,6 +374,8 @@
                 <p class="hint">生图模型用于在回答中生成图片，不参与对话；下方对话参数对它不生效。</p>
               </div>
               <p id="image-model-hint" class="hint" hidden>当前编辑的是生图模型。请在上方“模型库”中选择默认生图模型；回答需要配图时会自动调用它。</p>
+              <details class="settings-details advanced-controls" id="generation-advanced">
+                <summary>高级参数 · 上下文、输出与随机性<i data-icon="chevron-down"></i></summary>
               <div class="field-row" id="generation-fields">
                 <div class="field">
                   <label for="context-length">上下文长度 <span>Tokens</span></label>
@@ -383,6 +393,7 @@
                 <input id="temperature" name="temperature" type="number" min="0" max="2" step="0.1" placeholder="跟随服务商默认" aria-describedby="temperature-hint" />
                 <p id="temperature-hint" class="hint">较低更稳定，较高更有变化。常用范围为 0.2–0.7。</p>
               </div>
+              </details>
               <div class="capability-row">
                 <label class="toggle-card" for="reasoning-enabled">
                   <span><strong>思考模式</strong><small id="reasoning-hint">按模型能力识别，可手动调整</small></span>
@@ -402,12 +413,14 @@
             <section id="research-section" class="form-section" data-settings-section aria-labelledby="research-title">
               <div class="section-heading">
                 <span class="section-symbol"><i data-icon="globe"></i></span>
-                <div><h2 id="research-title">联网检索</h2><p>时效性问题可自动搜索与抓取，使用上方服务地址和密钥。</p></div>
+                <div><h2 id="research-title">联网检索 <span class="section-badge" data-save-mode>保存后生效</span></h2><p>时效性问题可自动搜索与抓取，使用上方服务地址和密钥。</p></div>
               </div>
               <label class="toggle-card research-toggle" for="web-research-enabled">
                 <span><strong>启用搜索与抓取</strong><small>普通稳定知识不自动联网</small></span>
                 <span class="ui-switch"><input id="web-research-enabled" name="webResearchEnabled" type="checkbox" role="switch" /><i aria-hidden="true"></i></span>
               </label>
+              <details class="settings-details advanced-controls" id="research-advanced">
+                <summary>高级设置 · 自定义检索接口<i data-icon="chevron-down"></i></summary>
               <div class="field-row">
                 <div class="field">
                   <label for="web-search-endpoint">搜索接口 <span>可自定义</span></label>
@@ -418,6 +431,7 @@
                   <input id="web-fetch-endpoint" name="webFetchEndpoint" type="text" placeholder="tools/fetch 或 web_fetch" autocomplete="off" spellcheck="false" />
                 </div>
               </div>
+              </details>
               <div class="section-action-row">
                 <span>搜索和抓取分开检测，可自动识别常见接口。</span>
                 <button id="detect-research" class="inline-action" type="button"><span class="button-spinner" aria-hidden="true"></span><span class="button-label">检测接口</span></button>
@@ -429,7 +443,7 @@
             <section id="storage-section" class="form-section" data-settings-section aria-labelledby="storage-title">
               <div class="section-heading">
                 <span class="section-symbol"><i data-icon="folder"></i></span>
-                <div><h2 id="storage-title">本地数据</h2><p>选择对话文件保存位置，文件夹授权后立即生效。</p></div>
+                <div><h2 id="storage-title">本地数据 <span class="section-badge">授权后即时生效</span></h2><p>选择保存对话和同步本地资料的文件夹。</p></div>
               </div>
               <div class="storage-panel">
                 <div class="storage-copy">
@@ -483,13 +497,13 @@
             <div class="section-heading">
               <span class="section-symbol"><i data-icon="trending-up"></i></span>
               <div>
-                <h2 id="fund-settings-title">基金研究（盈米 MCP） <span class="section-badge">纯只读</span></h2>
+                <h2 id="fund-settings-title">基金研究（盈米 MCP） <span class="section-badge" id="fund-save-mode">单独保存 · 只读工具</span></h2>
                 <p>接入盈米 AI 开放平台 Streamable HTTP MCP，在侧栏开启专属基金研究工作台。</p>
               </div>
             </div>
             <div class="field">
               <label for="fund-api-key">盈米 MCP API Key <span>留空且账号后台开启默认密钥时自动代管</span></label>
-              <div class="input-with-action">
+              <div class="secret-field">
                 <input id="fund-api-key" type="password" placeholder="粘贴你在盈米 AI 开放平台生成的 API Key（账号模式下留空默认走后台配置）" autocomplete="off" spellcheck="false" />
                 <button id="fund-toggle-key" class="icon-button" type="button" aria-label="显示盈米 API Key" title="显示盈米 API Key"><i data-icon="eye"></i></button>
               </div>
@@ -502,9 +516,9 @@
                 <input id="fund-endpoint" type="url" value="https://stargate.yingmi.com/mcp/v2" autocomplete="off" spellcheck="false" />
               </div>
             </details>
-            <div class="section-action-row" style="margin-top: 12px;">
+            <div class="section-action-row fund-actions">
               <span id="fund-connection-summary">正在读取连接状态…</span>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <div class="fund-action-buttons">
                 <button id="fund-clear-cache" class="inline-action" type="button">清空缓存</button>
                 <button id="fund-save-config" class="inline-action" type="button">保存配置</button>
                 <button id="fund-test-connection" class="inline-action" type="button"><span class="button-spinner" aria-hidden="true"></span><span class="button-label">测试连接</span></button>
@@ -605,7 +619,7 @@
           <div class="settings-save-bar" role="region" aria-label="设置保存与连接测试">
             <div id="settings-status" class="settings-status" role="status" hidden></div>
             <div class="save-bar-main">
-              <div class="save-copy"><strong id="save-state" role="status">模型配置需保存后生效</strong><span>文件夹与浏览器权限即时生效</span></div>
+              <div class="save-copy"><strong id="save-state" role="status">模型配置需保存后生效</strong><span>保存连接、模型与联网设置</span></div>
               <div class="form-actions">
                 <button id="test-connection" class="button button-secondary" type="button"><i data-icon="plug"></i>测试连接</button>
                 <button id="save-settings" class="button button-primary" form="settings-form" type="submit"><i data-icon="check"></i>保存设置</button>
@@ -614,6 +628,15 @@
           </div>
       </div>
     </main>
+    <dialog id="settings-search-dialog" aria-label="搜索设置">
+      <div class="settings-search-box">
+        <i data-icon="search"></i>
+        <input id="settings-query" type="search" role="combobox" aria-label="搜索设置" aria-controls="settings-results" aria-autocomplete="list" aria-expanded="true" autocomplete="off" spellcheck="false" placeholder="搜索设置，例如「字号」或「最大输出」" autofocus />
+        <button type="button" class="settings-search-close" aria-label="关闭搜索">关闭</button>
+      </div>
+      <div id="settings-results" role="listbox" aria-label="匹配的设置"></div>
+      <p id="settings-search-info" role="status"></p>
+    </dialog>
     <script type="module" src="./options.ts"></script>
   </body>
 </html>

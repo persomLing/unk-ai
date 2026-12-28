@@ -376,6 +376,8 @@ export interface ModelProfile {
   temperature: number | null;
   supportsReasoning: boolean | null;
   supportsVision: boolean | null;
+  /** Optional catalog metadata only. It never authorizes tool execution. */
+  supportsTools?: true;
   reasoningEfforts: string[];
   reasoningDefaultEffort: string;
 }

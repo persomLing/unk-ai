@@ -23,7 +23,11 @@ import { createArticleSelectionEntry, articleQuoteMutationBlocked as quoteMutati
 import { createContextPanel } from './features/context/context-panel.ts';
 import { createAutoVisualAttachments } from './features/visual-context/auto-visual-attachments.ts';
 import { createComposerDraftChange } from './features/composer/composer-draft-change.ts';
+import { createConversationDrafts } from './features/composer/conversation-drafts.ts';
+import { createComposerView } from './features/composer/composer-view.ts';
+import { createDraftActions } from './features/composer/draft-actions.ts';
 import { queuePreviewIndex } from '../app/conversation-queue.ts';
+import { createQueueReview } from './features/composer/queue-review.ts';
 import { renderQueueBar as renderComposerQueuePreview } from './features/composer/queue-preview.ts';
 import { createHistoryEntry, createNewConversationAction } from './features/history/history-entry.ts';
 import { createHistoryMessageActions } from './features/history/history-message-actions.ts';
@@ -68,6 +72,11 @@ import { find, includes, map, trim } from 'lodash-es';
 import { pageControlState, pageFaviconUrl, isReadablePageUrl, pageContextEnabledForNavigation } from './features/page-reading/page-control-state.ts';
 import { captureViewPosition, restoreViewPosition } from './features/messages/scroll-position.ts';
 import { createReplyScrollFollow } from './features/messages/reply-scroll-follow.ts';
+import { createReadingDialog, createReadingPosition } from './features/messages/reading-position.ts';
+import { citationContextForPage, replyPage } from './features/messages/turn-materials.ts';
+import { openTurnMaterials, syncTurnMaterials } from './features/messages/turn-materials-view.ts';
+import './features/messages/turn-materials.css';
+import './features/messages/reading-position.css';
 import { createConversationMotion } from './features/messages/conversation-motion.ts';
 import {
   getProviderConfig,
@@ -129,7 +138,7 @@ import {
   prepareImageDataUrl,
   safeAttachmentDataUrl,
 } from '../utils/attachments.ts';
-import { isPdfUrl, readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
+import { readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
 import { isTurnScopedTabReference } from '../utils/tab-reference.ts';
 import { isSourceDocument, readSourceDocument } from '../utils/source-document.ts';
 import { previewSource } from './features/attachments/source-preview.ts';
@@ -142,6 +151,7 @@ import { createImageDraft } from './features/composer/image-draft.ts';
 import { createSendMotion } from './features/composer/send-motion.ts';
 import { allowsMotion } from './core/motion.ts';
 import { attachPressGlow } from './core/press-glow.ts';
+import { attachControlFeedback } from '../ui/control-feedback.ts';
 import { attachMagneticPull } from './core/magnetic-pull.ts';
 import { attachMenuGlider } from './core/menu-glider.ts';
 import { attachSegmentedIndicators } from './core/sliding-indicator.ts';
@@ -257,7 +267,7 @@ import { createPastedTextDraft } from './features/messages/pasted-text-draft.ts'
 import { createSourceIconFallback } from './features/messages/source-icons.ts';
 import { createArticleSelectionMenu } from './features/messages/article-selection-menu.ts';
 import { createArticleQuoteView } from './features/messages/article-quote-view.ts';
-import { appendArticleQuote, articleQuotes, removeArticleQuote, updateArticleQuote } from './features/messages/article-quote-draft.ts';
+import { articleQuotes, removeArticleQuote, updateArticleQuote } from './features/messages/article-quote-draft.ts';
 import './features/messages/selection-chat.css';
 import { createSelectionChatRuntime } from './features/messages/selection-chat-runtime.ts';
 import { createSelectionChatView } from './features/messages/selection-chat-view.ts';
@@ -378,7 +388,7 @@ const composerOptimizeStatus = $('#composer-optimize-status');
 const composerOptimizeLabel = $('#composer-optimize-label');
 const cancelOptimizePromptButton = $<HTMLButtonElement>('#cancel-optimize-prompt-button');
 let promptOptimizing = false;
-let optimizeSettledTimer: ReturnType<typeof setTimeout> | null = null;
+const controlFeedback = attachControlFeedback();
 const sendMotion = createSendMotion({ send: sendButton, stop: stopButton });
 const pressGlow = attachPressGlow();
 const magneticPull = attachMagneticPull();
@@ -463,6 +473,7 @@ const state: SidepanelState = {
   activePageSignal: null,
   directModelRequest: '',
   lastSentFingerprint: '',
+  lastQueuedSendId: '',
   lastSentAt: 0,
   selectionPoll: null,
   ready: false,
@@ -575,24 +586,28 @@ const selectionExplainAction = typeof createSelectionExplainAction === 'function
 
 function setPageMode(enabled: boolean) { return pageControls.setPageMode(enabled); }
 
+let queueReview: ReturnType<typeof createQueueReview> | undefined;
 function renderQueueBar() {
   renderComposerQueuePreview({ state, $, activeModel, truncateText });
+  queueReview?.sync();
 }
 
-function recallQueueItem() {
-  const item = state.messageQueue[queuePreviewIndex(state.messageQueue, state.conversation?.id)];
+function recallQueueItem(item = state.messageQueue[queuePreviewIndex(state.messageQueue, state.conversation?.id)],
+  notify: (message: string) => void = toast) {
+  if (!item || !state.messageQueue.includes(item)) return false;
   const activePlugin = pluginPanel?.current();
   const queuedSkillCompatible = Boolean(activePlugin && item?.plugin?.id === activePlugin.id
     && activePlugin.compatibility?.skills === true && item.plugin.compatibility?.skills === true);
   if (activePlugin && item && (item.pageCommand || (item.attachments?.some(a => a.type === 'skill') && !queuedSkillCompatible)
-    || directImageForMessage(item))) { toast('请先退出工作台再撤回其他模式的提问。'); return; }
-  if (!recallQueuedDraft({ state, input, pastedText, notify: toast, setPageSelection })) return;
+    || directImageForMessage(item))) { notify('请先退出工作台再撤回其他模式的提问。'); return false; }
+  if (!recallQueuedDraft({ state, item, input, pastedText, notify, setPageSelection: value => setPageSelection(value, { restored: true }) })) return false;
   renderAttachments();
   resizeInput();
   updateComposer();
   renderQueueBar();
   input.focus();
   void processQueue();
+  return true;
 }
 
 async function processQueue() { return application.conversations.processQueue(); }
@@ -635,11 +650,13 @@ const turnNavigator = createTurnNavigator({
   directory: turnDirectoryElement,
   getConversation: () => state.conversation,
   openSource: url => openSourcePage({ url }),
-  onNavigate: () => { state.followToPage = false; },
+  beforeNavigate: () => readingPosition.remember(),
+  onNavigate: turn => readingPosition.arrived(messagesElement.querySelector(`:scope > [data-message-id="${CSS.escape(turn.userId)}"]`)),
   ensureTurnVisible: turn => ensureMessageVisible(turn?.userId).jumped,
 });
 
-const messageCopy = createMessageCopy({ writeText: text => navigator.clipboard.writeText(text), notify: toast });
+function announceCopy(message: string) { $('#copy-status')!.textContent = message; }
+const messageCopy = createMessageCopy({ writeText: text => navigator.clipboard.writeText(text), notify: toast, announce: announceCopy });
 const agentTaskRestart = createAgentTaskRestart({
   getConversation: () => state.conversation,
   getBlockReason: () => {
@@ -694,6 +711,7 @@ const messageRewind = createMessageRewind({
     state.attachments = draft.attachments;
     state.directModelRequest = '';
     state.lastSentFingerprint = '';
+    state.lastQueuedSendId = '';
     state.lastSentAt = 0;
     renderAttachments();
     state.suppressedWebSelection = null;
@@ -719,14 +737,48 @@ const conversationFind = createConversationFind({
   reveal: id => { cancelPendingWindowLoad(); ensureMessageVisible(id); },
 });
 const textPreview = createTextPreview({ document, onError: toast, fallbackFocus: () => input });
-// Like the existing textarea, this is the current sidebar draft until explicitly
-// submitted or replaced. Its hidden spans are always included in state.draft.
+// The application always receives one complete draft, including folded spans.
 const pastedText: ReturnType<typeof createImageDraft<ReturnType<typeof createPastedTextDraft>>> = createImageDraft(createPastedTextDraft({ input, container: $('#pasted-text-list')!,
   canEdit: () => !input.readOnly && !input.disabled,
   notify: message => toast(message, 'error'),
   onPreview: value => textPreview.open(value),
+  onFold: (id, text) => draftActions.onFold(id, text),
+  beforeRemove: saved => {
+    const { draftSource, rewoundCommand, draftPageTarget } = state;
+    return () => draftActions.undoText(saved, '已移除长文本', () => {
+      Object.assign(state, { draftSource, rewoundCommand, draftPageTarget });
+      updateComposer();
+    });
+  },
   onChange: createComposerDraftChange({ state, getDraft: () => pastedText.getValue(), resizeInput, updateComposer }),
 }));
+const composerView = createComposerView({
+  root: $('#composer')!, input, resizeInput,
+  closeMenus() { slashCommands.close(); tabMention.close(); composerAddMenu?.close(); },
+});
+const draftActions = createDraftActions({
+  input, bar: $('#draft-action')!, editor: pastedText,
+  scope: () => JSON.stringify([state.conversation?.id, state.draftRevision, state.videoDraft != null, pastedText.enabled,
+    state.fundMode, state.fundSkillId, agentSlot?.isMode(), pluginPanel?.interactionToken(), state.attachments.map(a => a.id)]),
+  allowSuggestions: () => !input.readOnly && !input.disabled && !state.videoDraft && !pastedText.enabled
+    && !state.rewoundCommand && !agentSlot?.isMode(),
+});
+const resumeDraft = $<HTMLButtonElement>('#resume-draft')!;
+const conversationDrafts = createConversationDrafts({
+  state, editor: pastedText, input, resizeInput,
+  getVerificationTarget: () => fundVerificationDraft?.conversation === state.conversation ? fundVerificationDraft?.target ?? null : null,
+  restoreFundSkill(id, target) {
+    if (state.fundMode && state.fundSkillId !== id) fundModeUi.setSkill(id);
+    fundVerificationDraft = state.fundMode && target ? { conversation: state.conversation, target } : null;
+  },
+});
+resumeDraft.addEventListener('click', () => {
+  if (input.readOnly || state.preparingAttachments || agentSlot?.isMode() || pluginPanel?.current() || !conversationDrafts.resume()) return;
+  renderAttachments();
+  renderPageSelection();
+  updateComposer();
+  input.focus({ preventScroll: true });
+});
 const sourceIcons = createSourceIconFallback({ root: document });
 let diagnosticExportBusy = false;
 let diagnosticFeedbackOwner: { conversationId: string; messageId: string | null } | null = null;
@@ -922,7 +974,18 @@ const { showConversation: displayConversation, renderPreviousChatButton } = crea
 });
 
 function showConversation(conversation: Conversation | null | undefined) {
+  const switched = state.ready && state.conversation?.id !== conversation?.id;
+  if (switched) {
+    pageQuestionChoice.clear();
+    slashCommands.close();
+    tabMention.close();
+    draftActions.clear();
+    composerView.reset();
+    conversationDrafts.leave();
+    if (agentSlot.isMode() && !agentSlot.isBusy()) agentSlot.setMode(false, { silent: true });
+  }
   displayConversation(conversation);
+  if (switched) conversationDrafts.enter();
   renderQueueBar();
   void pluginPanel?.showConversation(conversation);
 }
@@ -1328,7 +1391,6 @@ type PanelFigurePick = NonNullable<Parameters<typeof findFigureForPick>[1]> & im
   viewport?: NonNullable<Parameters<typeof cropImageDataUrl>[2]>['viewport'];
 };
 type PanelContextOptions = { beforeAssistantId?: string };
-type PanelCitationContext = NonNullable<Parameters<typeof paintConversationMessage>[2]>['citationContext'];
 type PanelCompanionSnapshot = Parameters<typeof readingCompanion.project>[0];
 type PanelWindowDirection = 'older' | 'newer';
 type PanelSourceTabOptions = { url?: string; tabId?: number; timeoutMs?: number };
@@ -1487,6 +1549,18 @@ function renderLocalPrompt() {
 
 const welcome = $('#welcome')!;
 const conversationMotion = createConversationMotion({ view: conversationView, messages: messagesElement, welcome });
+const readingDialog = createReadingDialog($<HTMLDialogElement>('#reading-dialog')!);
+const readingPosition = createReadingPosition({
+  view: conversationView, messages: messagesElement, back: $('#return-reading')!,
+  latest: $('#scroll-latest')!,
+  getConversation: () => state.conversation,
+  pause: () => {
+    cancelPendingWindowLoad();
+    replyScroll.cancel();
+    state.followToPage = false;
+  },
+  ensureVisible: id => ensureMessageVisible(id).found,
+});
 const replyScroll = createReplyScrollFollow({
   view: conversationView,
   getFollow: () => state.followToPage,
@@ -1522,19 +1596,10 @@ function imageLayoutForReply(message: PanelMessage | null | undefined, previousM
   return imageReplyLayout(previousMessage?.role === 'user' ? directImageForMessage(previousMessage)?.prompt : '');
 }
 
-function citationContextForReply(message: PanelMessage | null | undefined, previousMessage: PanelMessage | null | undefined, conversation: PanelConversation | null | undefined): PanelCitationContext | null {
-  if (message?.role !== 'assistant') return null;
-  const sourceUrl = (previousMessage?.role === 'user' ? previousMessage.pageSource?.url : '')
-    || message.pageSource?.url
-    || '';
-  if (!sourceUrl) return null;
-  const page = conversation?.pageContext;
-  const matchesCurrentPage = Boolean(page?.url && normalizePageUrl(page.url) === normalizePageUrl(sourceUrl));
-  const anchors = matchesCurrentPage && Array.isArray(page!.anchors) ? page!.anchors : [];
-  const pdfPages = matchesCurrentPage ? (Number((page!.structure?.pdf as { pageCount?: number } | undefined)?.pageCount) || 0) : 0;
-  const pdfUrl = isPdfUrl(sourceUrl) ? sourceUrl : '';
-  if (!anchors.length && !pdfUrl) return { anchors: [], pdfPages: 0, pdfUrl: '', stale: true };
-  return { anchors, pdfPages, pdfUrl };
+function syncReplyReading(article: HTMLElement, conversation: PanelConversation, index: number) {
+  const message = conversation.messages[index];
+  if (message?.role !== 'assistant' || message.status === 'streaming') return;
+  syncTurnMaterials(article, conversation.messages[index - 1], message, conversation.pageContext);
 }
 
 function syncReadingCompanion(assistant: PanelMessage | null | undefined = state.conversation?.messages.findLast((message: PanelMessage) => message.role === 'assistant'), terminal?: PanelCompanionSnapshot['terminal']) {
@@ -1658,6 +1723,8 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
   const switched = renderedConversation?.id !== conversation?.id;
   const streaming = messagesElement.querySelector<HTMLElement>(':scope > [data-response-status="streaming"]');
   if (switched) {
+    readingDialog.close();
+    readingPosition.reset();
     replyScroll.reset();
     const outgoingId = streaming?.dataset.messageId;
     if (outgoingId && renderedConversation) updateStreamingMessage(outgoingId, renderedConversation, true);
@@ -1719,15 +1786,19 @@ function renderConversation({ scroll = false, skipRestore = false } = {}) {
     const presented = presentVideoNotesMessage(message, conversation!.messages);
     paintConversationMessage(article, presented, {
       bodyContent: replyText.display(conversation!.id, presented, switched),
+      allowEdit: message === conversation?.messages.at(-1) && conversation.messages[index - 1]?.role === 'user',
       showSuggestions: showSuggestionsFor(message, latestAssistant?.id, latestMessageRole),
       frameActions: videoFrameActionsFor(message, conversation, application.videoFrameRecovery)!,
       allowImageReference: true,
       imageLayout: imageLayoutForReply(message, conversation!.messages[index - 1]),
       hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
-      citationContext: citationContextForReply(message, conversation!.messages[index - 1], conversation),
+      citationContext: citationContextForPage(replyPage(conversation!.messages[index - 1], message, conversation!.pageContext)),
       pluginReplyId: pluginReplyId(conversation, index),
     });
-    if(message.role==='assistant')paintReuseHint(article,conversation!,message);
+    if (message.role === 'assistant') {
+      syncReplyReading(article, conversation!, index);
+      paintReuseHint(article,conversation!,message);
+    }
   }
   while (cursor) {
     const discarded = cursor;
@@ -1928,6 +1999,7 @@ function syncComposerReadOnly(optimizing: boolean) {
 }
 
 function updateComposer() {
+  $('#preparing-attachments')!.hidden = !state.preparingAttachments;
   renderComposerSkill();
   scheduleContextUsageRefresh();
   const generating = Boolean(state.generatingId);
@@ -2011,6 +2083,13 @@ function updateComposer() {
   if (pluginsButton) pluginsButton.disabled = !state.ready || state.preparingAttachments;
   if (promptOptimizer) promptOptimizer.sync();
   else syncComposerReadOnly(false);
+  const pages = state.attachments.filter(item => 'ephemeralScope' in item && item.ephemeralScope === 'turn-tab-reference').length;
+  const quote = state.pageSelection?.source === 'conversation' ? state.pageSelection : null;
+  composerView.sync({ files: state.attachments.length - pages, pages, selection: !imageMode && Boolean(activeWebSelection()?.text),
+    quotes: quote?.sourceVersion === 2 ? quote.annotations.length : Number(Boolean(quote)), texts: pastedText.foldedCount() }, pastedText.getPrompt().length);
+  draftActions.sync();
+  resumeDraft.hidden = !conversationDrafts.canResume() || agentMode || Boolean(pluginPanel?.current());
+  resumeDraft.disabled = input.readOnly || state.preparingAttachments;
   $('#composer')!.classList.toggle('is-generating', busy);
   updatePageToolbar();
   pluginPanel?.notifyChatState();
@@ -2033,8 +2112,10 @@ function scrollToLatest(force = false) {
 function updateLatestVisibility() {
   const overflow = conversationView.scrollHeight - conversationView.clientHeight;
   const distance = overflow - conversationView.scrollTop;
-  const hasNewer = messageWindow.current().hasNewer;
-  $('#scroll-latest')!.hidden = (!hasNewer && (overflow <= 1 || distance < 65 || (state.followToPage && replyScroll.isMoving())))
+  const { hasNewer } = messageWindow.current();
+  const away = overflow > 1 && distance >= 65;
+  readingPosition.update(hasNewer || (!state.followToPage && away));
+  $('#scroll-latest')!.hidden = (!hasNewer && (!away || (state.followToPage && replyScroll.isMoving())))
     || !state.conversation?.messages.length;
 }
 
@@ -2705,22 +2786,11 @@ promptOptimizer = createPromptOptimizer({
   setDraft(nextText, anchors) {
     pastedText.setValue(nextText, { detectImageMode: false, anchors });
     pastedText.handleInput();
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (allowsMotion(input)) {
       input.animate(
-        [{ opacity: 0.42, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }],
-        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        [{ opacity: 0.6, transform: 'translateY(2px)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 160, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
       );
-      const composer = $('#composer');
-      if (composer) {
-        if (optimizeSettledTimer) clearTimeout(optimizeSettledTimer);
-        composer.classList.remove('is-optimize-settled');
-        void composer.offsetWidth;
-        composer.classList.add('is-optimize-settled');
-        optimizeSettledTimer = setTimeout(() => {
-          composer.classList.remove('is-optimize-settled');
-          optimizeSettledTimer = null;
-        }, 520);
-      }
     }
   },
   notify: toast,
@@ -3049,17 +3119,20 @@ const articleQuoteView = createArticleQuoteView({ document, root: messagesElemen
       },
     });
   },
-  onRemove: id => {
-    const blocked = articleQuoteMutationBlocked();
-    if (blocked) { toast(blocked); return; }
-    const next = removeArticleQuote(state.pageSelection, id);
-    if (next) setPageSelection(next); else clearPageSelection();
-  },
-  onClear: () => {
-    const blocked = articleQuoteMutationBlocked();
-    if (blocked) toast(blocked); else clearPageSelection();
-  },
+  onRemove: id => removeDraftQuotes(id),
+  onClear: () => removeDraftQuotes(),
 });
+function removeDraftQuotes(id?: string) {
+  const blocked = articleQuoteMutationBlocked();
+  if (blocked) { toast(blocked); return; }
+  const previous = state.pageSelection;
+  if (previous?.source !== 'conversation') return;
+  const next = id ? removeArticleQuote(previous, id) : null;
+  if (next) setPageSelection(next); else clearPageSelection();
+  const after = state.pageSelection;
+  draftActions.undoRemoval(id ? '已移除引用' : '已清空引用', () => setPageSelection(previous),
+    () => state.pageSelection === after && !articleQuoteMutationBlocked());
+}
 const articleSelectionMenu = createArticleSelectionEntry({
   state, document, root: messagesElement, getViewportRect: () => conversationView.getBoundingClientRect(),
   getAgentSlot: () => agentSlot, setSelectionClearing: value => { selectionClearing = value; },
@@ -3077,7 +3150,7 @@ type SidepanelApplicationEvent = Parameters<Parameters<typeof application.subscr
 };
 application.subscribe((event: SidepanelApplicationEvent) => {
   if (typeof selectionChats !== 'undefined') for (const chat of selectionChats) chat.sync();
-  if (event.type === 'draft') { pastedText.setValue(state.draft || ''); resizeInput(); promptOptimizer?.sync(); }
+  if (event.type === 'draft') { draftActions.clear(); pastedText.setValue(state.draft || ''); resizeInput(); promptOptimizer?.sync(); }
   else if (event.type === 'attachments') renderAttachments();
   else if (event.type === 'selection') {
     if (event.restored) {
@@ -3154,13 +3227,17 @@ function updateStreamingMessage(id: string, conversation = state.conversation, i
   const index = messages.findIndex(item => item.id === id);
   const message = messages[index];
   const article = messagesElement.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-  if (!message || !article) return;
+  if (!message || !article) {
+    if (current && messageWindow.current().hasNewer) updateLatestVisibility();
+    return;
+  }
   const latestAssistant = messages.findLast(item => item.role === 'assistant');
   const latestMessageRole = messages.at(-1)?.role || '';
   const presented = presentVideoNotesMessage(message, messages);
   updateMessageView({
     message: presented,
     bodyContent: replyText.display(conversation.id, presented, immediate),
+    allowEdit: message === messages.at(-1) && messages[index - 1]?.role === 'user',
     frameActions: videoFrameActionsFor(message, conversation, application.videoFrameRecovery),
     allowImageReference: true,
     article,
@@ -3171,7 +3248,8 @@ function updateStreamingMessage(id: string, conversation = state.conversation, i
     showSuggestions: showSuggestionsFor(message, latestAssistant?.id, latestMessageRole),
     imageLayout: imageLayoutForReply(message, messages[index - 1]),
     hasImageModel: Boolean(requestProfile(state.config)?.imageProfile?.model),
-    citationContext: citationContextForReply(message, messages[index - 1], state.conversation),
+    citationContext: citationContextForPage(replyPage(messages[index - 1], message, conversation.pageContext)),
+    afterPaint: element => syncReplyReading(element, conversation, index),
     pluginReplyId: pluginReplyId(conversation, index),
   });
   if (current) {
@@ -3267,10 +3345,9 @@ async function exportChat(conversationId: string, { signal, isCurrent }: { signa
   }
 }
 
-input.addEventListener('input', () => {
-  pastedText.handleInput();
-});
+input.addEventListener('input', draftActions.handleInput);
 input.addEventListener('keydown', (event) => {
+  if (composerView.editing) return;
   if (promptOptimizing) {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -3282,6 +3359,11 @@ input.addEventListener('keydown', (event) => {
   }
   if (slashCommands?.handleKeydown(event)) return;
   if (tabMention?.handleKeydown(event)) return;
+  if (event.key === 'Escape' && !event.isComposing && draftActions.dismiss()) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     sendMessage();
@@ -3293,16 +3375,19 @@ input.addEventListener('paste', (event) => {
     return;
   }
   const images = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'));
-  if (!images.length) { pastedText.handlePaste(event); return; }
+  if (!images.length) { draftActions.paste(event); return; }
   event.preventDefault();
   addAttachments(images, 'image');
 });
 function resizeInput() {
+  if (composerView.editing) return;
   const previousHeight = input.style.height;
   const pinned = !messagesElement.hidden && state.followToPage
     && conversationView.scrollHeight - conversationView.scrollTop - conversationView.clientHeight <= 1;
   input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+  const height = input.scrollHeight;
+  input.style.height = `${Math.min(height, 150)}px`;
+  composerView.measure(height);
   if (pinned && input.style.height !== previousHeight) scrollToLatest();
 }
 
@@ -3348,10 +3433,8 @@ function activateImageDraft(reference?: import('../types/domain.ts').ImageAttach
     updateComposer();
     if (focusComposer) {
       const composerBox = $('#composer');
-      composerBox?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        composerBox?.scrollIntoView?.({ behavior: allowsMotion(composerBox) ? 'smooth' : 'auto', block: 'nearest' });
       if (composerBox) {
-        composerBox.classList.remove('is-handoff-flash');
-        void composerBox.offsetWidth;
         composerBox.classList.add('is-handoff-flash');
         clearTimeout(handoffFlashTimer!);
         handoffFlashTimer = setTimeout(() => composerBox.classList.remove('is-handoff-flash'), 1200);
@@ -3682,7 +3765,7 @@ const slashCommands = createSlashCommandPalette({
 const tabMention = createTabMentionPalette({
   input,
   container: $('#composer')!,
-  canOpen: () => !slashCommands.isOpen() && !state.generatingId && !state.isSubmitting && !state.preparingAttachments && !agentSlot?.isBusy() && !composerModeBlockReason('compare'),
+  canOpen: () => !composerView.editing && !slashCommands.isOpen() && !state.generatingId && !state.isSubmitting && !state.preparingAttachments && !agentSlot?.isBusy() && !composerModeBlockReason('compare'),
   loadTabs: async () => {
     const response = await chrome.runtime.sendMessage({ type: 'LIST_READABLE_TABS' });
     if (response?.error) throw new Error(response.error);
@@ -3792,9 +3875,18 @@ $('#attachment-list')!.addEventListener('click', (event) => {
   }
   const button = (event.target as Element).closest<HTMLElement>('[data-attachment-id]');
   if (!button) return;
-  state.attachments = state.attachments.filter((attachment) => attachment.id !== button.dataset.attachmentId);
+  const previous = state.attachments;
+  const removed = previous.find(item => item.id === button.dataset.attachmentId);
+  if (!removed) return;
+  const remaining = state.attachments = previous.filter(item => item !== removed);
   renderAttachments();
   updateComposer();
+  draftActions.undoRemoval('已移除材料', () => {
+    state.attachments = previous;
+    renderAttachments();
+    updateComposer();
+  }, () => state.attachments === remaining && !state.preparingAttachments && !state.isSubmitting
+    && (removed.type !== 'skill' || !state.conversationSkill && !composerModeBlockReason('skill')));
   input.focus();
 });
 document.addEventListener('click', (event) => {
@@ -3981,7 +4073,14 @@ $('#welcome')?.addEventListener('click', createWelcomeAction({
 
 $('#welcome-topics-settings')?.addEventListener('click',()=>templates.open());
 
-$('#queue-recall')?.addEventListener('click', recallQueueItem);
+queueReview = createQueueReview({
+  state, openButton: $<HTMLButtonElement>('#queue-open')!, dialog: $<HTMLDialogElement>('#queue-review')!,
+  modelName: id => activeModel(state.config, id)?.name,
+  conversationName: id => state.conversations.find(item => item.id === id)?.title,
+  recall: recallQueueItem,
+  resume() { renderQueueBar(); void processQueue(); },
+});
+$('#queue-recall')?.addEventListener('click', () => recallQueueItem());
 
 
 const composerPageToggle = $<HTMLInputElement>('#composer-page-toggle');
@@ -4183,6 +4282,18 @@ messagesElement.addEventListener('click', async (event) => {
   const id = messageElement.dataset.messageId!;
   const message = find(state.conversation?.messages, (item) => item.id === id) as import('./features/messages/message-view.ts').RenderedMessage | undefined;
   if (!message) return;
+  if (button.dataset.action === 'turn-materials' || button.dataset.action === 'review-citation') {
+    openTurnMaterials(messageElement, button, {
+      owner: () => state.conversation,
+      quote: articleSelectionMenu.quote,
+      locate: target => { void pageCitationNavigator.locate(target); },
+      open: readingDialog.open,
+      close: readingDialog.close,
+      focusInput: () => input.focus({ preventScroll: true }),
+      notice: text => toast(text, 'info'),
+    });
+    return;
+  }
   if (button.dataset.action === 'locate-message-web-selection') {
     const webSelection = message.selection?.source === 'conversation' ? message.selection.webpageSelection : message.selection;
     if (webSelection?.text) void pageSelectionLocator.locate(webSelection, { historical: true });
@@ -4204,8 +4315,6 @@ messagesElement.addEventListener('click', async (event) => {
     updateLatestVisibility();
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
     targetElement.scrollIntoView({ behavior: jumped || reduced ? 'auto' : 'smooth', block: 'center' });
-    targetElement.classList.remove('is-locate-flash');
-    void targetElement.offsetWidth;
     targetElement.classList.add('is-locate-flash');
     clearTimeout(targetElement._locateFlashTimer);
     targetElement._locateFlashTimer = setTimeout(() => targetElement!.classList.remove('is-locate-flash'), 1450);
@@ -4295,11 +4404,23 @@ messagesElement.addEventListener('click', async (event) => {
     }
     if (!isCurrent()) return;
     showCopied(button);
-    toast('提问内容已复制');
+    announceCopy('提问内容已复制');
     return;
   }
   if (button.dataset.action === 'message-tools' && state.conversation) {
     messageTools.open(state.conversation, message, button);
+    return;
+  }
+  if (button.dataset.action === 'edit-failed-question') {
+    const messages = state.conversation?.messages;
+    const question = messages?.at(-2);
+    if (message !== messages?.at(-1) || question?.role !== 'user' || message.agent
+      || !['stopped', 'error'].includes(message.status || '')) return;
+    if (pastedText.getPrompt() || state.attachments.length || state.pageSelection || state.videoDraft) {
+      toast('输入框已有草稿或材料，请先处理后再回退修改。', 'info');
+      return;
+    }
+    await rewindMessage(question.id);
     return;
   }
   if (button.dataset.action === 'rewind') {
@@ -4532,6 +4653,13 @@ window.addEventListener('pagehide', () => {
   clearEffortCloseTimer();
   replyText.reset();
   replyScroll.dispose();
+  readingPosition.dispose();
+  readingDialog.dispose();
+  composerView.dispose();
+  queueReview?.dispose();
+  draftActions.dispose();
+  controlFeedback.dispose();
+  conversationDrafts.dispose();
   disposeSidepanel({
   latestLayoutObserver, messagesElement, disposeChartsIn, disposeNextExploration, conversationMotion,
   sendMotion, pressGlow, magneticPull, menuGlider, segmentedIndicators, readingCompanion, contextUsageRefreshTimer, welcomeView, selectionExplainAction,

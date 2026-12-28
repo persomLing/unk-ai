@@ -3,6 +3,7 @@ import type { ReadOnlyToolDefinition, ToolJsonObject } from '../../../types/tool
 import type { ResearchToolCall, ResearchToolResult, ValidatedToolArguments } from './research-tools.ts';
 
 import { publicResearchInstructions } from './research-answer-loop.ts';
+import { WEB_RESEARCH_BUDGET_MS } from '../../../app/model-timeouts.ts';
 import { createResearchToolSession, readEvidenceFor, RESEARCH_TOOL_CONTRACTS } from './research-tools.ts';
 
 type Options = {
@@ -39,7 +40,7 @@ export function createWebResearchTools({ connection, signal, deadlineAt, fetchEn
     name === 'web_search' || name === 'read_webpage' && fetchEnabled).map(({ function: { name, description, parameters, strict } }) => ({
       name, description, parameters, strict, scope: 'web', access: 'read-only', retrySafe: true, cancellation: 'abort-signal',
       countsAgainstSearchBudget: name === 'web_search', concurrentSafe: true,
-      timeoutMs: RESEARCH_TOOL_CONTRACTS[name].timeoutMs,
+      webBudget: session.webBudget, timeoutMs: WEB_RESEARCH_BUDGET_MS,
       // The session caps serialized characters. Allow their full UTF-8 encoding and the outer envelope.
       maxResultBytes: RESEARCH_TOOL_CONTRACTS[name].maxResultChars * 3 + 256,
       validateArgs: input => session.validate(call(name, input)),

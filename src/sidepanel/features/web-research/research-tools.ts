@@ -19,6 +19,7 @@ type FallbackSearch = (query: string, options: FallbackOptions) => Promise<Searc
 type FallbackFetch = (url: string, options: FallbackOptions) => Promise<Omit<FetchPayload, 'contentType' | 'pageStatus'>>;
 export type ToolResearchOptions = {
   connection?: Pick<ModelRun, 'request'>;
+  webBudget?: ReturnType<typeof createWebResearchBudget>;
   signal?: AbortSignal;
   deadlineAt?: number;
   now?: () => number;
@@ -66,7 +67,7 @@ type SearchRequestResult = { result: SearchPayload; fromPublicFallback: boolean 
 type FetchRequestResult = { result: Omit<FetchPayload, 'contentType' | 'pageStatus'> & { pageStatus?: number | null };
   fromPublicFallback: boolean };
 
-import { WEB_SEARCH_TIMEOUT_MS } from '../../../app/model-timeouts.ts';
+import { WEB_RESEARCH_BUDGET_MS } from '../../../app/model-timeouts.ts';
 import { awaitWithAbort } from '../../../utils/abortable.ts';
 import { PUBLIC_RESEARCH_REDIRECT_ERROR } from '../../../utils/public-research-request.ts';
 import { publicResearchUrl } from '../../../utils/public-research-url.ts';
@@ -99,10 +100,10 @@ function freeze<T>(value: T): T {
 }
 
 export const RESEARCH_TOOL_CONTRACTS = freeze({
-  web_search: { readOnly: true, scope: 'public-web-current-turn', timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+  web_search: { readOnly: true, scope: 'public-web-current-turn',
     maxResultChars: MAX_RESULT_CHARS, maxQueryChars: MAX_QUERY_CHARS,
     cancellation: 'stop-waiting-and-abort-request; already-dispatched remote work may continue', retrySafe: true },
-  read_webpage: { readOnly: true, scope: 'sources-returned-by-this-turn-search', timeoutMs: 12_000,
+  read_webpage: { readOnly: true, scope: 'sources-returned-by-this-turn-search',
     maxResultChars: MAX_RESULT_CHARS, maxBodyChars: MAX_BODY_CHARS,
     cancellation: 'stop-waiting-and-abort-request; already-dispatched remote work may continue', retrySafe: true },
 });
@@ -271,10 +272,21 @@ function argumentsFor(call: ResearchToolCall, fetchEnabled: boolean): ValidatedT
   return { name: name as ToolName, value, fingerprint: `${name}\u0000${value}` };
 }
 
+/** Shared across attempts of one turn, including pre-output context compression. */
+export function createWebResearchBudget(now = Date.now) {
+  let deadline: number | undefined;
+  let expired = false;
+  return Object.freeze({
+    start: (at = now()) => deadline ??= at + WEB_RESEARCH_BUDGET_MS,
+    exhausted: () => expired || (deadline !== undefined && now() >= deadline),
+    expire() { expired = true; },
+  });
+}
+
 /** One read-only execution boundary per logical answer. It neither creates nor
  * commits assistant messages, and never reads a mutable current conversation. */
 export function createResearchToolSession({ connection, signal, deadlineAt,
-  now = Date.now, maxCalls, maxSearches, fetchEnabled = true,
+  now = Date.now, webBudget = createWebResearchBudget(now), maxCalls, maxSearches, fetchEnabled = true,
   fallbackSearch = null, fallbackFetch = null, seedUrls = [] }: ToolResearchOptions = {}) {
   if (typeof connection?.request !== 'function') throw new TypeError('检索工具需要固定的模型连接。');
   if (maxCalls !== undefined && (!Number.isSafeInteger(maxCalls) || maxCalls < 1)
@@ -294,6 +306,10 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
   const delivered = new Map<string, ToolSource>();
   const seeded: { sourceId: string; url: string }[] = [];
   let disposed = false, count = 0, searchCount = 0, sourceSequence = 0, userSourceSequence = 0, requestSequence = 0;
+  const budgetNotice = '本轮联网检索已达到时限。请保留已有资料并明确说明未核实的部分，不要继续联网。';
+  function outOfTime(failure: unknown) {
+    return (failure as ResearchFailure | null)?.name === 'TimeoutError' && webBudget.exhausted();
+  }
 
   if (fetchEnabled) {
     const seedCapturedAt = new Date(now()).toISOString();
@@ -328,26 +344,34 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
   async function request(purpose: ResearchPurpose, fields: ResearchRequestFields, operation: Operation) {
     assertLive();
     operation.signal.throwIfAborted();
+    const end = webBudget.start();
+    const expiresAt = Math.min(operation.deadlineAt ?? Infinity, end);
+    const timeoutMs = expiresAt - now();
+    const timeout = () => new DOMException('检索工具请求超时。', 'TimeoutError');
+    if (timeoutMs <= 0 || webBudget.exhausted()) throw timeout();
     const child = new AbortController();
     const abort = () => child.abort(operation.signal.reason);
     operation.signal.addEventListener('abort', abort, { once: true });
-    const expiresAt = operation.deadlineAt;
-    const tool = RESEARCH_TOOL_CONTRACTS[purpose === 'web-search' ? 'web_search' : 'read_webpage'];
-    const timeoutMs = Math.max(1, Math.min(tool.timeoutMs, expiresAt === undefined ? Infinity : expiresAt - now()));
-    const timer = setTimeout(() => child.abort(new DOMException('检索工具请求超时。', 'TimeoutError')), timeoutMs);
+    const timer = setTimeout(() => {
+      if (expiresAt === end) webBudget.expire();
+      child.abort(timeout());
+    }, timeoutMs);
+    const remainingMs = () => {
+      child.signal.throwIfAborted();
+      assertLive();
+      const remaining = expiresAt - now();
+      if (remaining <= 0 || webBudget.exhausted()) throw timeout();
+      return remaining;
+    };
     try {
       assertLive();
       let result;
       let fromPublicFallback = false;
-      const requestDeadline = now() + timeoutMs;
       const gatewayRequest = async (retried = false) => {
-        child.signal.throwIfAborted();
-        assertLive();
-        const remaining = requestDeadline - now();
-        if (remaining <= 0) throw new DOMException('检索工具请求超时。', 'TimeoutError');
+        const remaining = remainingMs();
         const pending = connection!.request({ requestId: `research-tool-${sessionId}-${++requestSequence}`,
           purpose, ...fields, signal: child.signal, timeoutMs: remaining, ...(retried ? { retried: true } : {}),
-          ...(expiresAt === undefined ? {} : { deadlineAt: expiresAt }) });
+          deadlineAt: expiresAt });
         return awaitWithAbort(pending, child.signal);
       };
       try {
@@ -356,6 +380,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
         child.signal.throwIfAborted();
         assertLive();
         if (purpose === 'web-search' && temporarySearchFailure(failure)) {
+          if (remainingMs() <= SEARCH_RETRY_DELAY_MS) throw failure;
           // Only replay this read-only search, once, within the original
           // deadline. A fresh ID avoids reusing the failed gateway promise.
           let delay: ReturnType<typeof setTimeout> | undefined;
@@ -368,13 +393,13 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
             || ![404, 405, 501].includes((failure as ResearchFailure)?.status) || !fallback) throw failure;
           // The same child signal and timer cover the gateway and public fallback.
           // An absent endpoint is the only condition that may change provider.
+          remainingMs();
           result = await awaitWithAbort(fallback((purpose === 'web-search' ? fields.query : fields.url)!,
             { signal: child.signal, maxResults: fields.maxResults, deadlineAt: expiresAt }), child.signal);
           fromPublicFallback = true;
         }
       }
-      child.signal.throwIfAborted();
-      assertLive();
+      remainingMs();
       return { result, fromPublicFallback };
     } finally {
       clearTimeout(timer);
@@ -402,6 +427,10 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     catch (failure) {
       operation.signal.throwIfAborted();
       assertLive();
+      if (outOfTime(failure)) {
+        return { kind: 'search', untrusted: true, query, capturedAt: new Date(now()).toISOString(),
+          ok: false, code: 'ERR_RESEARCH_SEARCH_UNAVAILABLE', sources: [], truncated: false, notice: budgetNotice };
+      }
       if (!temporarySearchFailure(failure)) throw failure;
       return { kind: 'search', untrusted: true, query, capturedAt: new Date(now()).toISOString(),
         ok: false, code: 'ERR_RESEARCH_SEARCH_UNAVAILABLE', httpStatus: failure.status, sources: [], truncated: false,
@@ -502,6 +531,12 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     catch (failure) {
       operation.signal.throwIfAborted();
       assertLive();
+      if (outOfTime(failure)) {
+        if (source.userProvided) return userLinkUnavailable(budgetNotice);
+        const unavailable = sourceUnavailable({});
+        unavailable.notice += ' ' + budgetNotice;
+        return unavailable;
+      }
       if (['AbortError', 'TimeoutError'].includes((failure as ResearchFailure)?.name) || [401, 429].includes((failure as ResearchFailure)?.status)) throw failure;
       const redirectBlocked = (failure as ResearchFailure)?.code === PUBLIC_RESEARCH_REDIRECT_ERROR;
       if (source.userProvided) {
@@ -627,7 +662,7 @@ export function createResearchToolSession({ connection, signal, deadlineAt,
     } catch (failure) { return Promise.reject(failure); }
   }
 
-  return Object.freeze({ tools: freeze(researchToolSchemas(fetchEnabled)),
+  return Object.freeze({ tools: freeze(researchToolSchemas(fetchEnabled)), webBudget,
     validate, execute, sources: () => structuredClone([...delivered.values()]),
     seededSources: () => seeded.map(item => ({ ...item })),
     dispose() {

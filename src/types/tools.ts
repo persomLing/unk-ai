@@ -35,6 +35,8 @@ export interface ReadOnlyToolDefinition<TArgs = unknown> {
   readonly scope: 'page' | 'repository' | 'site' | 'web' | 'run';
   readonly requiresVision?: boolean;
   readonly countsAgainstSearchBudget?: boolean;
+  /** Shared by public search and source reads. Listing tools must not start the clock. */
+  readonly webBudget?: { start(at: number): number; exhausted(): boolean };
   readonly concurrentSafe?: boolean;
   readonly strict?: true;
   readonly timeoutMs: number;

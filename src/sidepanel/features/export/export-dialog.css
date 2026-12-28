@@ -33,17 +33,17 @@
   position: absolute;
   inset-block: 4px;
   left: 0;
-  width: var(--indicator-w, 0px);
+  width: 100px;
+  transform-origin: left center;
   border-radius: 6px;
   background: var(--surface);
   box-shadow: var(--shadow-xs);
-  transform: translateX(var(--indicator-x, 0px));
+  transform: translateX(var(--indicator-x, 0px)) scaleX(var(--indicator-scale, 1));
   opacity: var(--indicator-opacity, 0);
   pointer-events: none;
   transition:
-    transform var(--motion-spring-popover) var(--ease-spring-popover),
-    width var(--motion-spring-popover) var(--ease-spring-popover),
-    opacity var(--motion-tap) ease;
+    transform var(--indicator-duration, 0s) var(--ease-out),
+    opacity var(--motion-tap) var(--ease-out);
 }
 .export-tabs.has-indicator.is-indicator-instant::before { transition: none; }
 .export-tabs button { flex: 1; border: 0; border-radius: 6px; background: transparent; color: var(--muted); padding: 9px 6px; font-size: 12px; }

@@ -1,0 +1,47 @@
+#queue-open {
+  flex: 1 1 0; min-width: 0; display: flex; gap: 7px; align-items: center; border: 0; padding: 3px;
+  border-radius: var(--radius-sm); background: transparent; color: var(--muted); text-align: left;
+  transition: var(--control-transition);
+}
+#queue-open:hover { color: var(--teal); background: var(--teal-soft); }
+#queue-open > .icon { width: 14px; height: 14px; flex: none; }
+#queue-review {
+  margin: auto; padding: 0; max-width: none; width: min(510px, calc(100vw - 24px)); max-height: calc(100dvh - 36px);
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+}
+#queue-review[open] { display: flex; flex-direction: column; overflow: hidden; }
+#queue-review::backdrop { background: var(--scrim); }
+#queue-review header, #queue-review .queue-meta, .queue-actions, #queue-review .is-removed {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+#queue-review header { padding: 13px 16px 0; color: var(--muted); font-size: 12px; }
+#queue-review header strong { font: 650 17px/1.5 var(--display-font); color: var(--ink); }
+#queue-review .queue-hint { margin: 7px 16px 11px; color: var(--ink-secondary); font-size: 12px; line-height: 1.6; }
+#queue-review ol { padding: 0 14px 12px; margin: 0; list-style: none; overflow-y: auto; overscroll-behavior: contain; }
+#queue-review li {
+  padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface-alt) 62%, var(--surface)); overflow-wrap: anywhere;
+}
+#queue-review li + li { margin-top: 8px; }
+#queue-review li:has(textarea) { border-color: var(--accent-line); background: var(--teal-soft); }
+#queue-review textarea:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+#queue-review button { border: 0; color: var(--teal); background: transparent; border-radius: var(--radius-sm); flex: none;
+  padding: 6px 8px; font: inherit; font-size: 12px; transition: var(--control-transition); }
+#queue-review button:hover:enabled { background: var(--teal-soft); }
+#queue-review button:disabled { opacity: .45; cursor: default; }
+#queue-review button:is([data-finish],[data-action="save"]) { margin-left: auto; padding-inline: 13px; color: var(--on-teal); background: var(--teal); }
+#queue-review button:is([data-finish],[data-action="save"]):enabled:hover { background: var(--teal-dark); }
+#queue-review .queue-meta, #queue-review li small, #queue-review .is-removed { font-size: 11.5px; color: var(--muted); }
+#queue-review .queue-meta b { color: var(--teal); min-width: 19px; text-align: center; background: var(--teal-soft); border-radius: 50%; line-height: 19px; }
+#queue-review .queue-meta span, #queue-review .is-removed span { flex: 1; min-width: 0; }
+#queue-review .queue-meta button { padding: 5px; display: grid; }
+#queue-review .icon { width: 15px; height: 15px; }
+#queue-review .queue-question { margin: 4px 0 7px; white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; max-height: 28dvh; overflow: auto; }
+#queue-review textarea { display: block; width: 100%; resize: vertical; height: min(130px, 26dvh); border-radius: var(--radius-sm);
+  background: var(--surface); padding: 7px; font: inherit; color: var(--ink); border: 1px solid var(--accent-line); }
+#queue-review li small { display: block; line-height: 1.55; }
+#queue-review li .queue-wait { color: var(--teal); }
+#queue-review .queue-actions { border-top: 1px solid var(--line); padding-top: 5px; margin-top: 8px; gap: 2px; flex-wrap: wrap; }
+#queue-review button[data-action="cancel"] { margin-right: auto; color: var(--muted); }
+#queue-review button[data-action="cancel"]:hover { color: var(--danger); }

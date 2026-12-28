@@ -1,0 +1,140 @@
+/* Use the same paper and accent as the active cover. Never resize on focus. */
+.composer-writing {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 42px;
+}
+/* Keep the disclosure and the question in reach while browsing a long list. */
+.composer-tray:has(#material-toggle:not([hidden])) {
+  flex-flow: column nowrap;
+  align-items: stretch;
+  min-height: min-content;
+}
+.composer-tray:has(#material-toggle[aria-expanded="true"]:not([hidden])) { min-height: 82px; }
+.composer-tray > :not(#composer-materials) { flex-shrink: 0; }
+#material-toggle:not([hidden]) + #composer-materials:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 44px;
+  padding: 1px 2px 2px;
+  scroll-padding: 2px;
+}
+@media (max-width: 420px) {
+  #material-toggle:not([hidden]) + #composer-materials .pasted-text-card { max-width: none; }
+}
+.composer-writing:has(#expand-draft:not([hidden])) #message-input { padding-inline-end: 34px; }
+#expand-draft {
+  position: absolute;
+  inset: 0 6px auto auto;
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+  border-radius: var(--radius-xs);
+}
+#expand-draft:hover { color: var(--teal); }
+#expand-draft .icon, #draft-action .icon, #resume-draft .icon { width: 14px; height: 14px; }
+
+#material-toggle, #draft-action, #resume-draft, #draft-editor [data-done] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  color: var(--teal);
+  background: transparent;
+  transition: var(--control-transition);
+}
+#material-toggle {
+  flex: none;
+  max-width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--accent-line);
+  background: color-mix(in srgb, var(--teal) 5%, var(--surface));
+  text-align: left;
+}
+#material-toggle strong { flex: none; font-weight: 600; }
+#material-toggle .icon { width: 15px; height: 15px; }
+#material-toggle > i:last-child { margin-inline-start: auto; transition: transform var(--motion-panel) var(--ease-out); }
+#material-toggle[aria-expanded="true"] > i:last-child { transform: rotate(180deg); }
+#material-toggle strong { padding-right: 7px; border-right: 1px solid var(--accent-line); }
+#material-toggle span, #draft-action span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  white-space: nowrap;
+}
+#material-toggle:hover, #resume-draft:hover { background: var(--teal-soft); }
+#draft-action { margin: 0 0 5px; padding: 2px 4px 2px 9px; gap: 4px; background: color-mix(in srgb, var(--teal) 5%, var(--surface)); }
+#draft-action button { flex: none; height: 24px; padding: 0 6px; border: 0; color: var(--teal); background: transparent; border-radius: 6px; }
+#draft-action button[data-apply] { margin-inline-start: auto; font-weight: 600; }
+#draft-action button[data-dismiss] { width: 24px; color: var(--muted); }
+#draft-action button:hover { background: var(--accent-fill-hover); color: var(--teal-dark); }
+#resume-draft { margin-inline-start: auto; gap: 4px; padding: 4px 6px; flex: none; white-space: nowrap; }
+
+#draft-editor {
+  width: min(780px, calc(100vw - 24px));
+  max-width: none;
+  height: min(86dvh, 920px);
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+#draft-editor[open] { display: flex; flex-direction: column; overflow: hidden; }
+#draft-editor::backdrop { background: var(--scrim); }
+#draft-editor header, #draft-editor footer {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+  background: var(--surface-alt);
+}
+#draft-editor header { border-bottom: 1px solid var(--line); }
+#draft-editor header strong { font: 650 16px/1.5 var(--display-font); color: var(--ink); }
+#draft-editor [data-count] { font-variant-numeric: tabular-nums; }
+#draft-editor [data-done] { margin-left: auto; padding: 7px 11px; font-weight: 600; color: var(--on-teal); background: var(--teal); }
+#draft-editor [data-done]:hover { background: var(--teal-dark); }
+#draft-editor [data-done] .icon { width: 14px; height: 14px; }
+#draft-editor footer { border-top: 1px solid var(--line); }
+#draft-editor .composer-draft {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  padding: 14px;
+}
+#draft-editor .composer-tray { max-height: 30%; overflow: auto; flex: none; padding: 3px; }
+#draft-editor .composer-writing { flex: 1 0 80px; min-height: 0; }
+#draft-editor #message-input {
+  height: 100% !important;
+  max-height: none;
+  padding: 4px;
+  font-size: max(14px, var(--chat-font-size));
+  line-height: 1.8;
+  scrollbar-gutter: stable;
+}
+#draft-editor #draft-action { flex: none; margin-top: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  #material-toggle:not([hidden]), #draft-action:not([hidden]), #expand-draft:not([hidden]) {
+    --enter-distance: 2px;
+    animation: ui-arrive var(--motion-tap) var(--ease-out);
+  }
+}
+@media (forced-colors: active) {
+  .composer-writing #message-input:focus { outline: 1px solid Highlight; outline-offset: -1px; }
+}

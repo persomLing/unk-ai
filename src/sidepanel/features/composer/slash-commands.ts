@@ -209,6 +209,7 @@ export function createSlashCommandPalette<T extends SlashCommand>({ input, conta
 
   function sync() {
     if (disposed) return;
+    if (input.closest?.('dialog[open]')) { close(); return; }
     expandedParent = null;
     expandedParentKey = '';
     const query = parseSlashQuery(input.value);

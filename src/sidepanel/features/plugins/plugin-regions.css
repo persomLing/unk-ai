@@ -105,10 +105,10 @@
 :where(.unk-plugin-root button:enabled:active) {
   transform: scale(0.97);
   transition:
-    background-color var(--unk-motion-press) ease,
-    border-color var(--unk-motion-press) ease,
-    color var(--unk-motion-press) ease,
-    transform var(--unk-motion-press) var(--ease-press);
+    background-color var(--unk-motion-press) var(--unk-ease-out),
+    border-color var(--unk-motion-press) var(--unk-ease-out),
+    color var(--unk-motion-press) var(--unk-ease-out),
+    transform var(--unk-motion-press) var(--unk-ease-out);
 }
 :where(.unk-plugin-root button:disabled) {
   opacity: .45;
