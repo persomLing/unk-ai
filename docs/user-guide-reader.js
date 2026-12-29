@@ -8,6 +8,9 @@
   const note = document.querySelector('#guide-note');
   const noteContent = note.querySelector('.note-content');
   const closeButton = note.querySelector('.note-close');
+  const viewer = document.querySelector('.viewer');
+  const canvas = viewer.querySelector('.viewer-scroll');
+  const sizeButton = viewer.querySelector('.viewer-size');
   let activeLink = null;
   let activeHotspot = null;
   let pinned = false;
@@ -50,8 +53,7 @@
     }
     const minTop = Math.max(0, visibleTop) + outer;
     note.style.maxHeight = `${viewportHeight - minTop - outer}px`;
-    const width = note.offsetWidth;
-    const height = note.offsetHeight;
+    const { width, height } = note.getBoundingClientRect();
     let left = bounds.left + (bounds.width - width) / 2;
     let top = bounds.bottom + gap;
     if (viewportWidth - bounds.right >= width + outer + gap) {
@@ -116,6 +118,37 @@
     }, 170);
   }
 
+  function resizeImage(original, point) {
+    const img = canvas.firstElementChild;
+    const rect = img.getBoundingClientRect();
+    const x = point ? (point.clientX - rect.left) / rect.width : 0;
+    const y = point ? (point.clientY - rect.top) / rect.height : 0;
+    canvas.classList.toggle('original', original);
+    sizeButton.textContent = original ? '适应窗口' : '原图大小';
+    canvas.scrollTo(original ? x * img.naturalWidth - canvas.clientWidth / 2 : 0,
+      original ? y * img.naturalHeight - canvas.clientHeight / 2 : 0);
+  }
+  for (const button of document.querySelectorAll('.figure-zoom')) {
+    button.addEventListener('click', () => {
+      hideNote();
+      const source = button.querySelector('img');
+      const image = new Image();
+      image.alt = source.alt;
+      image.src = source.src;
+      canvas.replaceChildren(image);
+      viewer.querySelector('#viewer-title').textContent = button.closest('figure').querySelector('figcaption').textContent;
+      viewer.showModal();
+      resizeImage(false);
+    });
+  }
+  sizeButton.addEventListener('click', () => resizeImage(!canvas.classList.contains('original')));
+  canvas.addEventListener('click', event => {
+    if (event.target === canvas.firstElementChild) resizeImage(!canvas.classList.contains('original'), event);
+  });
+  viewer.querySelector('.viewer-close').addEventListener('click', () => viewer.close());
+  viewer.addEventListener('click', event => { if (event.target === viewer) viewer.close(); });
+  viewer.addEventListener('close', () => canvas.replaceChildren());
+
   for (const button of document.querySelectorAll('[data-hotspot]')) {
     button.addEventListener('pointerenter', event => {
       if (event.pointerType !== 'touch' && !pinned) openNote(button);
@@ -142,7 +175,7 @@
     if (activeHotspot && !note.contains(event.target) && !event.target.closest('[data-hotspot]')) hideNote();
   });
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || viewer.open) return;
     if (activeHotspot) {
       event.preventDefault();
       hideNote(note.contains(document.activeElement));

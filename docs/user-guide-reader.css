@@ -21,7 +21,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .skip-link:focus { top: 12px; }
 
 .masthead {
-  width: min(100% - 48px, 1260px);
+  width: min(100% - 48px, 1560px);
   min-height: 72px;
   margin: 0 auto;
   border-bottom: 1px solid var(--line);
@@ -35,7 +35,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .edition { color: var(--muted); font-size: 12px; text-align: end; }
 .edition span { margin-inline: .25em; }
 .layout {
-  width: min(100% - 48px, 1260px);
+  width: min(100% - 48px, 1560px);
   margin: 30px auto 0;
   display: grid;
   grid-template-columns: 188px minmax(0, 1fr);
@@ -60,7 +60,7 @@ main { min-width: 0; padding-bottom: 32px; }
 .chapter h2 { margin: 0 0 14px; padding: 0 0 12px; border-bottom: 1px solid var(--line); color: #184a3c; font-size: clamp(22px, 3.2vw, 31px); line-height: 1.3; }
 .chapter h3 { margin: 32px 0 13px; color: #264f43; font-size: clamp(17px, 2.3vw, 23px); line-height: 1.48; }
 .chapter h2 + h3 { margin-top: 19px; }
-.chapter > p, .chapter > blockquote { max-width: 48em; }
+.chapter > :is(p, blockquote, ul, ol) { max-width: 56em; }
 p, li { line-height: 1.82; }
 .chapter p { margin: 12px 0 0; font-size: 15px; }
 .chapter blockquote { margin: 11px 0 0; padding: 1px 14px 8px; background: #f0f5ef; border-radius: 4px 9px 9px 4px; border-left: 3px solid #72a191; }
@@ -68,9 +68,10 @@ p, li { line-height: 1.82; }
 code { border-radius: 4px; padding: .1em .35em; background: #edf2eb; overflow-wrap: anywhere; font: .9em Consolas, monospace; }
 .guide-footer { margin: 35px 0 12px; color: var(--muted); font-size: 12px; }
 
-.guide-figure { margin: 0 0 9px; }
-.figure-stage { padding: clamp(7px, 1.6vw, 16px); background: #eef3ed; border: 1px solid var(--line); border-radius: 13px; }
+.guide-figure { margin: 18px 0 10px; }
+.figure-stage { padding: clamp(7px, 1vw, 12px); background: #eef3ed; border: 1px solid var(--line); border-radius: 13px; }
 .figure-frame { width: min(100%, var(--figure-width)); position: relative; margin: auto; isolation: isolate; }
+.figure-zoom { display: block; width: 100%; padding: 0; border: 0; border-radius: 7px; background: transparent; cursor: zoom-in; }
 .figure-frame img { display: block; width: 100%; height: auto; border-radius: 7px; }
 figcaption { padding: 6px 2px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .hotspot, .hotspot-target { position: absolute; left: var(--x); top: var(--y); transform: translate(-50%, -50%); }
@@ -79,6 +80,14 @@ figcaption { padding: 6px 2px 0; font-size: 12px; line-height: 1.5; color: var(-
 .hotspot-target:has(+ .hotspot[aria-expanded="true"]) { background: #165d74; height: 2px; }
 .hotspot { z-index: 1; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; background: transparent; border: 0; border-radius: 50%; cursor: pointer; }
 .hotspot span { display: grid; place-items: center; background: var(--pin); border: 2px solid #fff; box-shadow: 0 2px 6px #1437454d; color: #fff; width: 25px; height: 25px; border-radius: 50%; font-size: 12px; font-weight: 780; }
+.hotspot b { display: none; }
+.guide-wide { container-type: inline-size; }
+@container (max-width: 680px) {
+  .guide-wide .figure-frame { display: flex; flex-wrap: wrap; gap: 6px; }
+  .guide-wide .hotspot-target { display: none; }
+  .guide-wide .hotspot { position: static; transform: none; display: flex; align-items: center; gap: 5px; width: auto; height: auto; min-height: 40px; padding: 4px 9px 4px 5px; background: white; color: var(--ink); border-radius: 9px; }
+  .guide-wide .hotspot b { display: block; font-size: 12px; font-weight: 550; }
+}
 .hotspot:hover span, .hotspot[aria-expanded="true"] span { background: #16483f; outline: 3px solid #a9d7bf; }
 .guide-note {
   position: fixed;
@@ -97,6 +106,18 @@ figcaption { padding: 6px 2px 0; font-size: 12px; line-height: 1.5; color: var(-
 .note-title { display: block; margin-right: 25px; color: #16493e; font-size: 16px; }
 .note-content p { margin: .45em 0 0; font-size: 13.5px; line-height: 1.65; }
 .note-result { padding: 6px 9px; border-radius: 7px; background: #edf4eb; color: #254e40; }
+
+html:has(.viewer[open]) { overflow: hidden; }
+.viewer { width: 98vw; height: 96dvh; max-width: none; max-height: none; padding: 0; border: 0; border-radius: 14px; color: var(--ink); background: #f6f7f2; }
+.viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.viewer::backdrop { background: rgb(12 30 25 / 78%); }
+.viewer-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: 14px; background: #fffefa; border-bottom: 1px solid var(--line); }
+.viewer-tools strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-tools button { padding: 9px 13px; border: 1px solid var(--line); background: white; color: var(--accent); border-radius: 8px; cursor: pointer; }
+.viewer-tools button:hover { background: #e0efe7; }
+.viewer-scroll { display: flex; min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.viewer-scroll img { flex: none; max-width: 100%; max-height: 100%; margin: auto; cursor: zoom-in; }
+.viewer-scroll.original img { max-width: none; max-height: none; cursor: zoom-out; }
 
 @media (max-width: 840px) {
   .masthead, .layout { width: calc(100% - 28px); }
@@ -132,7 +153,7 @@ figcaption { padding: 6px 2px 0; font-size: 12px; line-height: 1.5; color: var(-
   @page { size: A4; margin: 15mm; }
   html, body, .chapter, .guide-intro { background: white; }
   .layout { display: block; width: auto; margin: 0; }
-  .toc, .interaction-hint, .hotspot, .hotspot-target, .guide-note { display: none !important; }
+  .toc, .interaction-hint, .hotspot, .hotspot-target, .guide-note, .viewer[open] { display: none !important; }
   .masthead { min-height: 0; margin-bottom: 18px; width: auto; padding-bottom: 10px; }
   .guide-intro, .chapter { border: 0; padding: 0; }
   .guide-figure { break-inside: avoid; }

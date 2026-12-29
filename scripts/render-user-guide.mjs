@@ -26,6 +26,10 @@ for (const [index, token] of tokens.entries()) {
     token.attrSet('tabindex', '-1');
     headings.push({ id, label: tokens[index + 1].content });
   }
+  if (token.type === 'heading_open' && token.tag === 'h3') {
+    token.attrSet('id', tokens[index + 1].content.toLowerCase().replace(/\s+/g, '-').replace(/[，、。]/g, ''));
+    token.attrSet('tabindex', '-1');
+  }
   for (const child of token.children || []) {
     if (child.type !== 'image') continue;
     const src = child.attrGet('src');
@@ -67,11 +71,13 @@ function renderFigure(_match, image, number, caption) {
     const length = Math.hypot(x, y).toFixed(3);
     const angle = (Math.atan2(y, x) * 180 / Math.PI).toFixed(3);
     return `<span class="hotspot-target" aria-hidden="true" style="--x:${point[0]}%;--y:${point[1]}%;--length:${length}%;--angle:${angle}deg"></span>
-<button type="button" class="hotspot" data-hotspot="${template}" aria-label="${label} ${escape(title)}" aria-expanded="false" aria-controls="guide-note" style="--x:${marker[0]}%;--y:${marker[1]}%"><span>${label}</span></button>
+<button type="button" class="hotspot" data-hotspot="${template}" aria-label="${label} ${escape(title)}" aria-expanded="false" aria-controls="guide-note" style="--x:${marker[0]}%;--y:${marker[1]}%"><span>${label}</span><b>${escape(title)}</b></button>
 <template id="${template}"><strong class="note-title">${escape(title)}</strong><p>${escape(action)}</p><p class="note-result">${escape(result)}</p></template>`;
   }).join('\n');
-  return `<figure id="figure-${number}" class="guide-figure">
-<div class="figure-stage"><div class="figure-frame" style="--figure-width:${Math.ceil(figure.width / 2)}px">${image}\n${markers}</div></div>
+  return `<figure id="figure-${number}" class="guide-figure${figure.width >= 2000 ? ' guide-wide' : ''}">
+<div class="figure-stage"><div class="figure-frame" style="--figure-width:${Math.ceil(figure.width / 2)}px">
+<button class="figure-zoom" type="button" aria-label="放大图 ${number} · ${escape(figure.alt)}" aria-haspopup="dialog">${image}</button>
+${markers}</div></div>
 <figcaption>${caption}</figcaption></figure>`;
 }
 
@@ -98,9 +104,13 @@ const html = `<!doctype html>
 <div class="toc-menu"><p class="toc-title">按场景查找</p><nav aria-label="章节">${headings.map(({ id, label }) => `<a href="#${id}">${escape(label)}</a>`).join('\n')}</nav></div>
 </details></aside>
 <main id="guide-content" tabindex="-1"><section class="guide-intro">${body.slice(0, firstChapter)}
-<p class="interaction-hint"><span class="hint-marker" aria-hidden="true">1</span> 悬停查看图上说明，点击可固定。键盘用 Tab 切换，按 Esc 关闭。</p></section>
+<p class="interaction-hint"><span class="hint-marker" aria-hidden="true">1</span> 点击截图放大，点击编号查看操作说明。用 Tab 切换，按 Esc 关闭。</p></section>
 ${sections}<footer class="guide-footer">截图来自当前扩展，示例回答用于演示结果与操作。图片已嵌入，可离线阅读。</footer></main></div>
 <aside class="guide-note" id="guide-note" aria-label="截图操作说明" hidden><button type="button" class="note-close" aria-label="关闭说明">×</button><div class="note-content" aria-live="polite"></div></aside>
+<dialog class="viewer" aria-labelledby="viewer-title">
+<div class="viewer-tools"><strong id="viewer-title"></strong><button type="button" class="viewer-size">原图大小</button><button type="button" class="viewer-close" autofocus>关闭</button></div>
+<div class="viewer-scroll" tabindex="0" role="region" aria-label="放大后的截图"></div>
+</dialog>
 <script id="guide-reader">${readerScript}</script>
 </body></html>
 `;
