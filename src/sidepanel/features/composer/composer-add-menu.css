@@ -1,56 +1,575 @@
 .composer-add-menu {
-  position: absolute; z-index: 35; left: -2px; bottom: calc(100% + 10px);
-  width: min(420px, calc(100vw - 48px)); max-height: min(460px, calc(100dvh - 220px));
-  overflow-y: auto; overscroll-behavior: contain; padding: 7px;
+  position: absolute;
+  z-index: 35;
+  left: -2px;
+  bottom: calc(100% + 10px);
+  width: min(372px, calc(100vw - 36px));
+  max-height: min(600px, calc(100dvh - 156px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
   --popover-origin: bottom left;
   --popover-offset-y: 4px;
 }
-.composer-add-menu[hidden], .composer-add-section[hidden] { display: none; }
+
+.composer-add-menu[hidden],
+.composer-add-section[hidden],
+.add-menu-group-panel[hidden] {
+  display: none;
+}
+
 .composer-add-menu button {
-  display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0;
-  min-height: 39px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: var(--ink-secondary); text-align: left;
-  font: inherit; font-size: 12px; line-height: 1.5; transition: var(--control-transition);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: var(--control-transition);
 }
-.composer-add-menu button:hover:not(:disabled), .composer-add-menu button:focus-visible { background: var(--surface-alt); color: var(--ink); }
-.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):hover:not(:disabled),
-.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):focus-visible:not(:disabled) { background: transparent; color: var(--ink); }
-.composer-add-menu button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
-.composer-add-menu button:disabled, .composer-add-menu button[aria-disabled="true"] { opacity: .45; cursor: default; }
-.composer-add-menu button > .icon, .add-menu-skill-icon { width: 17px; height: 17px; flex: 0 0 17px; }
-.add-menu-skill-icon { color: var(--teal); display: grid; place-items: center; }
-.add-menu-skill-icon .icon { width: 17px; height: 17px; }
-.add-menu-heading { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 5px 10px; color: var(--muted); font-size: 11px; font-weight: 650; }
-.add-menu-heading:not(:first-child) { margin-top: 5px; border-top: 1px solid var(--line); }
-.composer-add-menu .add-menu-manage { width: auto; min-height: 24px; padding: 3px 6px; font-size: 10px; color: var(--muted); }
-.add-menu-name { flex: 0 1 auto; min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
-.add-menu-description { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
-.add-menu-selected { flex: 0 0 auto; color: var(--teal); font-size: 10px; }
-.add-menu-builtin { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--line); color: var(--muted); font-size: 10px; line-height: 1.4; }
-.add-menu-check { width: 15px; height: 15px; margin-left: auto; opacity: 0; color: var(--teal); }
-#agent-toggle[aria-pressed="true"] .add-menu-check { opacity: 1; }
-.add-menu-video-row { display: flex; align-items: center; gap: 6px; }
-.add-menu-video-row > #video-notes-button { flex: 1 1 auto; width: auto; }
+
+.composer-add-menu button:hover:not(:disabled),
+.composer-add-menu button:focus-visible {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):not(.add-menu-tile):not(.add-menu-card):not(.add-menu-row-btn):not(.add-menu-footer-btn):hover:not(:disabled),
+.composer-add-menu.has-glider button:not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):not(.add-menu-tile):not(.add-menu-card):not(.add-menu-row-btn):not(.add-menu-footer-btn):focus-visible:not(:disabled) {
+  background: transparent;
+  color: var(--ink);
+}
+
+.composer-add-menu button:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: -2px;
+}
+
+.composer-add-menu button:disabled,
+.composer-add-menu button[aria-disabled="true"] {
+  opacity: .44;
+  cursor: default;
+}
+
+.composer-add-menu button > .icon,
+.add-menu-skill-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.add-menu-skill-icon {
+  color: var(--teal);
+  display: grid;
+  place-items: center;
+}
+
+.add-menu-skill-icon .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.add-menu-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 6px 4px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+
+.add-menu-heading:not(:first-child) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+/* Zone 1: 3-column quick material tiles */
+.add-menu-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.composer-add-menu .add-menu-tile {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-height: 60px;
+  padding: 8px 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 86%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-alt) 48%, var(--surface-card));
+}
+
+.composer-add-menu .add-menu-tile:hover:not(:disabled),
+.composer-add-menu .add-menu-tile:focus-visible:not(:disabled) {
+  border-color: color-mix(in srgb, var(--teal) 45%, var(--line));
+  background: color-mix(in srgb, var(--teal-soft) 52%, var(--surface-card));
+}
+
+.add-menu-tile-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-bottom: 2px;
+  border-radius: 7px;
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.add-menu-tile-icon .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.add-menu-tile-title {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.add-menu-tile-desc {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Zone 2: 2-column compact mode cards + inline page modes */
+.add-menu-modes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.composer-add-section:not([hidden]) {
+  display: contents;
+}
+
+.composer-add-menu .add-menu-card {
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-card) 82%, transparent);
+}
+
+.composer-add-menu .add-menu-card:hover:not(:disabled),
+.composer-add-menu .add-menu-card:focus-visible:not(:disabled) {
+  border-color: color-mix(in srgb, var(--teal) 38%, var(--line));
+  background: color-mix(in srgb, var(--teal-soft) 45%, var(--surface-card));
+}
+
+.composer-add-menu .add-menu-card[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--teal) 52%, var(--line));
+  background: var(--teal-soft);
+}
+
+.composer-add-menu .add-menu-card[aria-pressed="true"]:hover:not(:disabled),
+.composer-add-menu .add-menu-card[aria-pressed="true"]:focus-visible:not(:disabled) {
+  border-color: color-mix(in srgb, var(--teal) 66%, var(--line));
+  background: var(--accent-fill);
+}
+
+/* When page modes are hidden, Automation cleanly spans the full row. */
+.add-menu-modes-grid:has(> #composer-modes[hidden]) > .add-menu-automation {
+  grid-column: 1 / -1;
+}
+
+.add-menu-card-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface-alt) 85%, transparent);
+  color: var(--ink-secondary);
+  transition: var(--control-transition);
+}
+
+.add-menu-card-icon .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.composer-add-menu button:hover:not(:disabled) .add-menu-card-icon,
+.composer-add-menu button[aria-pressed="true"] .add-menu-card-icon {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.add-menu-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.add-menu-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.add-menu-description {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.add-menu-card-body .add-menu-name {
+  max-width: none;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.add-menu-card-body .add-menu-description {
+  line-height: 1.2;
+}
+
+.add-menu-check {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  margin-left: auto;
+  opacity: 0;
+  color: var(--teal);
+}
+
+#agent-toggle[aria-pressed="true"] .add-menu-check,
+#fund-mode-toggle[aria-pressed="true"] .add-menu-check {
+  opacity: 1;
+}
+
+.add-menu-video-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 3px;
+  border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-card) 82%, transparent);
+  transition: var(--control-transition);
+}
+
+.add-menu-video-row:has(> #video-notes-button:hover:not(:disabled)),
+.add-menu-video-row:has(> #video-notes-button:focus-visible:not(:disabled)) {
+  border-color: color-mix(in srgb, var(--teal) 38%, var(--line));
+  background: color-mix(in srgb, var(--teal-soft) 45%, var(--surface-card));
+}
+
+.add-menu-video-row > #video-notes-button {
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 36px;
+  padding: 4px 6px;
+}
+
+.add-menu-video-row > #video-notes-button:hover:not(:disabled),
+.add-menu-video-row > #video-notes-button:focus-visible:not(:disabled) {
+  background: transparent;
+}
+
 .composer-add-menu .add-menu-mode {
-  flex: 0 0 auto; width: auto; min-height: 24px; padding: 3px 9px;
-  border: 1px solid var(--line); border-radius: 999px;
-  font-size: 10px; color: var(--muted); white-space: nowrap;
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 24px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.composer-add-menu .add-menu-mode[aria-pressed="true"] { color: var(--teal); border-color: var(--teal); }
-.add-menu-plugin-row { display: flex; align-items: center; gap: 6px; }
-.add-menu-plugin-row > [data-plugin-entry] { flex: 1 1 auto; width: auto; }
+
+.composer-add-menu .add-menu-mode[aria-pressed="true"] {
+  color: var(--teal);
+  border-color: color-mix(in srgb, var(--teal) 60%, var(--line));
+  background: var(--teal-soft);
+}
+
+/* Zone 3: Collapsible Workbenches & Skills */
+.add-menu-group + .add-menu-group {
+  margin-top: 3px;
+}
+
+.add-menu-group-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.composer-add-menu .add-menu-group-toggle {
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 34px;
+  padding: 4px 8px;
+  gap: 8px;
+}
+
+.add-menu-group-meta {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.add-menu-group-meta:empty {
+  display: none;
+}
+
+.add-menu-group-meta.is-accent {
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.add-menu-group-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform var(--motion-tap) var(--ease-out);
+}
+
+.add-menu-group-chevron .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.add-menu-group-toggle[aria-expanded="true"] .add-menu-group-chevron {
+  transform: rotate(90deg);
+  color: var(--teal);
+}
+
+.composer-add-menu .add-menu-manage {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 26px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.composer-add-menu .add-menu-manage:hover:not(:disabled) {
+  background: var(--surface-alt);
+  color: var(--teal);
+}
+
+.add-menu-group-panel {
+  margin: 3px 0 4px 12px;
+  padding: 4px 0 2px 8px;
+  border-left: 1.5px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+.add-menu-group-panel button {
+  min-height: 34px;
+  padding: 6px 8px;
+}
+
+.add-menu-group-panel .add-menu-name {
+  flex: 0 0 auto;
+  max-width: 48%;
+}
+
+.add-menu-group-panel .add-menu-description {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.add-menu-selected {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--teal);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.add-menu-builtin {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.add-menu-plugin-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.add-menu-plugin-row > [data-plugin-entry] {
+  flex: 1 1 auto;
+  width: auto;
+}
+
 .composer-add-menu .add-menu-plugin-update {
-  flex: 0 0 auto; width: auto; min-height: 24px; padding: 3px 9px;
-  border: 1px solid var(--teal); border-radius: 999px;
-  background: var(--teal-soft); color: var(--teal);
-  font-size: 10.5px; font-weight: 600; line-height: 1.3; white-space: nowrap;
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 24px;
+  padding: 3px 9px;
+  border: 1px solid var(--teal);
+  border-radius: 999px;
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
 }
+
 .composer-add-menu .add-menu-plugin-update:hover:not(:disabled),
 .composer-add-menu .add-menu-plugin-update:focus-visible {
-  background: var(--teal); color: #fff;
+  background: var(--teal);
+  color: #fff;
 }
-[data-menu-skills] { color: var(--muted); font-size: 11px; }
-#attach-button .icon { transition: transform 180ms var(--ease-out); }
-#attach-button[aria-expanded="true"] .icon { transform: rotate(45deg); }
-#attach-button[aria-expanded="true"], #attach-button.is-active { background: var(--teal-soft); color: var(--teal); }
-@media (pointer: coarse) { .composer-add-menu button { min-height: 44px; } }
+
+.add-menu-empty {
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+[data-menu-skills] {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* Footer strip: Prompt library + shortcut hint */
+.add-menu-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+.composer-add-menu .add-menu-footer-btn {
+  width: auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  gap: 6px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.composer-add-menu .add-menu-footer-btn .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--teal);
+}
+
+.add-menu-shortcut-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  color: var(--muted);
+  font-size: 10.5px;
+  user-select: none;
+}
+
+.add-menu-shortcut-hint kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--ink-secondary);
+  font-family: var(--folio-font);
+  font-size: 10px;
+  line-height: 1;
+}
+
+#attach-button .icon {
+  transition: transform 180ms var(--ease-out);
+}
+
+#attach-button[aria-expanded="true"] .icon {
+  transform: rotate(45deg);
+}
+
+#attach-button[aria-expanded="true"],
+#attach-button.is-active {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+@media (max-width: 340px) {
+  .add-menu-quick-grid {
+    gap: 4px;
+  }
+  .composer-add-menu .add-menu-tile {
+    padding: 8px 7px;
+  }
+  .add-menu-shortcut-hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add-menu-group-chevron,
+  #attach-button .icon {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .composer-add-menu button {
+    min-height: 44px;
+  }
+}

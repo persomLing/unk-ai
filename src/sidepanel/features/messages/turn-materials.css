@@ -23,11 +23,47 @@
   cursor: pointer;
   transition: var(--control-transition);
 }
-.message-sources:has(.turn-materials-open), .message-actions:has(.turn-materials-open) {
+.message-actions:has(.turn-materials-open) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+}
+.sources-popover-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+.sources-popover-material {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.sources-popover-review {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--control-transition);
+}
+.sources-popover-review .icon { width: 13px; height: 13px; flex-shrink: 0; }
+.sources-popover-review:is(:hover, :focus-visible) {
+  border-color: var(--teal);
+  color: var(--teal);
+  background: var(--teal-soft);
 }
 .turn-materials-open, .material-actions button {
   display: inline-flex;
@@ -53,10 +89,16 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 12px;
+  border-radius: var(--radius-sm);
   color: var(--ink);
   font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+.material-card.is-focused {
+  background: color-mix(in srgb, var(--teal-soft) 68%, var(--surface));
+  box-shadow: inset 3px 0 0 var(--teal);
+  outline: none;
 }
 .material-card + .material-card { border-top: 1px solid var(--line); }
 .material-card small { font-size: 12px; color: var(--ink-secondary); }

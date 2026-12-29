@@ -25,17 +25,19 @@ export function refreshImageProgress(root: ParentNode, now = Date.now()) {
     const start = id ? active.get(id)?.startedAt : Number(meter.dataset.imageProgress);
     const pending = start === undefined || !Number.isFinite(start);
     const percent = pending ? 0 : Math.max(Number(meter.getAttribute('aria-valuenow')) || 0, estimatedImagePercent(now - start));
+    const state = pending ? 'queued' : 'active';
+    if (meter.dataset.imageState !== state) meter.dataset.imageState = state;
+    if (id) {
+      const label = meter.querySelector('.image-progress-caption');
+      const text = pending ? '等待生成' : '正在绘制';
+      if (label && label.textContent !== text) label.textContent = text;
+    }
     if (meter.getAttribute('aria-valuenow') === String(percent)) continue;
     const value = meter.querySelector('.image-progress-value b');
     if (!value) continue;
     meter.setAttribute('aria-valuenow', String(percent));
     meter.style.setProperty('--image-percent', String(percent));
     value.textContent = String(percent);
-    if (id) {
-      const label = meter.querySelector('.image-progress-caption');
-      const text = pending ? '等待生成' : '预估进度';
-      if (label && label.textContent !== text) label.textContent = text;
-    }
   }
   return meters.length > 0;
 }

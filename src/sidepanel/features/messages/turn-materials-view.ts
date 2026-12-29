@@ -5,18 +5,22 @@ import type { CitationNavigation } from './reading-position.ts';
 import { icon } from '../../icons.ts';
 import { articleTextSnapshot, isArticleDecoration } from './article-text.ts';
 import { normalizeArticleSelection } from './article-selection.ts';
-import { replyPage, turnMaterials, uniquePassage } from './turn-materials.ts';
+import { extraTurnMaterials, replyPage, turnMaterials, uniquePassage } from './turn-materials.ts';
 
 type Citation = { button: HTMLButtonElement; row: Material; excerpt: string; label: string; exact?: string };
 type Review = {
   body: HTMLElement;
+  sourceBar: HTMLElement | null;
   question?: Message;
   reply: Message;
   content: string;
   page: PageContext | null;
   rows: Material[];
   citations: Citation[];
-  opener: HTMLButtonElement;
+  opener: HTMLButtonElement | null;
+  injected: HTMLElement[];
+  countNode: HTMLElement | null;
+  baseCountText: string;
 };
 
 const reviews = new WeakMap<HTMLElement, Review>();
@@ -84,16 +88,66 @@ function decorate(body: HTMLElement, rows: Material[], page: PageContext | null)
   return citations;
 }
 
+function materialIcon(label: string): string {
+  if (label === '本轮页面' || label === '网页') return icon('globe');
+  if (label === '图片' || label === '视觉资料') return icon('image');
+  return icon('file');
+}
+
+function popoverMaterialItem(doc: Document, row: Material, index: number): HTMLButtonElement {
+  const item = doc.createElement('button');
+  item.type = 'button';
+  item.className = 'source-popover-item sources-popover-material';
+  item.dataset.action = 'turn-materials';
+  item.dataset.materialIndex = String(index);
+  item.setAttribute('aria-haspopup', 'dialog');
+
+  const glyph = doc.createElement('span');
+  glyph.className = 'source-popover-icon';
+  glyph.setAttribute('aria-hidden', 'true');
+  glyph.innerHTML = materialIcon(row.label);
+
+  const meta = doc.createElement('div');
+  meta.className = 'source-popover-meta';
+  const title = doc.createElement('strong');
+  title.className = 'source-popover-title';
+  title.textContent = row.title;
+  const detail = doc.createElement('small');
+  detail.className = 'source-popover-domain';
+  detail.textContent = row.label + ' · ' + row.detail;
+  meta.append(title, detail);
+
+  item.append(glyph, meta);
+  return item;
+}
+
+function closeSourcePopover(trigger: HTMLElement) {
+  const wrap = trigger.closest('.message-sources');
+  if (!wrap) return;
+  const popover = wrap.querySelector<HTMLElement>('.sources-popover');
+  const toggle = wrap.querySelector('[data-action="toggle-sources"]');
+  if (popover) popover.hidden = true;
+  toggle?.setAttribute('aria-expanded', 'false');
+  wrap.classList.remove('is-open');
+}
+
 /** Post-paint decoration for a finished answer only. Never touches the raw Markdown, export, or model history. */
 export function syncTurnMaterials(article: HTMLElement, question: Message | undefined, reply: Message, context?: PageContext | null) {
   const body = article.querySelector<HTMLElement>(':scope > [data-message-content]');
+  const sourceBar = article.querySelector<HTMLElement>(':scope > .message-sources');
   const previous = reviews.get(article);
   const page = replyPage(question, reply, context);
-  if (previous && previous.body === body && previous.question === question && previous.reply === reply
-    && previous.page === page && previous.content === reply.content && previous.opener.isConnected
+  if (previous && previous.body === body && previous.sourceBar === sourceBar
+    && previous.question === question && previous.reply === reply
+    && previous.page === page && previous.content === reply.content
+    && previous.injected.every(node => node.isConnected)
+    && (!previous.opener || previous.opener.isConnected)
     && previous.citations.every(item => body?.contains(item.button) && item.button.dataset.action === 'review-citation')) return;
   if (previous) {
-    previous.opener.remove();
+    if (previous.countNode && previous.countNode.isConnected) {
+      previous.countNode.textContent = previous.baseCountText;
+    }
+    for (const node of previous.injected) node.remove();
     for (const item of previous.citations) if (item.button.dataset.exactQuotation) item.button.remove();
     reviews.delete(article);
   }
@@ -101,16 +155,64 @@ export function syncTurnMaterials(article: HTMLElement, question: Message | unde
   const rows = turnMaterials(question, reply, page);
   if (!rows.length) return;
   const citations = decorate(body, rows, page);
-  const opener = article.ownerDocument.createElement('button');
-  opener.type = 'button';
-  opener.className = 'turn-materials-open';
-  opener.dataset.action = 'turn-materials';
-  opener.innerHTML = icon('file') + '<span>本次材料</span><b>' + rows.length + '</b>';
-  opener.setAttribute('aria-haspopup', 'dialog');
-  const sourceBar = article.querySelector(':scope > .message-sources');
-  if (sourceBar) sourceBar.append(opener);
-  else article.querySelector(':scope > .message-actions')?.append(opener);
-  reviews.set(article, { body, page, reply, question, content: reply.content, rows, citations, opener });
+  const doc = article.ownerDocument;
+  const injected: HTMLElement[] = [];
+  let opener: HTMLButtonElement | null = null;
+  let countNode: HTMLElement | null = null;
+  let baseCountText = '';
+
+  if (sourceBar) {
+    const extras = extraTurnMaterials(question, reply, page, rows);
+    const popover = sourceBar.querySelector<HTMLElement>('.sources-popover');
+    const list = sourceBar.querySelector<HTMLElement>('.sources-popover-list');
+    countNode = sourceBar.querySelector<HTMLElement>('.sources-pill .sources-count');
+    baseCountText = countNode?.textContent || '';
+    if (countNode && extras.length) {
+      countNode.textContent = baseCountText ? `${baseCountText} · ${extras.length} 项材料` : `本次材料 ${rows.length}`;
+    }
+    if (list && extras.length) {
+      const divider = doc.createElement('div');
+      divider.className = 'sources-popover-divider';
+      divider.setAttribute('role', 'separator');
+      list.append(divider);
+      injected.push(divider);
+      for (const row of extras) {
+        const entry = popoverMaterialItem(doc, row, rows.indexOf(row));
+        list.append(entry);
+        injected.push(entry);
+      }
+    }
+    const hasReadableText = rows.some(row => Boolean(row.text));
+    if ((popover || list) && (extras.length || citations.length || hasReadableText)) {
+      const reviewButton = doc.createElement('button');
+      reviewButton.type = 'button';
+      reviewButton.className = 'sources-popover-review';
+      reviewButton.dataset.action = 'turn-materials';
+      reviewButton.setAttribute('aria-haspopup', 'dialog');
+      reviewButton.innerHTML = icon('file') + '<span>'
+        + (citations.length ? `核对全部材料与 ${citations.length} 处引用` : `查看全部 ${rows.length} 项材料`)
+        + '</span>';
+      (popover || list)!.append(reviewButton);
+      injected.push(reviewButton);
+      opener = reviewButton;
+    }
+  } else {
+    opener = doc.createElement('button');
+    opener.type = 'button';
+    opener.className = 'turn-materials-open';
+    opener.dataset.action = 'turn-materials';
+    opener.innerHTML = icon('file') + '<span>本次材料</span><b>' + rows.length + '</b>';
+    opener.setAttribute('aria-haspopup', 'dialog');
+    const actions = article.querySelector(':scope > .message-actions');
+    if (actions) {
+      actions.append(opener);
+      injected.push(opener);
+    }
+  }
+  reviews.set(article, {
+    body, sourceBar, page, reply, question, content: reply.content, rows, citations,
+    opener, injected, countNode, baseCountText,
+  });
 }
 
 function materialCard(doc: Document, row: Material, excerpt?: string, exact?: string) {
@@ -248,12 +350,18 @@ export function openTurnMaterials(article: HTMLElement, trigger: HTMLButtonEleme
       },
     } : undefined);
   }
-  function showMaterials(current?: Citation) {
+  function showMaterials(current?: Citation, focusIndex?: number) {
     if (!valid()) return;
     const list = doc.createElement('div');
     list.className = 'material-list';
-    for (const row of rows) {
+    let focusedCard: HTMLElement | null = null;
+    rows.forEach((row, rowIndex) => {
       const card = materialCard(doc, row, row.excerpt);
+      if (rowIndex === focusIndex) {
+        card.classList.add('is-focused');
+        card.setAttribute('tabindex', '-1');
+        focusedCard = card;
+      }
       const links = doc.createElement('div');
       links.className = 'material-actions';
       citations.forEach((item, index) => {
@@ -264,11 +372,22 @@ export function openTurnMaterials(article: HTMLElement, trigger: HTMLButtonEleme
       });
       if (links.childElementCount) card.append(links);
       list.append(card);
-    }
+    });
     ports.open('本次材料 · ' + rows.length, list);
-    list.querySelector<HTMLButtonElement>('[aria-current]')?.focus();
+    const activeLink = list.querySelector<HTMLButtonElement>('[aria-current]');
+    if (activeLink) {
+      activeLink.focus();
+    } else if (focusedCard) {
+      (focusedCard as HTMLElement).scrollIntoView?.({ block: 'nearest' });
+      (focusedCard as HTMLElement).focus?.({ preventScroll: true });
+    }
   }
   const item = citations.find(entry => entry.button === trigger);
   if (item) showCitation(item);
-  else if (trigger === review.opener) showMaterials();
+  else if (trigger === review.opener || (trigger.dataset.action === 'turn-materials' && review.injected.includes(trigger))) {
+    closeSourcePopover(trigger);
+    const rawIndex = trigger.dataset.materialIndex;
+    const focusIndex = rawIndex !== undefined && /^\d+$/.test(rawIndex) ? Number(rawIndex) : undefined;
+    showMaterials(undefined, focusIndex);
+  }
 }

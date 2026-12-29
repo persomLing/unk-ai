@@ -34,6 +34,9 @@ export interface AgentMessage {
   approval?: { confirmed?: boolean; actionId?: string };
   referenceImages?: ReferenceImageInput[];
   diagnosticContext?: Record<string, unknown>;
+  checkHit?: boolean;
+  cdpHover?: boolean;
+  cdpClick?: boolean;
   visible?: boolean;
   goal?: string;
   label?: string;
@@ -372,7 +375,8 @@ function scanInjected(snapshot: string, maxElements: number, options: ScanOption
   if (!scanner) {
     return { error: 'ERR_SCANNER_MISSING', message: '页面扫描器未注入。' };
   }
-  const result = scanner.scan(snapshot, { maxElements, taskId: options.taskId, epoch: options.epoch });
+  const result = scanner.scan(snapshot, { maxElements, taskId: options.taskId, epoch: options.epoch,
+    checkHit: options.checkHit === true });
   if (Date.now() >= options.expiresAt) {
     (globalThis as AgentPageGlobal).__unkAiAgentSnapshots?.delete(snapshot);
     return { error: 'ERR_PAGE_OBSERVE_TIMEOUT' };
@@ -479,7 +483,7 @@ function frameLabel(result: ScanResult | undefined, frameId: number): string {
   return result?.isTop ? '主页面' : `iframe ${frameId}`;
 }
 
-async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, lease: Lease, boundary: ReadBoundary, diagnostic?: Diagnostic) {
+async function observeAgentPage({ tabId, taskId, checkHit }: AgentMessage, lease: Lease, boundary: ReadBoundary, diagnostic?: Diagnostic) {
   const started = performance.now();
   diagnostic?.check('tab');
   const tab = await boundary.wait(() => tabFor(tabId), lease);
@@ -500,7 +504,7 @@ async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, le
   try {
     boundary.check(lease);
     diagnostic?.check('scan');
-    results = await runScan(tabId, id, { origins, taskId, epoch: lease.epoch, expiresAt: boundary.expiresAt }, boundary, lease, injected.allFrames);
+    results = await runScan(tabId, id, { origins, taskId, checkHit, epoch: lease.epoch, expiresAt: boundary.expiresAt }, boundary, lease, injected.allFrames);
   } catch {
     boundary.check(lease);
     return agentError('ERR_PAGE_SCAN_FAILED', '无法读取当前页面。请刷新页面后重试。');
@@ -625,6 +629,10 @@ async function observeAgentPage({ tabId, taskId }: Identity = {} as Identity, le
     scroll: top.result.scroll,
     content: top.result.content,
     flags: mergeFlags(valid),
+    ...(checkHit === true ? {
+      ...(typeof top.result.readyState === 'string' ? { readyState: top.result.readyState } : {}),
+      ...(typeof top.result.loading === 'boolean' ? { loading: top.result.loading } : {}),
+    } : {}),
     elements,
     frames: valid.length,
     blockedFrameOrigins: [...new Set(results.map((entry) => entry.result?.blockedOrigin).filter(Boolean))],
@@ -693,6 +701,90 @@ async function executeInFrame(tabId: number, frameId: number, localId: string, a
       message: '页面在操作过程中发生变化，请重新观察。',
     };
   }
+}
+
+async function performCdpClick({
+  message, record, expected, lease,
+}: {
+  message: AgentMessage; record: FrameElement; expected: ActionGuard; lease: Lease;
+}): Promise<AgentActionResult> {
+  const cdpGuard = {
+    taskId: expected.taskId, epoch: expected.epoch, frameOrigin: expected.frameOrigin, signature: expected.signature,
+  };
+  const target = expected.documentId
+    ? { tabId: message.tabId, documentIds: [expected.documentId] }
+    : { tabId: message.tabId, frameIds: [record.frameId] };
+  let pressed = false;
+  let guardArmed = false;
+  try {
+    runtime.check(lease);
+    const liveTab = await tabFor(message.tabId);
+    checkExpectedUrl(message, liveTab);
+    await verifyAuthority(liveTab, message.taskId, [record.frameOrigin], lease);
+    const preparedEntries = await chrome.scripting.executeScript({
+      target,
+      func: (id: string, localId: string, guard: typeof cdpGuard) => (globalThis as AgentPageGlobal).__unkAiAgentScanner?.prepareCdpClick?.(id, localId, guard)
+        || { error: 'ERR_SCANNER_MISSING', message: '页面扫描器未注入。' },
+      args: [message.snapshotId!, record.localId, cdpGuard],
+    });
+    const prepared = preparedEntries?.[0]?.result as (InjectedResult & { x?: number; y?: number }) | undefined;
+    if (!prepared?.ok || (expected.documentId && preparedEntries?.[0]?.documentId !== expected.documentId)
+      || !Number.isFinite(prepared.x) || !Number.isFinite(prepared.y)) {
+      return {
+        error: prepared?.error || 'ERR_ELEMENT_NOT_FOUND',
+        message: prepared?.message || '无法准备原生点击。',
+        diagnostics: { version: 1, executionStatus: 'not-started' },
+      };
+    }
+    guardArmed = true;
+    const x = Math.round(prepared.x!);
+    const y = Math.round(prepared.y!);
+    runtime.check(lease);
+    await withPageDebugger({ tabId: message.tabId }, async (_debugTarget, sendCommand) => {
+      runtime.check(lease);
+      await sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      runtime.check(lease);
+      pressed = true;
+      await sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+      await sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    }, { chrome, signal: lease.signal, timeoutMs: 3000 });
+    return {
+      ok: true,
+      message: '已执行点击。',
+      diagnostics: { version: 1, executionStatus: 'started' },
+    };
+  } catch (error) {
+    return {
+      error: (error as { code?: string })?.code || 'ERR_ACTION_FAILED',
+      message: (error as Error)?.message || '原生点击失败。',
+      diagnostics: { version: 1, executionStatus: pressed ? 'uncertain' : 'not-started' },
+    };
+  } finally {
+    if (guardArmed) {
+      await chrome.scripting.executeScript({
+        target,
+        func: (taskId: string, epoch: number) => (globalThis as AgentPageGlobal).__unkAiAgentScanner?.finishCdpClick?.(taskId, epoch),
+        args: [expected.taskId, expected.epoch],
+      }).catch(() => {});
+    }
+  }
+}
+
+async function performCdpHoverFallback({
+  message, record, x, y, lease,
+}: {
+  message: AgentMessage; record: FrameElement; x: number; y: number; lease: Lease;
+}): Promise<void> {
+  try {
+    runtime.check(lease);
+    const liveTab = await tabFor(message.tabId);
+    checkExpectedUrl(message, liveTab);
+    await verifyAuthority(liveTab, message.taskId, [record.frameOrigin], lease);
+    await withPageDebugger({ tabId: message.tabId }, async (_target, sendCommand) => {
+      runtime.check(lease);
+      await sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    }, { chrome, signal: lease.signal, timeoutMs: 3000 });
+  } catch { /* Best-effort pointer hover; caller re-observes to verify menu state. */ }
 }
 
 /**
@@ -926,15 +1018,19 @@ async function performAgentAction(message: AgentMessage = {} as AgentMessage, le
     taskId: message.taskId, epoch: lease.epoch, actionId: message.actionId, tabId: message.tabId, topUrl: before!.url,
     frameId: record.frameId, frameOrigin: record.frameOrigin, documentId: record.documentId, signature: semanticSignature(freshMeta),
   };
-  let result = await executeInFrame(
-    message.tabId,
-    record.frameId,
-    record.localId,
-    action.action,
-    actionArgs,
-    message.snapshotId,
-    executionGuard,
-  );
+  const useCdpClick = action.action === AGENT_ACTIONS.click && message.cdpClick === true && record.frameId === 0
+    && typeof chrome.debugger?.attach === 'function' && typeof chrome.debugger?.sendCommand === 'function';
+  let result = useCdpClick
+    ? await performCdpClick({ message, record, expected: executionGuard, lease })
+    : await executeInFrame(
+      message.tabId,
+      record.frameId,
+      record.localId,
+      action.action,
+      actionArgs,
+      message.snapshotId,
+      executionGuard,
+    );
   if (action.action === AGENT_ACTIONS.type && action.args.submit !== true && record.frameId === 0
     && result?.error === 'ERR_ACTION_FAILED'
     && result.diagnostics?.stages?.some(stage => stage.stage === 'check' && stage.valueMatched === false)
@@ -943,6 +1039,14 @@ async function performAgentAction(message: AgentMessage = {} as AgentMessage, le
       message, record, text: String(action.args.text ?? ''), expected: executionGuard, lease, diagnostic,
     });
     if (fallback) result = fallback;
+  }
+  if (action.action === AGENT_ACTIONS.hover && message.cdpHover === true && record.frameId === 0
+    && result?.ok === true && Number.isFinite(result.x) && Number.isFinite(result.y)
+    && result.x! >= 0 && result.y! >= 0
+    && typeof chrome.debugger?.attach === 'function' && typeof chrome.debugger?.sendCommand === 'function') {
+    await performCdpHoverFallback({
+      message, record, x: Math.round(result.x!), y: Math.round(result.y!), lease,
+    });
   }
   if (action.action === AGENT_ACTIONS.type) {
     for (const stage of (Array.isArray(result?.diagnostics?.stages) ? result.diagnostics.stages : []).slice(0, 16)) {

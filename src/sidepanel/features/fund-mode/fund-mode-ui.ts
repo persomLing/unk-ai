@@ -34,7 +34,6 @@ interface FundModeControllerOptions {
   fundWelcome?: HTMLElement | null;
   input?: FundInput | null;
   attachMenuFundBtn?: HTMLElement | null;
-  fundMenuSection?: HTMLElement | null;
   fundSkillChip?: HTMLElement | null;
   basket?: HTMLElement | null;
   pageHint?: HTMLElement | null;
@@ -648,7 +647,6 @@ export function createFundModeController({
   fundWelcome,
   input,
   attachMenuFundBtn,
-  fundMenuSection,
   fundSkillChip,
   basket,
   pageHint,
@@ -1301,9 +1299,6 @@ export function createFundModeController({
     if (attachMenuFundBtn) {
       attachMenuFundBtn.setAttribute('aria-pressed', String(active));
       attachMenuFundBtn.classList.toggle('is-active', active);
-    }
-    if (fundMenuSection) {
-      fundMenuSection.hidden = !active;
     }
     if (basket) basket.hidden = true;
     renderSkillChip();

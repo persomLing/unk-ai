@@ -36,11 +36,13 @@ export interface ScanObservation extends Partial<PageGeometry> {
   alerts?: string[];
   elements?: (ElementMetadata & { id: string })[];
   flags?: Flags;
+  readyState?: string;
+  loading?: boolean;
   metrics?: PageMetrics;
 }
 
 interface PageGuard { taskId: string; epoch: number; expiresAt: number }
-export interface ScanOptions extends PageGuard { origins: string[] }
+export interface ScanOptions extends PageGuard { origins: string[]; checkHit?: boolean }
 export interface PageReadGuard extends PageGuard { url: string; snapshotId: string; query?: string; maxLength?: number }
 export interface RegionReadGuard extends PageGuard {
   snapshotId: string; localId: string; regionId: string; frameUrl?: string; pageUrl: string; query?: string;
@@ -76,6 +78,9 @@ export interface ActionDiagnostics {
 }
 
 export interface AgentActionResult extends InjectedResult {
+  hovered?: boolean;
+  x?: number;
+  y?: number;
   diagnostics?: ActionDiagnostics;
   effect?: Record<string, unknown> & { type?: string; targetId?: string; targetKey?: string };
   upload?: { requiresAcceptanceVerification?: boolean; referenceId?: string; epoch?: number; documentId?: string; frameId?: number };
@@ -99,7 +104,7 @@ interface PageSnapshot extends Map<string, { meta: ElementMetadata; element: Ins
 type ExtractedPage = { url?: string; title?: string; text: string; truncated?: boolean; sections?: { text?: string }[] };
 
 interface PageScanner {
-  scan(snapshot: string, options: { maxElements: number; taskId: string; epoch: number }): ScanObservation & { error?: string; blockedOrigin?: string };
+  scan(snapshot: string, options: { maxElements: number; taskId: string; epoch: number; checkHit?: boolean }): ScanObservation & { error?: string; blockedOrigin?: string };
   inspect(snapshot: string, elementId: string): InjectedResult;
   readRegion(snapshot: string, elementId: string, expected: RegionReadGuard): InjectedResult;
   verifyUploadReceipt?(snapshot: string, elementId: string, expected: UploadGuard): InjectedResult | Promise<InjectedResult>;
@@ -107,6 +112,9 @@ interface PageScanner {
   showOverlay(input: { taskId: string; goal: string; label: string; epoch?: number }): InjectedResult;
   removeOverlay(taskId: string, epoch?: number): InjectedResult;
   cancelTask?(taskId: string, epoch: number): void;
+  prepareCdpClick?(snapshot: string, elementId: string, expected: Pick<ActionGuard, 'taskId' | 'epoch' | 'frameOrigin' | 'signature'>):
+    InjectedResult & { x?: number; y?: number };
+  finishCdpClick?(taskId: string, epoch?: number): { ok: true };
   prepareCdpType?(snapshot: string, elementId: string, expected: Pick<ActionGuard, 'taskId' | 'epoch' | 'frameOrigin' | 'signature'>):
     InjectedResult & { x?: number; y?: number; isContentEditable?: boolean; hadValue?: boolean };
   verifyCdpType?(snapshot: string, elementId: string, expectedText: string, expected: Pick<ActionGuard, 'taskId' | 'epoch' | 'frameOrigin' | 'signature'>):

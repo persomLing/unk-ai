@@ -10,7 +10,7 @@ interface AgentScannerMeta extends Record<string, unknown> {
   tag: string; role: string; name: string; text: string; disabled: boolean;
   href?: string; readOnly?: boolean; readable?: boolean; regionKind?: AgentScannerRegion; uploadOnly?: boolean;
 }
-interface AgentScannerLayout { region: string; regionName: string; position: string; visible: boolean; scrollContainerId?: string; scrollContainerKey?: string }
+interface AgentScannerLayout { region: string; regionName: string; position: string; visible: boolean; centerHit?: boolean; hitBlocker?: string; scrollContainerId?: string; scrollContainerKey?: string }
 interface AgentScannerRecord {
   element: AgentScannerNode; meta: AgentScannerMeta;
   bounds: { top: number; left: number; x: number; y: number; width: number; height: number } | null;
@@ -38,7 +38,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
 (function (root: AgentScannerWindow) {
   "use strict";
 
-  if (root.__unkAiAgentScanner?.version === 13) return;
+  if (root.__unkAiAgentScanner?.version === 22) return;
   root.__unkAiAgentScanner?.removeOverlay?.();
   root.__unkAiAgentSnapshots?.clear();
 
@@ -52,6 +52,10 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     "[role='button']",
     "[role='link']",
     "[role='menuitem']",
+    "[role='menuitemradio']",
+    "[role='menuitemcheckbox']",
+    "[role='option']",
+    "[role='treeitem']",
     "[role='tab']",
     "[role='checkbox']",
     "[role='radio']",
@@ -105,6 +109,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   let overlayOwner: AgentScannerOwner | null = null;
   let performing = false;
   let releaseTakeoverClick: (() => void) | null = null;
+  let cdpClickGuard: { taskId: string; epoch: number; x: number; y: number; expiresAt: number } | null = null;
 
   function text(value: unknown, max = MAX_NAME) {
     return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -298,7 +303,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
 
   function isPointerClickable(element: AgentScannerNode): boolean {
     if (!element?.tagName || interactive(element) || excludedTextNode(element)) return false;
-    if (!/^(DIV|SPAN|LI|ARTICLE|SECTION|P|IMG|SVG|H[1-6]|LABEL)$/.test(element.tagName)) return false;
+    if (!/^(DIV|SPAN|LI|I|ARTICLE|SECTION|P|IMG|SVG|H[1-6]|LABEL)$/.test(element.tagName)) return false;
     const style = safeStyle(element);
     if (style?.cursor !== 'pointer' || style?.pointerEvents === 'none') return false;
     if (element.closest?.('#' + OVERLAY_ID)) return false;
@@ -428,6 +433,15 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     }).filter(Boolean).join(" ");
   }
 
+  function iconName(element: AgentScannerNode): string {
+    if (!/^(BUTTON|SPAN|DIV|I|A)$/.test(element.tagName)) return '';
+    const markers = [element.getAttribute?.('class'), element.getAttribute?.('data-icon')];
+    const icon = element.querySelector?.('svg, [data-icon], .semi-icon-close, .anticon-close');
+    if (icon) markers.push(icon.getAttribute('class'), icon.getAttribute('data-icon'));
+    if (markers.some(value => /(?:^|\s)(?:(?:[\w-]*[-_])?(?:modal|dialog|icon|drawer|btn|button)[-_])?close(?:\s|$)|\blucide-x\b/i.test(value || ''))) return '关闭';
+    return text(icon?.getAttribute('aria-label') || icon?.querySelector?.('title')?.textContent, 80);
+  }
+
   function accessibleName(element: AgentScannerNode): string {
     const editable = /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) || element.isContentEditable;
     const candidates = [
@@ -448,7 +462,39 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       const ariaName = root.__unkAiAriaSnapshot?.ariaIdentityOf?.(element)?.name;
       if (ariaName) return text(ariaName);
     } catch { /* Ignore optional aria-snapshot failures. */ }
-    return "";
+    return editable ? '' : iconName(element);
+  }
+
+  function isSafeSearchInput(node: HTMLElement): boolean {
+    if (!(node instanceof HTMLInputElement)) return false;
+    const inputType = (node.type || 'text').toLowerCase();
+    if (inputType !== 'search' && inputType !== 'text') return false;
+    if (node.closest('form')?.querySelector('input[type="password"]')) return false;
+    const identity = [node.id, node.getAttribute('name'), node.getAttribute('autocomplete')].join(' ');
+    if (/password|验证码|captcha|one-time-code|cc-|信用卡|密码|otp|email|phone|tel|mobile|user|account/i.test(identity)) return false;
+    if (inputType === 'search') return true;
+    if (node.getAttribute('role') === 'searchbox' || Boolean(node.closest('[role="search"], search'))) return true;
+    const hint = [node.placeholder, node.getAttribute('aria-label'), node.getAttribute('name'), node.id].join(' ');
+    return /搜索|检索|查找|\bsearch\b/i.test(hint);
+  }
+
+  // Recording and playback must agree on the clickable ancestor and its name.
+  // Prefer a semantic control over a nested glyph or a pointer-styled child.
+  function lessonTarget(path: EventTarget[]) {
+    let pointer: HTMLElement | undefined;
+    for (const node of path) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (node.isContentEditable || node.id === OVERLAY_ID) return null;
+      if (node.matches('textarea')) return null;
+      if (node instanceof HTMLInputElement) {
+        return isSafeSearchInput(node) ? { element: node, name: accessibleName(node) } : null;
+      }
+      if (node.matches('button,a[href],select,summary,[role="button"],[role="tab"],[role="link"],[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"],[role="treeitem"],[role="switch"],[role="checkbox"],[role="radio"]')) {
+        return { element: node, name: accessibleName(node) };
+      }
+      if (!pointer && (isPointerClickable(node) || (interactive(node) && safeStyle(node)?.cursor === 'pointer'))) pointer = node;
+    }
+    return pointer ? { element: pointer, name: accessibleName(pointer) } : null;
   }
 
   function roleOf(element: AgentScannerNode): string {
@@ -549,10 +595,11 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     if (!node?.tagName || node.id === OVERLAY_ID || node.closest?.('#' + OVERLAY_ID)) return false;
     const role = text(node.getAttribute?.('role'), 30).toLowerCase();
     const live = text(node.getAttribute?.('aria-live'), 20).toLowerCase();
-    return role === 'alert' || role === 'status' || live === 'assertive' || live === 'polite';
+    return role === 'alert' || role === 'status' || live === 'assertive' || live === 'polite'
+      || node.classList?.contains?.('semi-toast-content-text') === true;
   }
 
-  function collectElements(limit = MAX_ELEMENTS) {
+  function collectElements(limit = MAX_ELEMENTS, checkHit = false) {
     const elements: AgentScannerNode[] = [];
     const containers: AgentScannerNode[] = [];
     const regions: AgentScannerNode[] = [];
@@ -643,6 +690,20 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
         inspectLayout(host);
       }
     };
+    const portalSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],.semi-modal-wrap,.semi-modal,.semi-dropdown-menu';
+    if (checkHit) {
+      // React/Semi/AntD portals are appended at the end of document.body and
+      // can sit past MAX_CANDIDATES on dense dashboards. Visit them first.
+      let portals: ArrayLike<AgentScannerNode> = [];
+      try { portals = root.document.querySelectorAll?.(portalSelector) || []; } catch { portals = []; }
+      let portalVisited = 0;
+      for (let i = 0; i < portals.length && portalVisited < 8; i++) {
+        const portal = portals[i];
+        if (!portal || portal.closest?.('#' + OVERLAY_ID) || !isVisible(portal)) continue;
+        portalVisited += 1;
+        visit(portal as unknown as Document);
+      }
+    }
     visit(root.document);
     // Reserve entries for scroll targets, then share the remaining capacity
     // among page regions instead of letting a long first menu consume it all.
@@ -651,7 +712,12 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       || regions.find(node => readableNodes.get(node) === 'main');
     const selectedRegions = [...(mainRegion ? [mainRegion] : []), ...regions.filter(node => node !== mainRegion)
       .sort((a, b) => priority(b) - priority(a))].slice(0, MAX_READABLE_REGIONS);
-    const result = [...new Set([...containers, ...selectedRegions])];
+    // Portals are often mounted after a long dashboard. Keep a bounded share
+    // for their controls before trimming the replay observation.
+    const popups = checkHit ? elements.filter(node =>
+      node.closest?.(portalSelector)
+    ).slice(0, 32) : [];
+    const result = [...new Set([...popups, ...containers, ...selectedRegions])];
     const groups = new Map<string, AgentScannerNode[]>();
     for (const element of elements) {
       if (result.includes(element)) continue;
@@ -1126,7 +1192,30 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     return results;
   }
 
-  function scan(snapshotId: string, options: AgentScannerOwner & { maxElements?: number } = {}) {
+  function pageLoading(): boolean {
+    const doc = root.document;
+    if (doc.readyState && doc.readyState !== 'complete') return true;
+    const htmlBusy = doc.documentElement?.getAttribute?.('aria-busy') === 'true';
+    const bodyBusy = doc.body?.getAttribute?.('aria-busy') === 'true';
+    if (htmlBusy || bodyBusy) return true;
+    const main = doc.querySelector?.('main, [role="main"]');
+    if (main?.getAttribute?.('aria-busy') === 'true' && isVisible(main)) return true;
+    try {
+      const loaders = doc.querySelectorAll?.(
+        '.semi-spin-spinning, .ant-spin-spinning, .el-loading-mask, .n-spin-content--spinning, .loading-mask, .loading-overlay, .page-loading, [role="progressbar"][aria-busy="true"]'
+      ) || [];
+      for (let i = 0; i < Math.min(loaders.length, 20); i++) {
+        const node = loaders[i];
+        if (!node || !isVisible(node)) continue;
+        const rect = visibleRect(node);
+        if (!rect) continue;
+        if (rect.right - rect.left >= 120 && rect.bottom - rect.top >= 80) return true;
+      }
+    } catch { /* Ignore optional loader inspection failures. */ }
+    return false;
+  }
+
+  function scan(snapshotId: string, options: AgentScannerOwner & { maxElements?: number; checkHit?: boolean } = {}) {
     if (!snapshotId || typeof snapshotId !== "string") {
       return { error: "ERR_SNAPSHOT_INVALID", message: "缺少快照 ID。" };
     }
@@ -1137,7 +1226,8 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     const started = root.performance?.now?.() ?? Date.now();
     observationCache = { styles: new WeakMap(), rects: new WeakMap(), metrics: {} };
     try {
-    const { selected: found, alertNodes } = collectElements(limit);
+    const checkHit = options.checkHit === true && root === root.top;
+    const { selected: found, alertNodes } = collectElements(limit, checkHit);
     const ids = new Map(found.map((element, index) => [element, `e${index + 1}`]));
     const records = new Map<string, AgentScannerRecord>() as AgentScannerSnapshot;
     records.taskId = String(options.taskId || "");
@@ -1173,7 +1263,14 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
         ...(choiceAnchor ? { choiceAnchor, choiceAnchorSignature: semanticSignature(metaOf(choiceAnchor)) } : {}),
         ...(fileOverlayParent ? { fileOverlayParent,
           fileOverlayAnchorSignature: semanticSignature(metaOf(fileOverlayParent)) } : {}) });
-      elements.push({ id, ...meta, ...layoutOf(element, ids, visualTarget),
+      const placement = layoutOf(element, ids, visualTarget);
+      // Read only. A partially visible control may still need scrolling.
+      if (checkHit && bounds && bounds.x >= 0 && bounds.x < root.innerWidth && bounds.y >= 0 && bounds.y < root.innerHeight) {
+        const result = centerHitResult(visualTarget, bounds.x, bounds.y, Boolean(choiceAnchor));
+        placement.layout.centerHit = result.hit;
+        if (!result.hit && result.blocker) placement.layout.hitBlocker = result.blocker;
+      }
+      elements.push({ id, ...meta, ...placement,
         ...(bounds ? { rect: { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height } } : {}),
         ...(meta.href ? { navigation: { kind: navigationKind(meta.href) } } : {}) });
     }
@@ -1192,6 +1289,10 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       ...(ariaTree ? { ariaTree } : {}),
       ...(alerts.length ? { alerts } : {}),
       ...summary,
+      ...(checkHit ? {
+        ...(root.document.readyState ? { readyState: root.document.readyState } : {}),
+        loading: pageLoading(),
+      } : {}),
       metrics: { ...observationCache.metrics, returnedCount: elements.length,
         scanMs: Math.max(0, (root.performance?.now?.() ?? Date.now()) - started) },
     };
@@ -1265,6 +1366,13 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     removeTakeoverGuard();
     const handler = (event: Event) => {
       if (!event.isTrusted || performing) return;
+      if (cdpClickGuard && Date.now() < cdpClickGuard.expiresAt
+        && cdpClickGuard.taskId === taskId && cdpClickGuard.epoch === epoch
+        && (event.type === "pointerdown" || event.type === "click")) {
+        const ptr = event as MouseEvent;
+        if (!Number.isFinite(ptr.clientX) || !Number.isFinite(ptr.clientY)
+          || Math.hypot(ptr.clientX - cdpClickGuard.x, ptr.clientY - cdpClickGuard.y) <= 16) return;
+      }
       const reason = event.type === "wheel" ? "user-scrolled-page"
         : event.type === "keydown" ? "user-typed-page"
           : ["beforeinput", "input"].includes(event.type) ? "user-edited-page" : "user-clicked-page";
@@ -1369,6 +1477,30 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     return { record, rect };
   }
 
+  function describeBlocker(top: Element | null): string {
+    if (!top) return '无命中元素';
+    const tag = String(top.tagName || 'element').toLowerCase();
+    const rawClass = typeof top.getAttribute === 'function' ? (top.getAttribute('class') || '') : '';
+    const firstClass = rawClass.split(/\s+/).find(token => /^[a-z0-9_-]{1,40}$/i.test(token));
+    const role = typeof top.getAttribute === 'function' ? (top.getAttribute('role') || '').trim() : '';
+    const suffix = firstClass ? `.${firstClass}` : (/^[a-z0-9_-]{1,24}$/i.test(role) ? `[role=${role}]` : '');
+    return `${tag}${suffix}`.slice(0, 60);
+  }
+
+  function centerHitResult(element: Element, x: number, y: number, choice: boolean): { hit: boolean; blocker?: string } {
+    try {
+      const top = deepElementFromPoint(x, y);
+      if (top && (containsHit(element, top) || (!choice && top.contains(element)))) return { hit: true };
+      return { hit: false, blocker: describeBlocker(top) };
+    } catch {
+      return { hit: false, blocker: '命中检测异常' };
+    }
+  }
+
+  function centerHit(element: Element, x: number, y: number, choice: boolean): boolean {
+    return centerHitResult(element, x, y, choice).hit;
+  }
+
   function verifyAfterScroll(snapshotId: string, elementId: string, { editable = false } = {}): AgentScannerLookup {
     const found = verify(snapshotId, elementId, { editable, ignoreMoved: true });
     if (found.error) return found;
@@ -1387,13 +1519,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     }
     const x = Math.round(rect.left + rect.width / 2);
     const y = Math.round(rect.top + rect.height / 2);
-    let top;
-    try {
-      top = deepElementFromPoint(x, y);
-    } catch {
-      top = null;
-    }
-    if (!top || (!containsHit(element, top) && (found.record!.choiceAnchor || !top.contains(element)))) {
+    if (!centerHit(element, x, y, Boolean(found.record!.choiceAnchor))) {
       return { error: "ERR_ELEMENT_OCCLUDED", message: "目标元素被其他元素遮挡。" };
     }
     return { record: found.record, rect };
@@ -1501,19 +1627,66 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     };
   }
 
+  function dispatchWrapperEnter(element: AgentScannerNode, rect: DOMRect | undefined): void {
+    const baseW = rect?.width || 0;
+    const baseH = rect?.height || 0;
+    let parent = parentOf(element);
+    for (let depth = 0; parent && depth < 3; depth += 1, parent = parentOf(parent)) {
+      const tag = String(parent.tagName || '').toUpperCase();
+      if (!tag || /^(BODY|HTML|MAIN|HEADER|NAV|SECTION|ARTICLE|ASIDE|FOOTER)$/.test(tag)) break;
+      try {
+        const pRect = parent.getBoundingClientRect?.();
+        if (pRect && (pRect.width > baseW + 48 || pRect.height > baseH + 48)) break;
+      } catch { break; }
+      dispatchPointerSequence(parent as AgentScannerNode, rect, ['pointerenter', 'mouseenter'], { fallbackEvent: true });
+    }
+  }
+
   function performHover(snapshotId: string, elementId: string, trace: AgentScannerTrace): AgentScannerResult {
     const found = verifyAfterScroll(snapshotId, elementId);
     if (found.error) return found;
     const target = found.record!.choiceAnchor || found.record!.element;
     trace.executionStatus = 'started';
     dispatchPointerSequence(target, found.rect, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'pointermove', 'mousemove'], { fallbackEvent: true });
+    dispatchWrapperEnter(target, found.rect);
     return {
       ok: true,
       hovered: true,
+      ...(found.rect ? { x: Math.round(found.rect.left + found.rect.width / 2), y: Math.round(found.rect.top + found.rect.height / 2) } : {}),
       message: `已悬停在「${found.record!.meta.name || '目标元素'}」上`,
       url: root.location.href,
       title: root.document.title || "",
     };
+  }
+
+  function prepareCdpClick(snapshotId: string, elementId: string, expected: AgentScannerExpected = {}): AgentScannerResult {
+    const snapshot = root.__unkAiAgentSnapshots?.get(snapshotId);
+    if (!snapshot || snapshot.taskId !== expected.taskId || snapshot.epoch !== expected.epoch) {
+      return { error: "ERR_SNAPSHOT_EXPIRED", message: "任务或页面快照已失效。" };
+    }
+    if (snapshot.url !== root.location.href || originOfUrl(root.location.href) !== expected.frameOrigin) {
+      return { error: "ERR_PAGE_CHANGED", message: "页面地址已变化，不能执行点击。" };
+    }
+    const current = inspect(snapshotId, elementId);
+    if (current.error) return current;
+    let expectedMeta;
+    try { expectedMeta = JSON.parse(expected.signature!); } catch { /* Invalid signature never authorizes. */ }
+    if (!expectedMeta || typeof expectedMeta !== 'object' || changedSemanticFields(expectedMeta, current.meta).length) {
+      return { error: "ERR_ELEMENT_CHANGED", message: "目标元素已变化，不能执行点击。" };
+    }
+    const visualTarget = snapshot.get(elementId)?.choiceAnchor || snapshot.get(elementId)?.element;
+    try { visualTarget?.scrollIntoView({ block: "center", inline: "center" }); } catch { /* Best effort. */ }
+    const found = verifyAfterScroll(snapshotId, elementId);
+    if (found.error) return found;
+    const x = Math.round(found.rect!.left + found.rect!.width / 2);
+    const y = Math.round(found.rect!.top + found.rect!.height / 2);
+    cdpClickGuard = { taskId: String(expected.taskId || ""), epoch: Number(expected.epoch) || 0, x, y, expiresAt: Date.now() + 2500 };
+    return { ok: true, x, y };
+  }
+
+  function finishCdpClick(taskId: string, epoch?: number): { ok: true } {
+    if (cdpClickGuard && sameOwner(cdpClickGuard, taskId, epoch)) cdpClickGuard = null;
+    return { ok: true };
   }
 
   function prepareCdpType(snapshotId: string, elementId: string, expected: AgentScannerExpected = {}): AgentScannerResult {
@@ -2179,5 +2352,5 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   }
 
   if (!root.__unkAiAgentSnapshots) root.__unkAiAgentSnapshots = new Map();
-  root.__unkAiAgentScanner = { version: 13, scan, readRegion, inspect, perform, verifyUploadReceipt, prepareCdpType, verifyCdpType, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
+  root.__unkAiAgentScanner = { version: 22, lessonTarget, scan, readRegion, inspect, perform, verifyUploadReceipt, prepareCdpClick, finishCdpClick, prepareCdpType, verifyCdpType, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
 })((typeof globalThis !== "undefined" ? globalThis : this) as AgentScannerWindow);

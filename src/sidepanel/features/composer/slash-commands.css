@@ -4,42 +4,46 @@
   right: 0;
   bottom: calc(100% + 8px);
   z-index: 45;
-  max-height: min(260px, 38dvh);
+  max-height: min(420px, calc(100dvh - 172px));
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 6px;
+  padding: 7px;
 }
 
 .slash-menu-heading {
-  padding: 4px 9px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 6px;
   font-size: 10.5px;
   font-weight: 600;
   color: var(--muted);
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  margin-bottom: 5px;
 }
 
 .slash-menu-subhead {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 3px 6px 6px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 4px;
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  margin-bottom: 5px;
 }
 
 .slash-menu-back {
   flex: 0 0 auto;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--surface);
   color: var(--ink-secondary);
   font: inherit;
   font-size: 11px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.35;
   cursor: pointer;
+  transition: var(--control-transition);
 }
 
 .slash-menu-back:hover {
@@ -53,13 +57,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--ink-secondary);
 }
 
 .slash-menu-empty {
-  padding: 12px 10px;
+  padding: 14px 10px;
   font-size: 12px;
   color: var(--muted);
   text-align: center;
@@ -68,8 +72,9 @@
 .slash-menu-chevron {
   flex: 0 0 auto;
   margin-left: auto;
+  padding-left: 4px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
 }
 
@@ -78,35 +83,39 @@
 }
 
 .slash-menu-group {
-  padding: 6px 9px 3px;
+  padding: 6px 8px 3px;
   font-size: 10.5px;
   font-weight: 650;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
   color: var(--teal, var(--accent));
 }
 
 .slash-menu-group:not(:first-of-type) {
-  margin-top: 4px;
+  margin-top: 5px;
   padding-top: 7px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
 }
 
 .slash-menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
-  min-height: 35px;
-  padding: 6px 9px;
+  min-height: 38px;
+  padding: 5px 8px;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: 9px;
   background: transparent;
   color: var(--ink);
   text-align: left;
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition: var(--control-transition);
+}
+
+.slash-menu-item + .slash-menu-item {
+  margin-top: 1px;
 }
 
 .slash-menu-item[aria-selected="true"] {
@@ -115,29 +124,42 @@
 }
 
 .slash-menu-item:disabled {
-  opacity: .45;
+  opacity: .44;
   cursor: not-allowed;
 }
 
 .slash-menu-icon {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface-alt) 85%, transparent);
+  color: var(--ink-secondary);
+  transition: var(--control-transition);
+}
+
+.slash-menu-item[aria-selected="true"] .slash-menu-icon {
+  background: color-mix(in srgb, var(--teal) 15%, var(--surface-card));
   color: var(--teal);
 }
 
 .slash-menu-icon .icon {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .slash-menu-cmd {
   font-family: var(--folio-font);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .slash-menu-desc {

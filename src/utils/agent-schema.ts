@@ -93,7 +93,7 @@ export interface AgentElement {
   rect?: Partial<Record<RectKey, number>>;
   scrollOnly?: boolean;
   stableKey?: string;
-  layout?: { region?: string; regionName?: string; position?: string; visible?: boolean; scrollContainerId?: string; scrollContainerKey?: string };
+  layout?: { region?: string; regionName?: string; position?: string; visible?: boolean; centerHit?: boolean; hitBlocker?: string; scrollContainerId?: string; scrollContainerKey?: string };
   state?: { current?: string; expanded?: boolean; selected?: boolean; checked?: ElementAttribute; pressed?: ElementAttribute };
   select?: SelectState;
   fileInput?: { accept?: string; multiple?: boolean; directory?: boolean; supported?: boolean; viaLabel?: boolean; viaOverlay?: boolean; selectedFileCount?: number };

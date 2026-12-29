@@ -1161,7 +1161,7 @@ async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | u
   try {
     for (const file of selected) {
       try {
-        const fileKind = kind || (file.type.startsWith('image/') ? 'image' : 'document');
+        const fileKind = kind || (file.type.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'document');
         const initialError = errorForDraft(fileKind);
         if (initialError) throw new Error(initialError);
         const source = fileKind === 'document' && isSourceDocument(file.name)
@@ -2055,7 +2055,7 @@ function updateComposer() {
   $('#composer-image-mode')!.hidden = !imageMode;
   const imageButton = $('#generate-image-button')!;
   imageButton.querySelector('.add-menu-description')!.textContent = requestProfile(state.config)?.imageProfile?.model
-    ? '添加生图指令' : '需在设置中选择生图模型';
+    ? '添加生图指令' : '需先配置生图模型';
   const imageConflict = !imageMode ? composerModeBlockReason('image') : '';
   imageButton.setAttribute('aria-disabled', String(Boolean(imageConflict)));
   imageButton.title = imageConflict || '';
@@ -2075,7 +2075,12 @@ function updateComposer() {
   else if (videoMode) input.setAttribute('aria-describedby', 'composer-video-scope');
   else input.removeAttribute('aria-describedby');
   for (const item of $('#attach-menu')!.querySelectorAll<HTMLButtonElement>('[data-attach-kind]')) {
-    item.disabled = busy || state.preparingAttachments || historyMutationBusy || (item.dataset.attachKind === 'document' && (agentMode || imageMode));
+    const kind = item.dataset.attachKind;
+    item.disabled = busy || state.preparingAttachments || historyMutationBusy || (kind === 'document' && (agentMode || imageMode));
+    if (kind === 'file') {
+      const desc = item.querySelector('.add-menu-tile-desc, .add-menu-description');
+      if (desc) desc.textContent = (agentMode || imageMode) ? '仅支持图片 · 可粘贴' : '图片 · 文档 · 源码';
+    }
   }
   const skillsButton = $<HTMLButtonElement>('#skills-button');
   if (skillsButton) skillsButton.disabled = !state.ready || state.preparingAttachments;
@@ -3008,6 +3013,10 @@ const skillLibraryView = createDeferredView<Parameters<ReturnType<typeof createS
     });
   },
 });
+let cachedSkills: import('./features/skills/skill-library.ts').SkillRecord[] = [];
+const unsubscribeSlashSkills = skillLibrary.subscribe?.(snapshot => { cachedSkills = structuredClone(snapshot.records); });
+void skillLibrary.list().then(snapshot => { cachedSkills = structuredClone(snapshot.records); }).catch(() => {});
+window.addEventListener('pagehide', () => unsubscribeSlashSkills?.(), { once: true });
 composerAddMenu = createComposerAddMenu({
   root: $('#attach-menu')!, trigger: $<HTMLButtonElement>('#attach-button')!, store: skillLibrary,
   getContextKey: () => state.conversation?.id || '',
@@ -3019,6 +3028,11 @@ composerAddMenu = createComposerAddMenu({
   onTogglePlugin: id => { void pluginPanel?.toggle(id); },
   onNotice: (message, kind) => toast(message, kind),
 });
+function openAutomationDialog() {
+  void import('./features/automation/automation-view.ts').then(view => view.openAutomation())
+    .catch(error => toast(error.message || '无法打开自动化。', 'error'));
+}
+document.getElementById('open-automation')?.addEventListener('click', openAutomationDialog);
 let selectionChatsDisposed = false;
 selectionChatSessions = createSelectionChatSessions({ getConversationId: () => state.conversation?.id,
   createChat: (selection, anchorRect) => {
@@ -3542,7 +3556,6 @@ const fundModeUi = createFundModeController({
   fundWelcome: $('#fund-welcome'),
   input,
   attachMenuFundBtn: $('#fund-mode-toggle'),
-  fundMenuSection: $('#fund-menu-section'),
   fundSkillChip: $('#fund-skill-chip'),
   pageHint: $('#fund-page-hint'),
   onSkillChange: (skillId) => {
@@ -3599,17 +3612,6 @@ function toggleFundMode() {
 $('#fund-mode-toggle')?.addEventListener('click', () => {
   toggleAttachMenu(false);
   toggleFundMode();
-});
-$('#fund-menu-section')?.addEventListener('click', (event) => {
-  const btn = (event.target as HTMLElement).closest?.<HTMLButtonElement>('[data-fund-workflow]');
-  if (!btn) return;
-  toggleAttachMenu(false);
-  if (!state.fundMode || state.generatingId || state.preparingAttachments || agentSlot?.isBusy()) return;
-  const id = btn.dataset.fundWorkflow;
-  const scenario = id === MARKET_TEMP_PROMPT_SCENARIO.id
-    ? MARKET_TEMP_PROMPT_SCENARIO
-    : FUND_WORKFLOW_ITEMS.find(item => item.id === id);
-  if (scenario) fundModeUi.fillQuickDraft(scenario);
 });
 let templatesChanged=false, suggestionChanged=false;
 void chrome.storage.local.get([TEMPLATE_KEY,suggestionKey]).then(data=>{
@@ -3675,12 +3677,12 @@ const slashCommands = createSlashCommandPalette({
         fundScenario: scenario,
       }))
       : [];
+    const selectedSkillId = state.attachments.find(item => item.type === 'skill')?.skill?.id || state.conversationSkill?.id || '';
     return [
-      { id: 'fund', group: state.fundMode ? '基金研究 · 盈米 MCP' : '通用指令', command: '/fund', label: state.fundMode ? '退出基金模式' : '基金研究模式', description: state.fundMode ? '返回普通阅读与对话模式' : '开启盈米 MCP 金融基金研究工作台', icon: 'trending-up', keywords: ['jijin', 'fund', '基金', '理财', '盈米', 'mcp'] },
-      ...fundOnlyCommands,
+      { id: 'sum', group: '常用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
       {
         id: 'prompt-menu',
-        group: '通用指令',
+        group: '常用指令',
         command: '/提示词',
         label: '提示词',
         description: '展开选择具体提示词',
@@ -3707,16 +3709,73 @@ const slashCommands = createSlashCommandPalette({
           },
         ],
       },
+      {
+        id: 'skill-menu',
+        group: '常用指令',
+        command: '/技能',
+        label: '技能',
+        description: '展开选用常用技能指南',
+        icon: 'sparkles',
+        keywords: ['skill', 'jineng', '技能', '指南', '专注学习'],
+        getChildren: () => [
+          ...cachedSkills.map(record => {
+            const parsed = parseSkillMarkdown(record.raw, { fileName: record.sourceFileName });
+            const supported = parsed.compatibility.status === 'compatible';
+            const active = selectedSkillId === record.id;
+            return {
+              id: `skill:${record.id}`,
+              command: parsed.name,
+              label: parsed.name,
+              description: active ? `已选用 · ${parsed.description}` : supported ? parsed.description : '需适配 · 查看原因',
+              icon: 'sparkles',
+              skillRecord: record,
+            };
+          }),
+          {
+            id: 'skills-manage',
+            command: '管理技能',
+            label: '管理技能',
+            description: '打开技能库，导入或 AI 创建技能',
+            icon: 'pencil',
+          },
+        ],
+      },
+      { id: 'img', group: '专属模式', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
+      { id: 'video', group: '专属模式', command: '/video', label: '视频笔记', description: 'YouTube 与 B 站视频笔记、截帧配图和画面识别', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', 'youtube', '视频', '笔记'] },
+      { id: 'compare', group: '专属模式', command: '/compare', label: '多页对比', description: '勾选 1–4 个标签页联合阅读与对比', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
+      { id: 'auto', group: '专属模式', command: '/auto', label: '自动化', description: '示范页面操作并设置本机定时任务', icon: 'network', keywords: ['auto', 'automation', 'zidonghua', '自动化', '定时', '教我操作'] },
+      { id: 'fund', group: state.fundMode ? '基金研究 · 盈米 MCP' : '专属模式', command: '/fund', label: state.fundMode ? '退出基金模式' : '基金研究模式', description: state.fundMode ? '返回普通阅读与对话模式' : '开启盈米 MCP 金融基金研究工作台', icon: 'trending-up', keywords: ['jijin', 'fund', '基金', '理财', '盈米', 'mcp'] },
+      ...fundOnlyCommands,
       ...(pluginPanel?.commands() ?? []),
-      { id: 'compare', group: '通用指令', command: '/compare', label: '引用 / 对比多页', description: '按次勾选 1–4 个标签加入本轮提问（也可直接输入 @ 引用）', icon: 'layers', keywords: ['duoye', 'duibi', 'yinyong', '多页', '对比', '引用', 'tab'] },
-      { id: 'sum', group: '通用指令', command: '/sum', label: '总结当前页', description: '快速总结当前打开的网页内容', icon: 'article', keywords: ['summary', 'zongjie', '总结', '当前页'] },
-      { id: 'video', group: '通用指令', command: '/video', label: '视频笔记', description: 'YouTube 与 B 站视频笔记、截帧配图和画面识别', icon: 'video', disabled: Boolean($<HTMLButtonElement>('#video-notes-button')?.disabled), keywords: ['shipin', 'bili', 'youtube', '视频', '笔记'] },
-      { id: 'img', group: '通用指令', command: '/img', label: '生成图片', description: '进入图片生成模式', icon: 'sparkles', keywords: ['image', 'shengtu', '生图', '画图'] },
-      { id: 'new', group: '通用指令', command: '/new', label: '新建对话', description: '开启一段新的空白对话', icon: 'edit', keywords: ['chat', 'xin', '新对话'] },
     ];
   },
   onExecute: item => {
     if (item.id === 'template') { templates.open(true); return; }
+    if (item.id === 'skills-manage') {
+      pastedText.setValue('');
+      state.draft = '';
+      resizeInput();
+      updateComposer();
+      void skillLibraryView.open();
+      return;
+    }
+    const { skillRecord } = item as { skillRecord?: import('./features/skills/skill-library.ts').SkillRecord };
+    if (skillRecord) {
+      pastedText.setValue('');
+      state.draft = '';
+      resizeInput();
+      updateComposer();
+      const parsed = parseSkillMarkdown(skillRecord.raw, { fileName: skillRecord.sourceFileName });
+      if (parsed.compatibility.status !== 'compatible') {
+        void skillLibraryView.open({ recordId: skillRecord.id });
+        return;
+      }
+      const blocked = skillApplyBlockReason();
+      if (blocked) { toast(blocked, 'info'); return; }
+      try { applySkill(structuredClone(skillRecord)); }
+      catch (error) { toast((error as Error).message || '无法选用此技能。', 'error'); }
+      return;
+    }
     const { templateText, independentSource } = item as { templateText?: string; independentSource?: Parameters<typeof setIndependentPrompt>[0] };
     if (templateText !== undefined) {
       try {
@@ -3757,9 +3816,9 @@ const slashCommands = createSlashCommandPalette({
     if (fundScenario) { fundModeUi.fillQuickDraft(fundScenario); return; }
     if (item.id === 'fund') { toggleFundMode(); return; }
     if (item.id === 'compare') { openMultiTabCompare(); return; }
+    if (item.id === 'auto') { openAutomationDialog(); return; }
     if (item.id === 'img') { activateImageDraft(); return; }
     if (item.id === 'video') { void videoNotesEntry?.activate(); return; }
-    if (item.id === 'new') { $('#new-chat')?.click(); return; }
   },
 });
 const tabMention = createTabMentionPalette({
@@ -3839,15 +3898,15 @@ $('#attach-menu')!.addEventListener('click', (event) => {
   if (!item || item.disabled) return;
   toggleAttachMenu(false);
   const kind = item.dataset.attachKind;
-  if (kind === 'image') $('#image-input')!.click();
-  else if (kind === 'document') $('#document-input')!.click();
+  if (kind === 'image' || (kind === 'file' && (pastedText.enabled || agentSlot?.isMode()))) $('#image-input')!.click();
+  else if (kind === 'document' || kind === 'file') $('#document-input')!.click();
 });
 $('#image-input')?.addEventListener('change', (event) => {
   addAttachments((event.target as HTMLInputElement).files, 'image');
   (event.target as HTMLInputElement).value = '';
 });
 $('#document-input')!.addEventListener('change', (event) => {
-  addAttachments((event.target as HTMLInputElement).files, 'document');
+  addAttachments((event.target as HTMLInputElement).files);
   (event.target as HTMLInputElement).value = '';
 });
 $('#attachment-list')!.addEventListener('click', (event) => {

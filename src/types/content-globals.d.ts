@@ -245,7 +245,8 @@ type ScannerResult = ScannerError | ({ ok: true; message?: string } & Record<str
 
 interface ContentAgentScanner {
   version: number;
-  scan(snapshotId: string, options?: Partial<ScannerTask> & { maxElements?: number }): ScannerError | ScannerObservation;
+  lessonTarget(path: EventTarget[]): { element: HTMLElement; name: string } | null;
+  scan(snapshotId: string, options?: Partial<ScannerTask> & { maxElements?: number; checkHit?: boolean }): ScannerError | ScannerObservation;
   readRegion(snapshotId: string, elementId: string, expected: ScannerTask & {
     frameUrl: string;
     pageUrl: string;
@@ -304,6 +305,9 @@ interface ContentAgentScanner {
     };
   }>;
   cancelTask(taskId: string, epoch?: number): { ok: true };
+  prepareCdpClick?(snapshotId: string, elementId: string, expected: ScannerTask & { signature: string; frameOrigin: string }):
+    ScannerError | { ok: true; x: number; y: number };
+  finishCdpClick?(taskId: string, epoch?: number): { ok: true };
   prepareCdpType?(snapshotId: string, elementId: string, expected: ScannerTask & { signature: string; frameOrigin: string }):
     ScannerError | { ok: true; x: number; y: number; isContentEditable: boolean; hadValue: boolean };
   verifyCdpType?(snapshotId: string, elementId: string, expectedText: string, expected: ScannerTask & { signature: string; frameOrigin: string }):

@@ -71,15 +71,23 @@ function readyFigure(item: ImageAttachment, index: number, total: number, allowI
 }
 
 function progressMeter(startedAt?: number): string {
-  return `<div class="image-progress-meter" data-image-progress="${Number.isFinite(startedAt) ? startedAt : ''}" role="progressbar" aria-label="预估生图进度" aria-live="off">
-    <span class="image-progress-dial">
-      <svg viewBox="0 0 80 80" aria-hidden="true" fill="none">
-        <circle class="image-progress-track" cx="40" cy="40" r="37"/>
-        <circle class="image-progress-arc" cx="40" cy="40" r="37" pathLength="100" transform="rotate(-90 40 40)"/>
-      </svg>
-      <span class="image-progress-value"><b>0</b><span>%</span></span>
-    </span>
-    <span class="image-progress-caption">预估进度</span>
+  const hasStart = Number.isFinite(startedAt);
+  const state = hasStart ? 'active' : 'queued';
+  const caption = hasStart ? '正在绘制' : '等待生成';
+  return `<div class="image-canvas-ambient" aria-hidden="true">
+    <span class="image-canvas-wash image-canvas-wash-a"></span>
+    <span class="image-canvas-wash image-canvas-wash-b"></span>
+    <span class="image-canvas-veil"></span>
+  </div>
+  <span class="image-canvas-frame" aria-hidden="true"></span>
+  <div class="image-progress-meter" data-image-progress="${hasStart ? startedAt : ''}" data-image-state="${state}" role="progressbar" aria-label="预估生图进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-live="off">
+    <div class="image-progress-badge">
+      <div class="image-progress-head">
+        <span class="image-progress-status"><span class="image-progress-spark" aria-hidden="true">${icon('sparkles')}</span><span class="image-progress-caption">${caption}</span></span>
+        <span class="image-progress-value"><b>0</b><span>%</span></span>
+      </div>
+      <span class="image-progress-bar" aria-hidden="true"><span class="image-progress-fill"></span></span>
+    </div>
   </div>`;
 }
 

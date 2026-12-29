@@ -508,3 +508,72 @@ export type BackgroundReplyEvent =
       syncDirectoryName?: string; writeRevision?: number; writeTimelineRevision?: number };
 
 export type BackgroundReplyProtocol = BackgroundReplyRequest | BackgroundReplyEvent;
+
+export interface AutomationControl {
+  tag: string;
+  name: string;
+  domId: string;
+  href: string;
+  type: string;
+}
+export type AutomationStep = { page: number; url: string; intent?: string; optional?: boolean } & (
+  | { kind: 'open' | 'arrive' }
+  | { kind: 'handoff'; reason: '登录授权' | '退出登录'; provider?: 'github' | 'other' }
+  | { kind: 'read'; keyword: string }
+  | { kind: 'click' | 'search' | 'select'; control: AutomationControl; value: string }
+);
+export type AutomationSchedule =
+  | { kind: 'manual' }
+  | { kind: 'interval'; minutes: number }
+  | { kind: 'daily' | 'weekdays'; time: string }
+  | { kind: 'once'; at: number };
+
+export interface AutomationSignIn {
+  version: 1;
+  provider: 'github';
+  account: string;
+  loginUrl: string;
+  returnUrl: string;
+}
+export interface AutomationHealRecord {
+  step: number;
+  kind: 'remap' | 'dismiss_blocker' | 'skip_optional' | 'already_done';
+  reason: string;
+  fromName?: string;
+  toName?: string;
+  applied?: boolean;
+}
+export interface AutomationAiUpdate {
+  at: number;
+  summary: string;
+  previousSteps: AutomationStep[];
+}
+export interface AutomationFlow {
+  id: string;
+  revision: number;
+  name: string;
+  steps: AutomationStep[];
+  signIn?: AutomationSignIn;
+  aiHeal?: boolean;
+  lastAiUpdate?: AutomationAiUpdate;
+  schedule: AutomationSchedule;
+  verified: boolean;
+  next: number;
+}
+export interface AutomationRun {
+  id: string;
+  flowId: string;
+  name: string;
+  start: number;
+  scheduled: boolean;
+  status: 'running' | 'done' | 'failed' | 'stopped' | 'uncertain';
+  step: number;
+  message: string;
+  excerpts: { page: number; url: string; text: string; truncated: boolean }[];
+  heals?: AutomationHealRecord[];
+}
+export interface AutomationBook {
+  version: 1;
+  flows: AutomationFlow[];
+  runs: AutomationRun[];
+}

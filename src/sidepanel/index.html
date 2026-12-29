@@ -288,37 +288,105 @@
               <div class="attach-control">
                 <button id="attach-button" class="icon-button composer-icon-button" type="button" aria-label="添加文件、技能或工具" title="添加文件、技能或工具" aria-haspopup="menu" aria-controls="attach-menu" aria-expanded="false"><i data-icon="plus"></i></button>
                 <div id="attach-menu" class="composer-add-menu ui-popover" role="menu" aria-label="添加到本次提问" hidden>
-                  <div class="add-menu-heading" role="presentation">添加</div>
-                  <button type="button" role="menuitem" data-attach-kind="image"><i data-icon="image"></i><span class="add-menu-name">上传图片</span><span class="add-menu-description">也可直接粘贴</span></button>
-                  <button type="button" role="menuitem" data-attach-kind="document"><i data-icon="file"></i><span class="add-menu-name">上传文档</span><span class="add-menu-description">PDF、Word、表格、演示、电子书与源码</span></button>
-                  <button type="button" role="menuitem" id="open-memories"><i data-icon="article"></i><span class="add-menu-name">引用记忆</span><span class="add-menu-description">仅本轮</span></button>
-                  <button type="button" role="menuitem" id="open-templates" aria-haspopup="dialog"><i data-icon="pencil"></i><span class="add-menu-name">提示词库</span><span class="add-menu-description">搜索、插入或 AI 创建提示词</span></button>
-                  <button id="generate-image-button" type="button" role="menuitem"><i data-icon="sparkles"></i><span class="add-menu-name">生成图片</span><span class="add-menu-description">添加生图指令</span></button>
-                  <button id="multi-tab-compare-button" type="button" role="menuitem"><i data-icon="layers"></i><span class="add-menu-name">引用 / 对比标签页</span><span class="add-menu-description">按次勾选 1–4 个标签，或输入 @ 快速引用</span></button>
-                  <button id="fund-mode-toggle" type="button" role="menuitem" aria-pressed="false"><i data-icon="trending-up"></i><span class="add-menu-name">基金研究模式</span><span class="add-menu-description">盈米 MCP 专业基金数据</span><i class="add-menu-check" data-icon="check"></i></button>
-                  <div id="fund-menu-section" class="fund-add-section" role="group" aria-label="基金研究组合" hidden>
-                    <div class="add-menu-heading" role="presentation">盈米投研 SOP 组合</div>
-                    <button type="button" role="menuitem" data-fund-workflow="market-temp"><i data-icon="thermometer"></i><span class="add-menu-name">今日市场温度与复盘</span><span class="add-menu-description">看大盘冷热、宽基估值与行情复盘</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="single-fund"><i data-icon="stethoscope"></i><span class="add-menu-name">单基深度研报</span><span class="add-menu-description">买前体检：看业绩、估值与最大回撤</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="fund-screen"><i data-icon="search"></i><span class="add-menu-name">专业选基与债基排雷</span><span class="add-menu-description">按条件筛候选基金，或排查债基跳水</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="compare-funds"><i data-icon="scale"></i><span class="add-menu-name">多基横向对比</span><span class="add-menu-description">多只基金 PK：看抗跌、费率与重合度</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="portfolio-diag"><i data-icon="pie-chart"></i><span class="add-menu-name">持仓组合诊断回测</span><span class="add-menu-description">已买多只基金体检：看集中度与回测</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="strategy-hot"><i data-icon="compass"></i><span class="add-menu-name">投顾策略与调仓追踪</span><span class="add-menu-description">看投顾组合持仓、调仓记录与服务费</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="wealth-plan"><i data-icon="layers"></i><span class="add-menu-name">家庭财务与配置规划</span><span class="add-menu-description">把闲钱按期限分成活钱/稳钱/长钱</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="product-rules"><i data-icon="shield-check"></i><span class="add-menu-name">费率规则与交易日历</span><span class="add-menu-description">查手续费、A/C类对比与赎回到账日</span></button>
-                    <button type="button" role="menuitem" data-fund-workflow="verify-page"><i data-icon="file-search"></i><span class="add-menu-name">核验当前网页基金</span><span class="add-menu-description">读取当前页基金，用权威数据验真伪</span></button>
+                  <div class="add-menu-heading" role="presentation">添加材料</div>
+                  <div class="add-menu-quick-grid" role="group" aria-label="快速添加材料">
+                    <button type="button" class="add-menu-tile" role="menuitem" data-attach-kind="file">
+                      <span class="add-menu-tile-icon" aria-hidden="true"><i data-icon="file"></i></span>
+                      <span class="add-menu-tile-title">上传文件</span>
+                      <span class="add-menu-tile-desc">图片 · 文档 · 源码</span>
+                    </button>
+                    <button id="multi-tab-compare-button" type="button" class="add-menu-tile" role="menuitem">
+                      <span class="add-menu-tile-icon" aria-hidden="true"><i data-icon="layers"></i></span>
+                      <span class="add-menu-tile-title">多页对比</span>
+                      <span class="add-menu-tile-desc">勾选 1–4 个标签</span>
+                    </button>
+                    <button type="button" class="add-menu-tile" role="menuitem" id="open-memories">
+                      <span class="add-menu-tile-icon" aria-hidden="true"><i data-icon="article"></i></span>
+                      <span class="add-menu-tile-title">引用记忆</span>
+                      <span class="add-menu-tile-desc">仅用于本轮</span>
+                    </button>
                   </div>
-                  <div id="composer-modes" class="composer-add-section" role="group" aria-label="页面能力" hidden>
-                    <button id="agent-toggle" type="button" role="menuitem" aria-label="页面操作" aria-pressed="false" title="在授权后点击、输入和导航"><i data-icon="globe"></i><span class="add-menu-name">页面操作</span><span class="add-menu-description">协助点击与填写</span><i class="add-menu-check" data-icon="check"></i></button>
-                    <div class="add-menu-video-row">
-                      <button id="video-notes-button" type="button" role="menuitem" aria-label="视频笔记" title="请先选中当前页面" disabled><i data-icon="video"></i><span class="add-menu-name">视频笔记</span><span class="add-menu-description">合并≤5集、依次排队≤10集，支持贴链接</span></button>
-                      <button id="video-illustration-mode" type="button" class="add-menu-mode" role="menuitem" aria-label="视频配图方式：关" title="视频配图方式：关（点击切换）">配图·关</button>
+
+                  <div class="add-menu-heading" role="presentation">模式与工具</div>
+                  <div class="add-menu-modes-grid" role="group" aria-label="专属模式与工具">
+                    <button id="generate-image-button" type="button" class="add-menu-card" role="menuitem">
+                      <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="sparkles"></i></span>
+                      <span class="add-menu-card-body">
+                        <span class="add-menu-name">生成图片</span>
+                        <span class="add-menu-description">添加生图指令</span>
+                      </span>
+                    </button>
+                    <button id="fund-mode-toggle" type="button" class="add-menu-card" role="menuitem" aria-pressed="false">
+                      <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="trending-up"></i></span>
+                      <span class="add-menu-card-body">
+                        <span class="add-menu-name">基金研究</span>
+                        <span class="add-menu-description">盈米 MCP 投研</span>
+                      </span>
+                      <i class="add-menu-check" data-icon="check"></i>
+                    </button>
+                    <div id="composer-modes" class="composer-add-section" role="group" aria-label="页面能力" hidden>
+                      <div class="add-menu-video-row">
+                        <button id="video-notes-button" type="button" class="add-menu-row-btn" role="menuitem" aria-label="视频笔记" title="请先选中当前页面" disabled>
+                          <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="video"></i></span>
+                          <span class="add-menu-card-body">
+                            <span class="add-menu-name">视频笔记</span>
+                            <span class="add-menu-description">合并≤5集、排队≤10集，支持贴链接</span>
+                          </span>
+                        </button>
+                        <button id="video-illustration-mode" type="button" class="add-menu-mode" role="menuitem" aria-label="视频配图方式：关" title="视频配图方式：关（点击切换）">配图·关</button>
+                      </div>
+                      <button id="agent-toggle" type="button" class="add-menu-card" role="menuitem" aria-label="页面操作" aria-pressed="false" title="在授权后点击、输入和导航">
+                        <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="globe"></i></span>
+                        <span class="add-menu-card-body">
+                          <span class="add-menu-name">页面操作</span>
+                          <span class="add-menu-description">协助点击与填写</span>
+                        </span>
+                        <i class="add-menu-check" data-icon="check"></i>
+                      </button>
+                    </div>
+                    <button id="open-automation" type="button" class="add-menu-card add-menu-automation" role="menuitem" aria-haspopup="dialog">
+                      <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="network"></i></span>
+                      <span class="add-menu-card-body">
+                        <span class="add-menu-name">自动化</span>
+                        <span class="add-menu-description">教我操作 · 定时</span>
+                      </span>
+                    </button>
+                  </div>
+
+                  <div class="add-menu-heading" role="presentation">扩展能力</div>
+                  <div class="add-menu-group" data-menu-group="plugins">
+                    <div class="add-menu-group-header">
+                      <button type="button" class="add-menu-group-toggle" data-menu-group-toggle="plugins" role="menuitem" aria-expanded="false" aria-controls="add-menu-plugins-panel">
+                        <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="layers"></i></span>
+                        <span class="add-menu-name">工作台</span>
+                        <span class="add-menu-group-meta" data-menu-group-meta="plugins"></span>
+                        <span class="add-menu-group-chevron" aria-hidden="true"><i data-icon="chevron-right"></i></span>
+                      </button>
+                      <button id="plugins-button" class="add-menu-manage" type="button" role="menuitem" data-menu-action="plugins" aria-label="管理工作台插件" aria-haspopup="dialog" aria-controls="plugins-dialog">管理</button>
+                    </div>
+                    <div id="add-menu-plugins-panel" class="add-menu-group-panel" data-menu-group-panel="plugins" hidden>
+                      <div data-plugin-slot="composer.add-menu" role="group" aria-label="工作台插件"></div>
                     </div>
                   </div>
-                  <div class="add-menu-heading" role="presentation"><span>工作台</span><button id="plugins-button" class="add-menu-manage" type="button" role="menuitem" data-menu-action="plugins" aria-label="管理工作台插件" aria-haspopup="dialog" aria-controls="plugins-dialog">管理</button></div>
-                  <div data-plugin-slot="composer.add-menu" role="group" aria-label="工作台插件"></div>
-                  <div class="add-menu-heading" role="presentation"><span>技能</span><button id="skills-button" class="add-menu-manage" type="button" role="menuitem" data-menu-action="skills" aria-label="管理技能" aria-haspopup="dialog" aria-controls="skills-dialog">管理</button></div>
-                  <div data-menu-skills role="group" aria-label="已导入技能"></div>
+                  <div class="add-menu-group" data-menu-group="skills">
+                    <div class="add-menu-group-header">
+                      <button type="button" class="add-menu-group-toggle" data-menu-group-toggle="skills" role="menuitem" aria-expanded="false" aria-controls="add-menu-skills-panel">
+                        <span class="add-menu-card-icon" aria-hidden="true"><i data-icon="sparkles"></i></span>
+                        <span class="add-menu-name">技能</span>
+                        <span class="add-menu-group-meta" data-menu-group-meta="skills"></span>
+                        <span class="add-menu-group-chevron" aria-hidden="true"><i data-icon="chevron-right"></i></span>
+                      </button>
+                      <button id="skills-button" class="add-menu-manage" type="button" role="menuitem" data-menu-action="skills" aria-label="管理技能" aria-haspopup="dialog" aria-controls="skills-dialog">管理</button>
+                    </div>
+                    <div id="add-menu-skills-panel" class="add-menu-group-panel" data-menu-group-panel="skills" hidden>
+                      <div data-menu-skills role="group" aria-label="已导入技能"></div>
+                    </div>
+                  </div>
+
+                  <div class="add-menu-footer">
+                    <button type="button" class="add-menu-footer-btn" role="menuitem" id="open-templates" aria-haspopup="dialog"><i data-icon="pencil"></i><span>提示词库</span></button>
+                    <span class="add-menu-shortcut-hint" aria-hidden="true"><kbd>/</kbd> 指令 · <kbd>@</kbd> 标签</span>
+                  </div>
                 </div>
                 <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
                 <!-- Keep extensionless Dockerfile and Makefile selectable. Validate locally before reading. -->

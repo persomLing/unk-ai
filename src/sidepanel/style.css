@@ -1927,87 +1927,267 @@ button.generated-image-badge.is-frame-seek:active {
 
 .direct-image-placeholder {
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
   border-radius: var(--radius-md);
   color: var(--ink);
-  background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface-alt) 48%, var(--surface)));
+  background:
+    radial-gradient(120% 95% at 12% 8%, color-mix(in srgb, var(--teal) 7%, transparent), transparent 64%),
+    linear-gradient(160deg, var(--surface-card), color-mix(in srgb, var(--surface-alt) 56%, var(--surface)));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 45%, transparent);
 }
 
-.direct-image-placeholder::after {
-  content: '';
+:root[data-theme="dark"] .direct-image-placeholder {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 6%, transparent);
+}
+
+.image-canvas-ambient {
   position: absolute;
-  inset: auto 0 0;
-  height: min(64%, 34cqw);
-  background: color-mix(in srgb, var(--ink) 42%, #587681);
-  mask: url('./features/illustration/image-landscape.svg') center / 100% 100% no-repeat;
-  opacity: .52;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
+}
+
+.image-canvas-wash {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.direct-image-placeholder:has(.image-progress-meter[data-image-state="active"]) .image-canvas-wash {
+  will-change: transform, opacity;
+}
+
+.direct-image-placeholder:has(.image-progress-meter[data-image-state="queued"]) .image-canvas-wash-a,
+.direct-image-placeholder:has(.image-progress-meter[data-image-state="queued"]) .image-canvas-wash-b {
+  opacity: .42;
+}
+
+.image-canvas-wash-a {
+  width: 78%;
+  aspect-ratio: 1;
+  top: -28%;
+  left: -18%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--teal) 20%, transparent) 0%, color-mix(in srgb, var(--teal) 7%, transparent) 44%, transparent 72%);
+  opacity: .85;
+}
+
+.image-canvas-wash-b {
+  width: 84%;
+  aspect-ratio: 1;
+  right: -24%;
+  bottom: -36%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-swatch, var(--teal)) 15%, var(--surface-alt)) 0%, color-mix(in srgb, var(--teal) 6%, transparent) 46%, transparent 74%);
+  opacity: .75;
+}
+
+.image-canvas-veil {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(72% 62% at 50% 48%, color-mix(in srgb, var(--surface-card) 46%, transparent), transparent 76%);
+  opacity: .55;
+}
+
+.image-canvas-frame {
+  position: absolute;
+  inset: clamp(10px, 4cqw, 16px);
+  pointer-events: none;
+  z-index: 1;
+  opacity: .55;
+  background:
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) top left / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) top left / 1px 11px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) top right / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) top right / 1px 11px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom left / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom left / 1px 11px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom right / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom right / 1px 11px no-repeat;
+}
+
+.direct-image-placeholder:has(.illustration-cancel) .image-canvas-frame {
+  background:
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) top left / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) top left / 1px 11px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom left / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom left / 1px 11px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom right / 11px 1px no-repeat,
+    linear-gradient(var(--ink-secondary), var(--ink-secondary)) bottom right / 1px 11px no-repeat;
 }
 
 .image-progress-meter {
   position: absolute;
   inset: 0;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: clamp(5px, 2.1cqw, 10px);
-  padding-bottom: min(4cqw, 6%);
-  pointer-events: none;
-  line-height: 1;
-}
-
-.image-progress-dial {
-  position: relative;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: min(23cqw, 50%, 94px);
-  aspect-ratio: 1;
-  font-size: clamp(17px, 6.9cqw, 28px);
+  padding: clamp(10px, 4.5cqw, 20px);
+  pointer-events: none;
+}
+
+.image-progress-badge {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(192px, calc(100% - 20px));
+  padding: clamp(8px, 3cqw, 10px) clamp(10px, 4cqw, 13px);
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
+  background: color-mix(in srgb, var(--surface-card) 78%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px -12px color-mix(in srgb, var(--ink) 26%, transparent);
+}
+
+:root[data-theme="dark"] .image-progress-badge {
+  background: color-mix(in srgb, var(--surface-card) 72%, transparent);
+  box-shadow: 0 8px 24px -12px rgba(0, 0, 0, .55);
+}
+
+.image-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(6px, 2.5cqw, 10px);
+  line-height: 1.2;
+}
+
+.image-progress-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.image-progress-spark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--teal);
+}
+
+.image-progress-spark .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.image-progress-caption {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+
+.image-progress-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1px;
+  flex-shrink: 0;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  font-family: "Segoe UI", system-ui, sans-serif;
+  color: var(--ink-secondary);
+}
+
+.image-progress-value b {
+  font-weight: 600;
   color: var(--ink);
 }
 
-.image-progress-dial svg {
-  position: absolute;
-  inset: 0;
+.image-progress-value > span {
+  font-size: .85em;
+  color: var(--muted);
+}
+
+.image-progress-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+
+.image-progress-fill {
+  display: block;
   width: 100%;
   height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--teal) 68%, transparent), var(--teal));
+  transform-origin: left center;
+  transform: scaleX(calc(var(--image-percent, 0) / 100));
 }
 
-.image-progress-track {
-  stroke: color-mix(in srgb, var(--ink) 11%, transparent);
-  stroke-width: 1.5;
+.image-progress-meter[data-image-state="queued"] .image-progress-spark {
+  color: var(--muted);
+  opacity: .6;
 }
 
-.image-progress-arc {
-  stroke: var(--teal);
-  stroke-width: 2.6;
-  stroke-linecap: round;
-  stroke-dasharray: 100;
-  stroke-dashoffset: calc(100 - var(--image-percent, 0));
+.image-progress-meter[data-image-state="queued"] .image-progress-value {
+  opacity: .55;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .image-progress-arc { transition: stroke-dashoffset var(--motion-panel) var(--ease-out); }
+  .direct-image-placeholder:has(.image-progress-meter[data-image-state="active"]) .image-canvas-wash-a {
+    animation: image-wash-drift-a 12s ease-in-out infinite alternate;
+  }
+  .direct-image-placeholder:has(.image-progress-meter[data-image-state="active"]) .image-canvas-wash-b {
+    animation: image-wash-drift-b 15s ease-in-out infinite alternate;
+  }
+  .direct-image-placeholder:has(.image-progress-meter[data-image-state="active"]) .image-canvas-veil {
+    animation: image-veil-breathe 5.6s ease-in-out infinite;
+  }
+  .image-progress-meter[data-image-state="active"] .image-progress-spark {
+    animation: image-spark-breathe 2.6s ease-in-out infinite;
+  }
+  .image-progress-fill {
+    transition: transform var(--motion-panel) var(--ease-out);
+  }
 }
 
-.image-progress-value { display: flex; align-items: baseline; gap: 1px; }
-.image-progress-value b { font-weight: 500; letter-spacing: -.035em; }
-.image-progress-value > span { font-size: .55em; color: var(--ink-secondary); }
-.image-progress-caption { color: var(--ink-secondary); font-size: 11px; letter-spacing: .13em; padding-left: .13em; }
+@keyframes image-wash-drift-a {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: .78; }
+  50% { transform: translate3d(18%, 14%, 0) scale(1.08); opacity: .95; }
+  100% { transform: translate3d(8%, 22%, 0) scale(.96); opacity: .8; }
+}
+
+@keyframes image-wash-drift-b {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: .7; }
+  50% { transform: translate3d(-16%, -12%, 0) scale(1.09); opacity: .9; }
+  100% { transform: translate3d(-6%, -20%, 0) scale(.95); opacity: .72; }
+}
+
+@keyframes image-veil-breathe {
+  0%, 100% { opacity: .4; }
+  50% { opacity: .7; }
+}
+
+@keyframes image-spark-breathe {
+  0%, 100% { transform: scale(.92); opacity: .72; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
 
 .direct-image-placeholder .illustration-cancel {
   position: absolute;
-  inset: 6px 6px auto auto;
-  border-color: transparent;
+  inset: 8px 8px auto auto;
+  z-index: 3;
+  border-color: color-mix(in srgb, var(--line) 75%, transparent);
+  background: color-mix(in srgb, var(--surface-card) 76%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   transition: var(--control-transition);
 }
-.direct-image-placeholder .illustration-cancel:hover { background: var(--surface-alt); }
+.direct-image-placeholder .illustration-cancel:hover { background: var(--surface-card); }
 @media (prefers-reduced-motion: reduce) {
-  .illustration-spinner { animation: none; }
+  .illustration-spinner,
+  .image-canvas-wash-a,
+  .image-canvas-wash-b,
+  .image-canvas-veil,
+  .image-progress-spark { animation: none; }
+  .image-progress-fill { transition: none; }
 }
 
 .image-preview-dialog {
@@ -2439,17 +2619,25 @@ button.generated-image-badge.is-frame-seek:active {
   left: 0;
   width: min(340px, calc(100vw - 64px));
   max-height: 240px;
-  overflow-y: auto;
+  overflow: hidden;
   z-index: 50;
   padding: 6px;
   --popover-origin: bottom left;
   --popover-offset-y: 4px;
 }
 
+.sources-popover:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+
 .sources-popover-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .source-popover-item {

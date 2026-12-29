@@ -95,6 +95,22 @@ export function turnMaterials(question: Message | undefined, reply: Message, pag
   return rows;
 }
 
+/** Materials not already represented in the reply's source list or visual evidence summary. */
+export function extraTurnMaterials(question: Message | undefined, reply: Message, page: PageContext | null, baseRows?: Material[]): Material[] {
+  const rows = baseRows ?? turnMaterials(question, reply, page);
+  const coveredUrls = new Set(
+    (Array.isArray(reply.sources) ? reply.sources : [])
+      .map(source => materialLink(source?.url))
+      .filter((url): url is string => Boolean(url)),
+  );
+  const hasVisualSummary = Boolean(reply.visualContextSummary?.items?.length);
+  return rows.filter(row => {
+    if (row.label === '视觉资料' && hasVisualSummary) return false;
+    if ((row.label === '网页' || row.label === '本轮页面') && row.url && coveredUrls.has(row.url)) return false;
+    return true;
+  });
+}
+
 /** Match literal quotations only. A duplicate or a partial search could silently select the wrong document. */
 export function uniquePassage(rows: Material[], quote: string) {
   if (quote.length < 12 || quote.length > 240 || !/[\p{L}]/u.test(quote)) return null;

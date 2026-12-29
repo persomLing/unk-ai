@@ -35,11 +35,81 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
     && !root.hidden && Object.is(token.contextKey, getContextKey());
   const items = () => [...root.querySelectorAll('button')].filter(button => !button.disabled
     && button.getAttribute('aria-disabled') !== 'true' && !button.closest('[hidden]'));
+
+  function findGroupElements(group: string) {
+    const toggles = [...root.querySelectorAll<HTMLButtonElement>('button')];
+    const toggle = toggles.find(node => node.dataset?.menuGroupToggle === group) || null;
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-menu-group-panel]')];
+    const panel = panels.find(node => node.dataset?.menuGroupPanel === group) || null;
+    const metas = [...root.querySelectorAll<HTMLElement>('[data-menu-group-meta]')];
+    const meta = metas.find(node => node.dataset?.menuGroupMeta === group) || null;
+    return { toggle, panel, meta };
+  }
+
+  function setGroupExpanded(group: string, expanded: boolean): void {
+    const { toggle, panel } = findGroupElements(group);
+    if (!toggle || !panel) return;
+    panel.hidden = !expanded;
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+
+  function syncPluginMeta(): void {
+    const { panel, meta } = findGroupElements('plugins');
+    if (!panel && !meta) return;
+    const slot = root.querySelector<HTMLElement>('[data-plugin-slot="composer.add-menu"]');
+    const entries = slot ? [...slot.querySelectorAll<HTMLButtonElement>('button')].filter(b => Boolean(b.dataset?.pluginEntry)) : [];
+    const active = entries.some(b => b.getAttribute('aria-pressed') === 'true');
+    const hasUpdate = slot ? [...slot.querySelectorAll<HTMLButtonElement>('button')].some(b => Boolean(b.dataset?.pluginUpdate)) : false;
+    if (meta) {
+      meta.textContent = active ? '已开启' : hasUpdate ? '有更新' : entries.length ? `${entries.length} 个` : '未安装';
+      meta.classList?.toggle?.('is-accent', active || hasUpdate);
+    }
+    if (panel) {
+      let empty = [...panel.children].find(node => (node as HTMLElement).dataset?.menuPluginsEmpty === 'true') as HTMLButtonElement | undefined;
+      if (!entries.length) {
+        if (!empty) {
+          empty = document.createElement('button');
+          empty.type = 'button';
+          empty.dataset.menuAction = 'plugins';
+          empty.dataset.menuPluginsEmpty = 'true';
+          empty.setAttribute('role', 'menuitem');
+          empty.innerHTML = `${icon('plus')}<span class="add-menu-name">安装工作台</span><span class="add-menu-description">前往插件中心浏览</span>`;
+          panel.append(empty);
+        }
+        empty.hidden = false;
+      } else if (empty) {
+        empty.hidden = true;
+      }
+    }
+  }
+
+  function syncSkillMeta(): void {
+    const { meta } = findGroupElements('skills');
+    if (!meta) return;
+    const selectedId = getSelectedSkillId();
+    const selectedRecord = selectedId ? records.find(item => item.id === selectedId) : undefined;
+    if (selectedRecord) {
+      const parsed = parseSkillMarkdown(selectedRecord.raw, { fileName: selectedRecord.sourceFileName });
+      meta.textContent = `已选 · ${parsed.name}`;
+      meta.classList?.toggle?.('is-accent', true);
+      return;
+    }
+    meta.textContent = loaded ? (records.length ? `${records.length} 项` : '未导入') : '';
+    meta.classList?.toggle?.('is-accent', false);
+  }
+
+  function collapseGroups(): void {
+    setGroupExpanded('plugins', false);
+    setGroupExpanded('skills', false);
+  }
+
   function close({ restoreFocus = false } = {}) {
     session?.controller.abort(); session = null;
+    collapseGroups();
     root.hidden = true; trigger.setAttribute('aria-expanded', 'false');
     if (restoreFocus && !trigger.disabled && !disposed) trigger.focus();
   }
+
   function renderSkills(next: SkillRecord[]): void {
     records = structuredClone(next);
     loaded = true; presentationKey = presentation();
@@ -51,6 +121,7 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
       button.type = 'button'; button.dataset.menuAction = 'skills'; button.setAttribute('role', 'menuitem');
       button.innerHTML = `${icon('plus')}<span class="add-menu-name">导入 Skill</span><span class="add-menu-description">添加常用工作指南</span>`;
       list.append(button);
+      syncSkillMeta();
       if (focusedImport) button.focus();
       return;
     }
@@ -73,13 +144,18 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
       list.append(button);
       if (focusedId === record.id) button.focus();
     }
+    syncSkillMeta();
   }
+
   async function open({ last = false } = {}) {
     if (disposed || trigger.disabled) return;
     close();
     const controller = new AbortController();
     const token = session = { controller, signal: controller.signal, contextKey: getContextKey() };
     records = []; loaded = false;
+    collapseGroups();
+    syncPluginMeta();
+    syncSkillMeta();
     root.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     list.textContent = '读取技能…';
     const initialFocus = last ? items().at(-1) : items()[0];
@@ -91,15 +167,18 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
         renderSkills(snapshot.records);
         if (keepLast) items().at(-1)?.focus();
       }
-    } catch (error) {
+    } catch {
       if (current(token)) list.textContent = '暂时无法读取技能，请打开技能库重试。';
     }
   }
+
   function sync() {
     if (!session) return;
     if (!current(session) || trigger.disabled) { close(); return; }
+    syncPluginMeta();
     if (loaded && presentationKey !== presentation()) renderSkills(records);
   }
+
   const toggle = () => { if (root.hidden) void open(); else close({ restoreFocus: true }); };
   const beforeAction = (event: MouseEvent) => {
     const button = (event.target as Element).closest('button');
@@ -112,6 +191,13 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
     const button = (event.target as Element).closest('button');
     if (!button || !root.contains(button) || button.disabled) return;
     if (!session || !current(session)) { close(); return; }
+    if (button.dataset.menuGroupToggle) {
+      const group = button.dataset.menuGroupToggle;
+      const expanded = button.getAttribute('aria-expanded') === 'true';
+      if (group === 'plugins') syncPluginMeta();
+      setGroupExpanded(group, !expanded);
+      return;
+    }
     if (button.dataset.pluginUpdate && onOpenPluginUpdate) {
       const id = button.dataset.pluginUpdate;
       close();
@@ -149,7 +235,30 @@ export function createComposerAddMenu({ root, trigger, store, getContextKey = ()
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close({ restoreFocus: true }); return; }
     if (event.key === 'Tab') { close({ restoreFocus: true }); return; }
     if (!root.contains(event.target as Node | null) && event.target !== trigger) return;
-    const choices = items(), index = choices.indexOf(document.activeElement as HTMLButtonElement);
+    const active = document.activeElement as HTMLButtonElement | null;
+    if (event.key === 'ArrowRight' && active?.dataset?.menuGroupToggle) {
+      event.preventDefault();
+      const group = active.dataset.menuGroupToggle;
+      if (group === 'plugins') syncPluginMeta();
+      setGroupExpanded(group, true);
+      const { panel } = findGroupElements(group);
+      const first = panel ? [...panel.querySelectorAll<HTMLButtonElement>('button')].find(b => !b.disabled && !b.hidden && b.getAttribute('aria-disabled') !== 'true') : null;
+      first?.focus();
+      return;
+    }
+    if (event.key === 'ArrowLeft' && active) {
+      const group = active.dataset?.menuGroupToggle || active.closest?.<HTMLElement>('[data-menu-group-panel]')?.dataset?.menuGroupPanel;
+      if (group) {
+        const { toggle, panel } = findGroupElements(group);
+        if (panel && !panel.hidden) {
+          event.preventDefault();
+          setGroupExpanded(group, false);
+          toggle?.focus();
+          return;
+        }
+      }
+    }
+    const choices = items(), index = choices.indexOf(active as HTMLButtonElement);
     let next;
     if (event.key === 'ArrowDown') next = (index + 1) % choices.length;
     if (event.key === 'ArrowUp') next = (index - 1 + choices.length) % choices.length;

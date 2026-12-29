@@ -14,6 +14,7 @@ import {
 } from '../utils/page-capture.ts';
 import { mergeFramePages } from '../utils/page-merge.ts';
 import { handleAgentMessage, pauseAgentTask } from './agent-service.ts';
+import { installAutomation } from './automation-service.ts';
 import { connectPluginPageOwner, handlePluginPageMessage, isPluginPageOwner } from './plugin-page-service.ts';
 import { recordRuntimeBuildStamp } from '../sidepanel/features/plugins/plugin-build-check.ts';
 import { handleMcpProxyMessage } from './mcp-proxy.ts';
@@ -159,6 +160,9 @@ const selectionVisualCaptures = new Map<string, AbortController>();
 const cancelledSelectionVisuals = new Map<string, number>();
 let captureSequence = 0;
 const agentTakeoverTabs = new Map<number, { count: number; taskId?: string }>();
+if (chrome.alarms?.onAlarm) installAutomation(message => new Promise((resolve, reject) => {
+  handleAgentMessage(message, response => resolve(response as Parameters<typeof resolve>[0])).catch(reject);
+}));
 const networkReadingService = chrome.runtime.onConnect ? createNetworkReadingService({ chrome }) : null;
 const videoReadingService = chrome.runtime.onConnect ? createVideoReadingService({ chrome }) : null;
 const videoNavigationService = chrome.runtime.onConnect ? createVideoNavigationService({ chrome }) : null;

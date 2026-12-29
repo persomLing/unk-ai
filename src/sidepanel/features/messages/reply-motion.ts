@@ -83,9 +83,12 @@ function cursorTextBlock(tail: Element | null): Element | null {
   return tail.matches('p, h1, h2, h3, h4, h5, h6, li') && tail.textContent?.trim() ? tail : null;
 }
 
+const STREAMING_SKELETON_SELECTOR =
+  '.svg-vis-skeleton, .mermaid-vis-skeleton, .unk-chart-skeleton, .direct-image-placeholder, .generated-image-placeholder';
+
 export function appendReplyCursor(fragment: DocumentFragment): void {
   const tail = fragment.lastElementChild;
-  if (!tail) return;
+  if (!tail || tail.matches?.(STREAMING_SKELETON_SELECTOR)) return;
   const block = cursorTextBlock(tail);
   const cursor = fragment.ownerDocument.createElement('span');
   cursor.className = block ? 'streaming-cursor' : 'streaming-cursor reply-cursor-tail';

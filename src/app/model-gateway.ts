@@ -158,14 +158,14 @@ import { ANSWER_IDLE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, WEB_RESEARCH_BUDGET_MS } fro
 
 export const MODEL_PURPOSES = Object.freeze([
   'answer', 'agent-decision', 'visual-decision', 'reading-decision', 'research-decision', 'web-search', 'web-fetch', 'compression', 'suggestions', 'conversation-title', 'video-summary', 'video-frame-transcript', 'image-generation', 'illustration-plan',
-  'prompt-optimize', 'prompt-draft', 'plugin-assist',
+  'prompt-optimize', 'prompt-draft', 'plugin-assist', 'automation-heal',
 ] as const);
 export const DEFAULT_MODEL_TIMEOUTS = Object.freeze({
   answer: ANSWER_TIMEOUT_MS, 'agent-decision': 60000, 'visual-decision': 8000,
   'reading-decision': 8000,
   'research-decision': 8000, 'web-search': WEB_RESEARCH_BUDGET_MS, 'web-fetch': WEB_RESEARCH_BUDGET_MS, compression: 30000, suggestions: 15000, 'conversation-title': 12000,
   'video-summary': 60000, 'video-frame-transcript': 45000, 'image-generation': IMAGE_TURN_TIMEOUT_MS, 'illustration-plan': 15000,
-  'prompt-optimize': 15000, 'prompt-draft': 30000, 'plugin-assist': 30000,
+  'prompt-optimize': 15000, 'prompt-draft': 30000, 'plugin-assist': 30000, 'automation-heal': 12000,
 });
 
 const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
@@ -173,7 +173,7 @@ const MODEL_FIELDS = ['model', 'temperature', 'contextLength', 'maxTokens',
   'webSearchEndpoint', 'webFetchEndpoint', 'webSearchEnabled', 'webFetchEnabled'] as const;
 // These requests use small classification budgets by default. Video outlining
 // may explicitly use reasoning under the frozen model's supported settings.
-const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize', 'prompt-draft', 'plugin-assist']);
+const NON_REASONING_PURPOSES = new Set(['illustration-plan', 'visual-decision', 'video-frame-transcript', 'video-summary', 'suggestions', 'conversation-title', 'prompt-optimize', 'prompt-draft', 'plugin-assist', 'automation-heal']);
 const PROMPT_OPTIMIZE_MAX_TOKENS = 1200;
 const PROFILE_FIELDS = ['endpointUrl', 'apiKey', 'imageProfile', 'remoteModel', ...MODEL_FIELDS] as const;
 const TRANSPORT_EVENTS = new Set(['started', 'headers', 'first-byte', 'progress', 'first-reasoning', 'first-content',
@@ -407,8 +407,9 @@ export function createModelGateway({
         : purpose === 'visual-decision' ? 400
           : purpose === 'conversation-title' ? 80
             : purpose === 'research-decision' ? 120
-              : purpose === 'illustration-plan' ? 1000
-                : config.maxTokens ? Math.min(4000, config.maxTokens) : undefined;
+              : purpose === 'automation-heal' ? 700
+                : purpose === 'illustration-plan' ? 1000
+                  : config.maxTokens ? Math.min(4000, config.maxTokens) : undefined;
       const maxTokens = purpose === 'prompt-optimize'
         ? Math.min(PROMPT_OPTIMIZE_MAX_TOKENS, ...[config.maxTokens, options.maxTokens].filter(
           (limit): limit is number => typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0))

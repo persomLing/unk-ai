@@ -4,7 +4,7 @@ export const MENU_GLIDER_LIST_SELECTOR =
   '.dropdown-model-list, .composer-add-menu, .conversation-export-menu, .sources-popover-list, [data-menu-glider]';
 
 const MENU_ITEM_SELECTOR =
-  'button:not(:disabled):not([aria-disabled="true"]):not(.dropdown-settings-link):not(.add-menu-manage):not(.add-menu-mode), a.source-popover-item';
+  'button:not(:disabled):not([aria-disabled="true"]):not(.dropdown-settings-link):not(.add-menu-manage):not(.add-menu-mode):not(.add-menu-plugin-update):not(.add-menu-tile):not(.add-menu-card):not(.add-menu-row-btn):not(.add-menu-footer-btn), a.source-popover-item';
 
 /**
  * Tracks hover/focus inside floating menus and glides a single background pill between items.
@@ -98,7 +98,15 @@ export function attachMenuGlider(root: Document = document): { dispose(): void }
 
   const handleEnter = (event: Event) => {
     const match = resolveMatch(event.target);
-    if (!match) return;
+    if (!match) {
+      if (activeList) {
+        const el = event.target as Element | null;
+        if (el && el !== activeList && typeof el.closest === 'function' && (el.closest('button') || el.closest('.add-menu-quick-grid, .add-menu-modes-grid, .add-menu-footer, .add-menu-heading'))) {
+          hide(activeList);
+        }
+      }
+      return;
+    }
     if (match.item !== activeItem || match.list !== activeList) {
       moveTo(match.list, match.item);
     }
