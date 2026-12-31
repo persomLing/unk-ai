@@ -22,13 +22,13 @@ export function isArticleDecoration(node: Node | null | undefined) {
   );
 }
 
-export function articleTextSnapshot(body: ArticleNode): ArticleTextSnapshot | null {
+export function articleTextSnapshot(body: ArticleNode, exclude = isArticleDecoration): ArticleTextSnapshot | null {
   const stack: ArticleNode[] = [body], nodes: ArticleTextSnapshot['nodes'] = [], parts: string[] = [];
   let length = 0, visited = 0;
   while (stack.length) {
     const node = stack.pop();
     if (++visited > 100_000) return null;
-    if (!node || isArticleDecoration(node)) continue;
+    if (!node || exclude(node)) continue;
     if (node.nodeType === 3) {
       const value = String(node.nodeValue ?? node.textContent ?? '');
       if (nodes.length >= MAX_NODES || length + value.length > MAX_TEXT) return null;

@@ -17,6 +17,7 @@ import { SVG_SCOPE_PREFIX, hasScopedSvgKeyframes, sanitizeSvgCss, scopeSvgCssUrl
 import { parseViewBox, polishSvgLayout } from './svg-layout.ts';
 import { createSvgMotionControls, SVG_MOTION_ICONS } from './svg-motion.ts';
 import { createSvgStepper } from './svg-stepper.ts';
+import { bindArticleSvgPreview } from './article-card-text.ts';
 
 const {
   MAX_SVG_STEPS, parseStepRange, parseSayStep, normalizeStepMode, applySvgStepToNode,
@@ -988,6 +989,7 @@ function openSvgPreview(triggerButton: HTMLButtonElement, { writeText, notify, d
 
   doc.body?.append(dialog);
   activeSvgPreview = { dialog, card };
+  bindArticleSvgPreview(dialog, card);
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
   polishSvgLayout(previewSvg);

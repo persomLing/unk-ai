@@ -27,8 +27,10 @@
 @media (max-width: 420px) {
   #material-toggle:not([hidden]) + #composer-materials .pasted-text-card { max-width: none; }
 }
-.composer-writing:has(#expand-draft:not([hidden])) #message-input { padding-inline-end: 34px; }
-#expand-draft {
+.composer-writing:has(#clear-draft:not([hidden])) #message-input { padding-inline-end: 38px; }
+.composer-writing:has(#expand-draft:not([hidden])) #message-input { padding-inline-end: 68px; }
+.composer-writing:has(#expand-draft:not([hidden])) #clear-draft { right: 36px; }
+#clear-draft, #expand-draft {
   position: absolute;
   inset: 0 6px auto auto;
   width: 26px;
@@ -36,8 +38,9 @@
   color: var(--muted);
   border-radius: var(--radius-xs);
 }
+#clear-draft:hover:enabled { color: var(--danger); }
 #expand-draft:hover { color: var(--teal); }
-#expand-draft .icon, #draft-action .icon, #resume-draft .icon { width: 14px; height: 14px; }
+#clear-draft .icon, #expand-draft .icon, #draft-action .icon, #resume-draft .icon { width: 14px; height: 14px; }
 
 #material-toggle, #draft-action, #resume-draft, #draft-editor [data-done] {
   display: flex;

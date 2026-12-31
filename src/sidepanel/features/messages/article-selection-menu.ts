@@ -21,6 +21,7 @@ type Snapshot = Pick<OpenQuoteOptions, 'ownerConversationId' | 'isCurrent' | 'on
 type Editing = Snapshot & { getAnchorRect?: OpenQuoteOptions['getAnchorRect']; returnFocus: Element | null };
 
 import { captureArticleSelection, articleSelectionBelongsTo, normalizeArticleSelection } from './article-selection.ts';
+import { articleCardAt } from './article-card-text.ts';
 
 /** Local reference controls own no model request or conversation persistence. */
 export function createArticleSelectionMenu({ document = globalThis.document, root,
@@ -78,6 +79,7 @@ export function createArticleSelectionMenu({ document = globalThis.document, roo
   document.body.append(menu, editor);
   const removers: (() => void)[] = [];
   let captured: Snapshot | null = null;
+  let previewDialog: HTMLDialogElement | null = null;
   let editing: Editing | null = null;
   let frame: number | null = null;
   let disposed = false;
@@ -104,6 +106,11 @@ export function createArticleSelectionMenu({ document = globalThis.document, roo
     captured = null;
     editing = null;
     menu.hidden = true;
+    if (previewDialog) {
+      previewDialog.removeEventListener('close', hide);
+      previewDialog = null;
+      document.body.append(menu);
+    }
     editor.hidden = true;
     input.value = '';
     input.disabled = false;
@@ -111,7 +118,8 @@ export function createArticleSelectionMenu({ document = globalThis.document, roo
   }
   function place(node: HTMLElement, anchor: Anchor) {
     const viewportWidth = view.innerWidth, viewportHeight = view.innerHeight;
-    const available = getViewportRect?.() || {};
+    const dialogRect = previewDialog?.getBoundingClientRect();
+    const available = dialogRect ?? getViewportRect?.() ?? {};
     const minLeft = Math.max(8, Number(available.left) + 8 || 8);
     const maxRight = Math.min(viewportWidth - 8, Number(available.right) - 8 || viewportWidth - 8);
     const minTop = Math.max(8, Number(available.top) + 8 || 8);
@@ -123,15 +131,26 @@ export function createArticleSelectionMenu({ document = globalThis.document, roo
     const preferredTop = anchor.top - rect.height - 8;
     const top = Math.max(minTop, Math.min(preferredTop >= minTop ? preferredTop : anchor.bottom + 8,
       maxBottom - rect.height));
-    node.style.left = `${left}px`;
-    node.style.top = `${top}px`;
+    node.style.left = `${left - (dialogRect?.left ?? 0)}px`;
+    node.style.top = `${top - (dialogRect?.top ?? 0)}px`;
   }
   function refresh(event?: Event) {
     if (disposed || editing || menu.contains(event?.target as Node | null) || editor.contains(event?.target as Node | null)
       || (!menu.hidden && menu.contains(document.activeElement))
       || (!editor.hidden && editor.contains(document.activeElement))) return;
-    const selected = captureArticleSelection({ selection: view.getSelection(), root, conversation: getConversation() });
+    const selection = view.getSelection();
+    const selected = captureArticleSelection({ selection, root, conversation: getConversation() });
     if (!selected) { hide(); return; }
+    const start = selection!.getRangeAt(0).startContainer;
+    const dialog = articleCardAt(start.nodeType === 1 ? start as Element : start.parentElement)?.dialog ?? null;
+    if (previewDialog !== dialog) {
+      hide();
+      if (dialog) {
+        previewDialog = dialog;
+        dialog.append(menu);
+        dialog.addEventListener('close', hide);
+      }
+    }
     captured = { ...selected, owner: sourceFor(selected.selection) };
     if (!belongs(captured)) { hide(); return; }
     menu.hidden = false;
@@ -171,6 +190,7 @@ export function createArticleSelectionMenu({ document = globalThis.document, roo
   function choose(action: MenuOptions['onAsk']) {
     if (disposed || !belongs(captured)) { hide(); return; }
     const fixed = { selection: structuredClone(captured.selection), rect: structuredClone(captured.rect) };
+    previewDialog?.close();
     hide();
     view.getSelection()?.removeAllRanges();
     try { Promise.resolve(action(fixed.selection, fixed.rect)).catch(onError); }
@@ -208,6 +228,7 @@ export function createArticleSelectionMenu({ document = globalThis.document, roo
   listen(menu, 'pointerdown', event => event.preventDefault());
   listen(quote, 'click', () => {
     if (!belongs(captured)) { hide(); return; }
+    previewDialog?.close();
     openQuote(captured.selection, captured.rect);
   });
   listen(ask, 'click', () => choose(onAsk));

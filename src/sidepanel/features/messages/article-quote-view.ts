@@ -15,6 +15,7 @@ type QuoteRange = { quote: Annotation; range: Range; number: number };
 
 import { articleQuotes } from './article-quote-draft.ts';
 import { articleTextForRange, articleTextSnapshot } from './article-text.ts';
+import { cardForAnchor, cardTextSnapshot } from './article-card-text.ts';
 
 const HIGHLIGHT_NAME = 'unk-article-quotes';
 const normalized = (value: unknown) => String(value || '').replace(/\r\n?/g, '\n').trim();
@@ -142,8 +143,14 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
       const article = articles.find(node => node.dataset.messageId === quote.messageId && node.isConnected !== false);
       const body = article?.querySelector<HTMLElement>('[data-message-content]') || article?.querySelector<HTMLElement>('.message-content');
       if (!body) return;
-      let snapshot = snapshots.get(body);
-      if (!snapshots.has(body)) { snapshot = textSnapshot(body); snapshots.set(body, snapshot); }
+      const card = quote.anchor?.card;
+      const scope = card ? cardForAnchor(body, card) : body;
+      if (!scope) return;
+      let snapshot = snapshots.get(scope);
+      if (!snapshots.has(scope)) {
+        snapshot = card ? cardTextSnapshot(scope, card.kind) : textSnapshot(body);
+        snapshots.set(scope, snapshot);
+      }
       if (!snapshot) return;
       const range = rangeFor(quote, body, snapshot);
       if (range) ranges.push({ quote, range, number: index + 1 });
@@ -351,7 +358,7 @@ export function createArticleQuoteView({ document = globalThis.document, root, h
   listen(view, 'resize', () => schedule(false));
   const observer = view?.MutationObserver ? new view.MutationObserver(() => schedule(true)) : null;
   observer?.observe(root, { childList: true, subtree: true, characterData: true, attributes: true,
-    attributeFilter: ['hidden', 'open', 'aria-expanded'] });
+    attributeFilter: ['hidden', 'open', 'aria-expanded', 'data-svg-step'] });
   const resizeObserver = view?.ResizeObserver ? new view.ResizeObserver(() => schedule(false)) : null;
   if (scrollContainer) resizeObserver?.observe(scrollContainer);
   resizeObserver?.observe(host);

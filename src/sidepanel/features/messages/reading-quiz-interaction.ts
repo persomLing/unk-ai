@@ -4,6 +4,8 @@ export function handleQuizOptionClick(event: Pick<Event, "target"> | null | unde
   const element = target?.nodeType === 3 ? target.parentElement : target as Element | null | undefined;
   const button = element?.closest?.('[data-quiz-option]');
   if (!button || button.closest('[inert]')) return;
+  const selection = button.ownerDocument?.getSelection?.();
+  if (selection && !selection.isCollapsed && button.contains(selection.anchorNode) && button.contains(selection.focusNode)) return;
   const card = button.closest('.reading-quiz-card');
   if (!card) return;
 

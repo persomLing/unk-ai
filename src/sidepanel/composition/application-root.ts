@@ -227,7 +227,11 @@ export function createSidepanelApplication({ state, conversationSaver, browser, 
       summarize: result => name === 'ensureConfigured' ? { ok: result === true }
         : name === 'getDirectoryInfo' ? { permissionGranted: (result as { granted?: boolean } | null)?.granted === true } : { ok: Boolean((result as Conversation | null)?.id) } });
   }
-  const videoNotes = createVideoNotesCommand({ readTranscript: readVideoTranscript, scanVideo, now: nowMs });
+  const videoNotes = createVideoNotesCommand({
+    readTranscript: diagnostics.wrap(readVideoTranscript, { stage: 'video-transcript',
+      identify: target => ({ tabId: target?.tabId, documentId: target?.documentId }) })!,
+    scanVideo, now: nowMs,
+  });
   const pageCommands = Object.freeze(textOnly ? {} : { 'video-notes': videoNotes });
   const replyContext = createReplyContext(contextProviders);
   const contextAssembler = createContextAssembler({ providers: replyContext.providers });

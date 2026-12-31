@@ -9,6 +9,7 @@ type ReadingResult = ReturnType<typeof validateVideoResult> & { reason?: string 
 type BiliViewData = { bvid: string; aid: number; title: string; pages: { page: number; cid: number }[] };
 interface VideoReadingJob {
   target: VideoReadingTarget; youtubeHost?: VideoReadingTarget; explicit: boolean; parts: number[] | null; controller: AbortController;
+  selectedCid?: string;
   requestId: string; deadlineAt: number; timer?: ReturnType<typeof setTimeout>;
 }
 interface ReadingOptions { chrome?: ReadingApi; fetch?: typeof fetch; timeoutMs?: number; requestMs?: number; ioTimeoutMs?: number; partDelayMs?: number }
@@ -62,11 +63,22 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
     const frame = frames?.find(entry => entry.frameId === 0);
     const actual = videoTarget({ tabId: tab.id, url: frame?.result?.url, documentId: frame?.documentId }, { documentRequired: true }) as VideoReadingTarget;
     assertPageTarget(target, actual);
-    const parsed = parseVideoUrl(actual.url)!, bvid = frame!.result!.bvid;
-    if ((bvid && (video?.bvid || parsed.bvid) && bvid !== (video?.bvid || parsed.bvid))
-      || (video && frame!.result!.cid && Number(frame!.result!.cid) !== video.cid)) {
-      throw videoError('PAGE_CHANGED', '播放器仍在切换视频或分 P，请等待加载完成后重新整理。');
+    const expectedBvid = video?.bvid || parseVideoUrl(actual.url)!.bvid;
+    const { bvid, cid, selectedCid } = frame!.result!;
+    const liveCid = selectedCid ?? cid;
+    const invalidSelection = selectedCid !== undefined && (
+      !/^[1-9]\d*$/.test(selectedCid) || !Number.isSafeInteger(Number(selectedCid))
+    );
+    // Once a live selection is observed, a later read must still see it.
+    // A missing, ambiguous or conflicting row cannot fall back to bootstrap data.
+    const reason = invalidSelection || (session.selectedCid !== undefined && selectedCid === undefined) ? 'video-selection-invalid'
+      : bvid && expectedBvid && bvid !== expectedBvid ? 'video-bvid-mismatch'
+      : (selectedCid && cid && cid !== selectedCid) || (session.selectedCid !== undefined && selectedCid !== session.selectedCid)
+        || (video && liveCid && Number(liveCid) !== video.cid) ? 'video-cid-mismatch' : '';
+    if (reason) {
+      throw videoError('PAGE_CHANGED', '播放器仍在切换视频或分 P，请等待加载完成后重新整理。', reason);
     }
+    session.selectedCid = selectedCid;
     session.target = actual;
     return actual;
   }
@@ -83,7 +95,7 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
     const actual = videoTarget({ tabId: tab.id, url: frame?.result?.url, documentId: frame?.documentId }, { documentRequired: true });
     assertPageTarget(target, actual);
     if (frame?.result?.videoId !== parsed.videoId) {
-      throw videoError('PAGE_CHANGED', 'YouTube 播放器尚未切到原视频，请等待视频加载完成。');
+      throw videoError('PAGE_CHANGED', 'YouTube 播放器尚未切到原视频，请等待视频加载完成。', 'video-player-changed');
     }
     return actual;
   }
@@ -373,7 +385,8 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
       }).catch(error => {
         if (ports.has(port)) {
           try { port.postMessage({ requestId: request.requestId,
-            error: error.code || error.name || 'VIDEO_READING_FAILED', message: error.message || '视频字幕读取失败。' }); } catch {}
+            error: error.code || error.name || 'VIDEO_READING_FAILED', message: error.message || '视频字幕读取失败。',
+            ...(error.code === 'PAGE_CHANGED' ? { reason: error.reason } : {}) }); } catch {}
         }
       }).finally(() => { disconnect(); try { port.disconnect(); } catch {} });
     };
@@ -384,7 +397,8 @@ export function createVideoReadingService({ chrome: api = globalThis.chrome, fet
   const navigation = (tabId: number, change: chrome.tabs.OnUpdatedInfo) => {
     if (!change.url && change.status !== 'loading') return;
     for (const session of sessions) if ((!session.explicit || session.youtubeHost) && session.target.tabId === tabId) {
-      session.controller.abort(videoError('PAGE_CHANGED', '原视频页面已变化，请重新整理当前视频。'));
+      session.controller.abort(videoError('PAGE_CHANGED', '原视频页面已变化，请重新整理当前视频。',
+        change.url ? 'url-changed' : 'document-changed'));
     }
   };
   const removed = (tabId: number) => navigation(tabId, { status: 'loading' });

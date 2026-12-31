@@ -28,7 +28,7 @@ export function readVideoTranscript(connect: VideoPortConnector<Response> | unde
     const disconnected = () => finish(reject, videoError('VIDEO_CONNECTION_CLOSED', '字幕读取连接已中断，请重试。'));
     const message = (response: Response) => {
       if (response?.requestId !== requestId) return;
-      if (response.error) finish(reject, videoError(response.error, response.message || '字幕读取失败。'));
+      if (response.error) finish(reject, videoError(response.error, response.message || '字幕读取失败。', response.reason));
       else finish(resolve, response.result);
     };
     try {

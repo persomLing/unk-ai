@@ -134,15 +134,12 @@ import { createDiagnosticExporter } from './features/diagnostics/diagnostic-expo
 import './features/messages/message-copy.css';
 import './features/export/export-dialog.css';
 import {
-  prepareAttachment,
   prepareImageDataUrl,
   safeAttachmentDataUrl,
 } from '../utils/attachments.ts';
 import { readPdfFromUrl, renderPdfPagesToImages } from '../utils/pdf-reader.ts';
 import { isTurnScopedTabReference } from '../utils/tab-reference.ts';
-import { isSourceDocument, readSourceDocument } from '../utils/source-document.ts';
-import { previewSource } from './features/attachments/source-preview.ts';
-import { previewBook } from './features/attachments/book-preview.ts';
+import { composerFileKind, prepareComposerFile } from './features/attachments/prepare-composer-file.ts';
 import { findOpenTabForSource, pageTargetFields } from '../utils/page-target.ts';
 import { normalizePageUrl, resolvePageSource } from './features/page-reading/page-source.ts';
 import { createPageCitationNavigator } from './features/page-reading/page-citation-locate.ts';
@@ -727,7 +724,7 @@ const conversationExport = createExportController({ notify: toast,
   download: createExportDownloader({ download: options => chrome.downloads.download(options) }) });
 const imagePreview = createImagePreview({ document, onError: toast, fallbackFocus: () => input,
   collectGallery: trigger => collectImagePreviewGallery(trigger, {
-    attachmentList: $('#attachment-list'),
+    attachmentList: trigger?.closest<HTMLElement>('.selection-chat-images') ?? $('#attachment-list'),
     getVisualContextSummary: id => state.conversation?.messages.find(message => message.id === id)?.visualContextSummary,
   }),
 });
@@ -764,20 +761,50 @@ const draftActions = createDraftActions({
     && !state.rewoundCommand && !agentSlot?.isMode(),
 });
 const resumeDraft = $<HTMLButtonElement>('#resume-draft')!;
+const clearDraftButton = $<HTMLButtonElement>('#clear-draft')!;
+let draftClearRevision = 0;
 const conversationDrafts = createConversationDrafts({
   state, editor: pastedText, input, resizeInput,
   getVerificationTarget: () => fundVerificationDraft?.conversation === state.conversation ? fundVerificationDraft?.target ?? null : null,
-  restoreFundSkill(id, target) {
-    if (state.fundMode && state.fundSkillId !== id) fundModeUi.setSkill(id);
+  getFundWorkflow: () => fundModeUi.getWorkflowId(),
+  restoreFundSkill(id, target, workflow) {
+    if (state.fundMode && (state.fundSkillId !== id || fundModeUi.getWorkflowId() !== workflow)) fundModeUi.setSkill(id, workflow);
     fundVerificationDraft = state.fundMode && target ? { conversation: state.conversation, target } : null;
   },
 });
-resumeDraft.addEventListener('click', () => {
-  if (input.readOnly || state.preparingAttachments || agentSlot?.isMode() || pluginPanel?.current() || !conversationDrafts.resume()) return;
+function refreshDraftView() {
   renderAttachments();
   renderPageSelection();
   updateComposer();
   input.focus({ preventScroll: true });
+}
+resumeDraft.addEventListener('click', () => {
+  if (input.readOnly || state.preparingAttachments || agentSlot?.isMode() || pluginPanel?.current() || !conversationDrafts.resume()) return;
+  refreshDraftView();
+});
+function draftLocked() {
+  return input.readOnly || input.disabled || state.preparingAttachments;
+}
+clearDraftButton.addEventListener('click', () => {
+  if (draftLocked() || clearDraftButton.hidden) return;
+  const agent = agentSlot?.isMode();
+  const target = state.activePageSignal;
+  const skillId = state.conversationSkill?.id;
+  if (agent && !agentSlot.setMode(false, { silent: true })) return toast('请先结束页面操作，再清空输入框。');
+  draftClearRevision++;
+  pageQuestionChoice.clear();
+  draftActions.clear();
+  slashCommands.close();
+  tabMention.close();
+  composerAddMenu?.close();
+  const cleared = conversationDrafts.clear();
+  refreshDraftView();
+  draftActions.undoRemoval('已清空输入框', () => {
+    if (agent && !agentSlot.setMode(true, { silent: true })) return;
+    if (cleared.restore()) refreshDraftView();
+  }, () => !draftLocked() && cleared.valid() && skillId === state.conversationSkill?.id
+    && (!agent || (!state.disablePageContext && target?.tabId === state.activePageSignal?.tabId
+      && target?.url === state.activePageSignal?.url && target?.documentId === state.activePageSignal?.documentId)));
 });
 const sourceIcons = createSourceIconFallback({ root: document });
 let diagnosticExportBusy = false;
@@ -905,7 +932,7 @@ function composerModeBlockReason(target: Parameters<typeof modeConflictReason>[0
 }
 
 function captureComposerAsyncScope() {
-  return { conversationId: state.conversation?.id, pluginToken: pluginPanel?.interactionToken() ?? '' };
+  return { conversationId: state.conversation?.id, pluginToken: pluginPanel?.interactionToken() ?? '', clearRevision: draftClearRevision };
 }
 
 function ownsComposerAsyncScopeNow(owner: ReturnType<typeof captureComposerAsyncScope>) {
@@ -1161,17 +1188,10 @@ async function addAttachments(files: Iterable<File> | ArrayLike<File> | null | u
   try {
     for (const file of selected) {
       try {
-        const fileKind = kind || (file.type.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)$/i.test(file.name) ? 'image' : 'document');
+        const fileKind = kind || composerFileKind(file);
         const initialError = errorForDraft(fileKind);
         if (initialError) throw new Error(initialError);
-        const source = fileKind === 'document' && isSourceDocument(file.name)
-          ? await readSourceDocument(file, operation.signal) : null;
-        operation.check();
-        if (isScopeCurrent && !isScopeCurrent()) return added;
-        const book = fileKind === 'document' && /\.(xlsx|pptx|epub)$/i.exec(file.name)?.[1]?.toLowerCase();
-        const prepared = book ? await previewBook(file,book,AbortSignal.any([operation.signal,AbortSignal.timeout(300_000)])) : source
-          ? await previewSource(source, AbortSignal.any([operation.signal, AbortSignal.timeout(300_000)]))
-          : await operation.wait(prepareAttachment(file, fileKind));
+        const prepared = await prepareComposerFile(file, fileKind, operation, isScopeCurrent);
         operation.check();
         if (!prepared) continue;
         if (isScopeCurrent && !isScopeCurrent()) return added;
@@ -2093,6 +2113,8 @@ function updateComposer() {
   composerView.sync({ files: state.attachments.length - pages, pages, selection: !imageMode && Boolean(activeWebSelection()?.text),
     quotes: quote?.sourceVersion === 2 ? quote.annotations.length : Number(Boolean(quote)), texts: pastedText.foldedCount() }, pastedText.getPrompt().length);
   draftActions.sync();
+  clearDraftButton.hidden = !agentMode && !conversationDrafts.hasContent();
+  clearDraftButton.disabled = draftLocked();
   resumeDraft.hidden = !conversationDrafts.canResume() || agentMode || Boolean(pluginPanel?.current());
   resumeDraft.disabled = input.readOnly || state.preparingAttachments;
   $('#composer')!.classList.toggle('is-generating', busy);

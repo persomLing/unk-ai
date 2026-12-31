@@ -49,13 +49,22 @@ export function seekBilibiliVideo(input: PlayerInput): SeekResult {
   const positive = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
   const initial = (globalThis as PlayerGlobals).__INITIAL_STATE__;
   const selectedParts = [...document.querySelectorAll(
-    '#bilibili-player .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item[data-cid], '
-      + '#bilibiliPlayer .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item[data-cid]')];
-  const selectedCid = selectedParts.length === 1 ? positive(selectedParts[0]!.getAttribute('data-cid')) : null;
+    '#bilibili-player .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item, '
+      + '#bilibiliPlayer .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item')];
+  const selected = selectedParts[0]?.getAttribute('data-cid') || '';
+  const selectedCid = /^[1-9]\d*$/.test(selected) ? positive(selected) : null;
+  if (selectedParts.length > 1 || (selectedParts.length && !selectedCid)) {
+    return { outcome: 'identity-unavailable' };
+  }
+  const page = globalThis as PlayerGlobals;
   const urlBvid = location.href.match(/\/video\/(BV[a-zA-Z0-9]{10})(?:[/?#]|$)/)?.[1];
-  const bvid = String((selectedCid && urlBvid) || (globalThis as PlayerGlobals).bvid || initial?.bvid || initial?.videoData?.bvid || urlBvid || '');
-  let cid = selectedCid || positive((globalThis as PlayerGlobals).cid);
-  if (selectedParts.length > 1) return { outcome: 'identity-unavailable' };
+  // A live row supersedes stale bootstrap data, never another live signal.
+  if (selectedCid && ((page.bvid && page.bvid !== input.bvid)
+    || (page.cid != null && String(page.cid) !== '' && String(page.cid) !== selected))) {
+    return { outcome: 'changed' };
+  }
+  const bvid = String(page.bvid || (selectedCid && urlBvid) || initial?.bvid || initial?.videoData?.bvid || urlBvid || '');
+  let cid = selectedCid || positive(page.cid);
   // The selected row in the player's own episode menu is a live DOM identity
   // signal. It also supports SPA part changes without depending on window.cid.
   // Some Bilibili builds do not expose window.cid. Only use the initialized
@@ -93,17 +102,28 @@ export async function captureBilibiliFrame(input: PlayerInput): Promise<CaptureA
   const expired = () => !Number.isFinite(input.deadlineAt) || Date.now() >= input.deadlineAt;
   if (expired()) return { ok: false, reason: 'expired' };
   const positive = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
+  let sawSelection = false;
   const inspect = (): PlayerInspection => {
     if (location.href !== input.expectedUrl) return { reason: 'changed' };
     const initial = (globalThis as PlayerGlobals).__INITIAL_STATE__;
     const selectedParts = [...document.querySelectorAll(
-      '#bilibili-player .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item[data-cid], '
-        + '#bilibiliPlayer .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item[data-cid]')];
-    const selectedCid = selectedParts.length === 1 ? positive(selectedParts[0]!.getAttribute('data-cid')) : null;
+      '#bilibili-player .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item, '
+        + '#bilibiliPlayer .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item')];
+    const selected = selectedParts[0]?.getAttribute('data-cid') || '';
+    const selectedCid = /^[1-9]\d*$/.test(selected) ? positive(selected) : null;
+    if (selectedParts.length > 1 || ((sawSelection || selectedParts.length) && !selectedCid)) {
+      return { reason: 'identity-unavailable' };
+    }
+    sawSelection = Boolean(selectedCid);
+    const page = globalThis as PlayerGlobals;
     const urlBvid = location.href.match(/\/video\/(BV[a-zA-Z0-9]{10})(?:[/?#]|$)/)?.[1];
-    const bvid = String((selectedCid && urlBvid) || (globalThis as PlayerGlobals).bvid || initial?.bvid || initial?.videoData?.bvid || urlBvid || '');
-    let cid = selectedCid || positive((globalThis as PlayerGlobals).cid);
-    if (selectedParts.length > 1) return { reason: 'identity-unavailable' };
+    // A live row supersedes stale bootstrap data, never another live signal.
+    if (selectedCid && ((page.bvid && page.bvid !== input.bvid)
+      || (page.cid != null && String(page.cid) !== '' && String(page.cid) !== selected))) {
+      return { reason: 'changed' };
+    }
+    const bvid = String(page.bvid || (selectedCid && urlBvid) || initial?.bvid || initial?.videoData?.bvid || urlBvid || '');
+    let cid = selectedCid || positive(page.cid);
     if (!cid && bvid === input.bvid && Number(initial?.p) === input.part) {
       const parts = Array.isArray(initial?.videoData?.pages) ? initial.videoData.pages.filter(page => page?.page === input.part) : [];
       if (parts.length === 1) cid = positive(parts[0]!.cid);

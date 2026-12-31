@@ -285,6 +285,7 @@
 }
 
 .reading-quiz-option {
+  user-select: text;
   width: 100%;
   text-align: left;
   padding: 8px 11px;

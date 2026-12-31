@@ -1,3 +1,4 @@
+import { modelQuestionText } from './video-source-text.ts';
 import { isTurnScopedTabReference } from './tab-reference.ts';
 import type { Attachment, Conversation, ImageAttachment, Message } from '../types/domain.ts';
 import type { TokenMessage } from './token-usage.ts';
@@ -23,7 +24,7 @@ type ContextRequestMessage = TokenMessage & {
 
 const COMPRESSION_RATIO = 0.9;
 const RECENT_RATIO = 0.28;
-const MAX_VISUAL_ATTACHMENTS = 3;
+export const MAX_VISUAL_ATTACHMENTS = 3;
 const PAGE_CONTEXT = Symbol('page-context');
 const PAGE_CONTEXT_DATA = Symbol('page-context-data');
 const SYSTEM_BASE_CONTENT = Symbol('system-base-content');
@@ -223,8 +224,10 @@ export function agentContentForMessage(message: Pick<Message, 'agent' | 'content
   return answer && !trail.includes(answer) ? `${trail}\n\n<assistant_summary>\n${answer}\n</assistant_summary>` : trail;
 }
 
-export function userContentForMessage(message: Pick<ConversationMessage, 'attachments' | 'content'> | null | undefined, { includeTurnScopedDocuments = true } = {}): string {
-  if (!message?.attachments?.length) return message?.content || '';
+export function userContentForMessage(message: Pick<ConversationMessage, 'attachments' | 'content' | 'pageCommand'> | null | undefined, { includeTurnScopedDocuments = true } = {}): string {
+  if (!message) return '';
+  const content = modelQuestionText(message, message.content || '');
+  if (!message.attachments?.length) return content;
   let imageIndex = 0;
   const references = message.attachments.map((attachment) => {
     if (attachment.type === 'file') {
@@ -243,7 +246,7 @@ export function userContentForMessage(message: Pick<ConversationMessage, 'attach
     return `\n\n${reference}`;
   }).join('');
   const visual = visualReferenceForMessage(message);
-  return `${message.content || ''}${visual ? `\n\n${visual}` : ''}${references}`;
+  return `${content}${visual ? `\n\n${visual}` : ''}${references}`;
 }
 
 export function historyForRequest(conversation: ContextConversation | null | undefined, beforeAssistantId: string | null | undefined): ConversationMessage[] {

@@ -78,6 +78,7 @@ export interface SubmissionOptions {
   fundSkillId?: string;
   id?: string;
   modelId?: string;
+  onDraftConsumed?: () => void;
   onDraftRestored?: () => void;
   prepareFund?: (signal: AbortSignal) => Promise<void>;
   onFundConsumed?: () => void;
@@ -531,7 +532,7 @@ export function createConversationService(deps: ConversationDependencies) {
     const selection = capturedSelection ? structuredClone(capturedSelection) : null;
     const capturedDraft = captureComposerDraft(state, capturedSelection, options, preserveDraft);
     const consumeDraft = () => {
-      if (consumeComposerDraft(state, capturedDraft)) renderPageSelection();
+      if (consumeComposerDraft(state, capturedDraft, options.onDraftConsumed)) renderPageSelection();
       if (fundMode && capturedDraft) options.onFundConsumed?.();
     };
     const pageContextEnabled = !command && !imageCommand && !agentTask && (options.pageContextEnabled ?? !state.disablePageContext) && !directModelRequest;
@@ -708,7 +709,10 @@ export function createConversationService(deps: ConversationDependencies) {
       }
       if (preserveDraft) { updateComposer(); return; }
       const hasNewDraft = Boolean(draft.value.trim());
-      const restoredText = command ? submittedText || command.label : content;
+      const videoDraft = options.fromComposerVideoMode && capturedDraft;
+      if (videoDraft && (hasNewDraft || videoDraft.revision !== (state.draftRevision ?? 0)
+        || (videoDraft.conversation && videoDraft.conversation !== state.conversation))) return;
+      const restoredText = videoDraft ? videoDraft.value : command ? submittedText || command.label : content;
       draft.value = hasNewDraft ? draft.value + '\n\n' + restoredText : restoredText;
       // Do not transfer a failed submission's scope onto text drafted later.
       if (!hasNewDraft) {

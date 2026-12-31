@@ -26,6 +26,7 @@ import { createFloatingWindow } from './floating-window.ts';
 import { createFloatingChatDock } from './floating-chat-dock.ts';
 import { createFloatingChatActivity } from './floating-chat-activity.ts';
 import { createPastedTextDraft } from './pasted-text-draft.ts';
+import { renderAttachmentItems, removeAttachment } from '../attachments/attachments-slot.ts';
 import { copyCodeBlock } from './code-blocks.ts';
 import { openTablePreview } from './table-blocks.ts';
 import { disposeChartsIn, handleChartAction } from '../charts/chart-blocks.ts';
@@ -54,8 +55,13 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   </details>
   <div class="selection-chat-messages messages" aria-label="追问对话消息" aria-live="polite"></div>
   <p class="selection-chat-feedback" role="status" hidden></p>
-  <form class="selection-chat-composer"><div class="pasted-text-list" hidden></div><textarea rows="2" maxlength="200000" placeholder="想了解这段内容的哪一部分？" aria-label="输入追问"></textarea>
+  <form class="selection-chat-composer">
+    <input type="file" multiple hidden />
+    <div class="selection-chat-images attachment-list" hidden></div>
+    <div class="pasted-text-list" hidden></div><textarea rows="2" maxlength="200000" placeholder="想了解这段内容的哪一部分？" aria-label="输入追问"></textarea>
     <div class="selection-chat-toolbar"><button class="selection-chat-replace" type="button" title="在主聊天区打开这段新对话，原对话保留在历史中">替换当前对话</button>
+      <button class="selection-chat-files icon-button" type="button" aria-label="上传文件" title="上传文件">${icon('file')}</button>
+      <button class="selection-chat-upload icon-button" type="button" aria-label="上传图片" title="上传图片">${icon('image')}</button>
       <button class="selection-chat-send" type="submit" aria-label="发送追问" title="发送追问">${icon('arrow-up')}</button>
     </div>
   </form>
@@ -68,6 +74,11 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   bringToFront();
   const messages = element.querySelector<HTMLElement>('.selection-chat-messages')!;
   const input = element.querySelector('textarea')!;
+  const upload = element.querySelector<HTMLButtonElement>('.selection-chat-upload')!;
+  const uploadFiles = element.querySelector<HTMLButtonElement>('.selection-chat-files')!;
+  const picker = element.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const attachments = element.querySelector<HTMLElement>('.selection-chat-images')!;
+  let renderedAttachments = runtime.state.attachments;
   const send = element.querySelector<HTMLButtonElement>('.selection-chat-send')!;
   const replace = element.querySelector<HTMLButtonElement>('.selection-chat-replace')!;
   const feedback = element.querySelector<HTMLElement>('.selection-chat-feedback')!;
@@ -136,10 +147,17 @@ export function createSelectionChatView({ document = globalThis.document, runtim
       : conversation.syncStatus === 'pending' ? '未分组 · 浏览器已保存'
       : conversation.syncStatus === 'synced' ? '未分组 · 已同步' : '未分组 · 保存中';
     input.disabled = Boolean(replacing);
-    send.disabled = Boolean(replacing) || (!busy && !pastedText.getValue().trim());
+    if (renderedAttachments !== runtime.state.attachments) {
+      renderedAttachments = runtime.state.attachments;
+      renderAttachmentItems(attachments, renderedAttachments, { previewDocuments: Boolean(textPreview) });
+    }
+    uploadFiles.disabled = upload.disabled = Boolean(replacing) || busy;
+    attachments.querySelectorAll<HTMLButtonElement>('.attachment-remove').forEach(button => { button.disabled = upload.disabled; });
+    send.disabled = Boolean(replacing) || (!busy && !pastedText.getValue().trim() && !renderedAttachments.length);
     send.type = busy ? 'button' : 'submit';
-    send.setAttribute('aria-label', busy ? '停止追问' : '发送追问');
-    send.title = busy ? '停止生成，保留当前回答' : '发送追问';
+    const preparing = runtime.state.preparingAttachments;
+    send.setAttribute('aria-label', preparing ? '取消添加附件' : busy ? '停止追问' : '发送追问');
+    send.title = preparing ? '取消添加附件' : busy ? '停止生成，保留当前回答' : '发送追问';
     send.innerHTML = icon(busy ? 'stop' : 'arrow-up');
     const blocked = getReplaceBlockReason();
     replace.disabled = Boolean(replacing) || busy || !runtime.state.conversation?.messages.length || Boolean(blocked);
@@ -170,6 +188,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   function setHostVisible(visible: boolean) {
     if (closed || hostVisible === visible) return;
     hostVisible = visible;
+    if (!visible) runtime.cancelFiles();
     const focused = document.activeElement;
     if (!visible && focused instanceof view.HTMLElement && (element.contains(focused) || dock.launcher.contains(focused))) {
       focused.blur();
@@ -190,6 +209,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
       cursor = article.nextElementSibling;
       paintConversationMessage(article, message, {
         textOnly: true,
+        previewDocuments: Boolean(textPreview),
         bodyContent: conversation && replyText.display(conversation.id, message, immediate),
       });
       article.querySelectorAll('.user-message-actions, [data-action="copy"], .message-diagnostic-help, .message-selection-locate').forEach(node => node.remove());
@@ -242,7 +262,7 @@ export function createSelectionChatView({ document = globalThis.document, runtim
   });
   function submit(event: Event | null | undefined) {
     event?.preventDefault();
-    if (closed || replacing || runtime.isBusy() || !pastedText.getValue().trim()) return;
+    if (closed || replacing || runtime.isBusy() || (!pastedText.getValue().trim() && !runtime.state.attachments.length)) return;
     reference.open = false;
     runtime.state.draft = pastedText.getValue();
     feedback.hidden = true;
@@ -272,7 +292,51 @@ export function createSelectionChatView({ document = globalThis.document, runtim
     if (target?.isConnected) target.focus({ preventScroll: true });
   }
   listen(input, 'input', () => pastedText.handleInput());
-  listen(input, 'paste', event => pastedText.handlePaste(event));
+  function addFiles(files: File[]) {
+    if (closed || replacing || !hostVisible || !files.length) return;
+    if (runtime.isBusy()) { notice('请等待当前任务完成后再添加附件。'); return; }
+    feedback.hidden = true;
+    void runtime.addFiles(files);
+    sync();
+    input.focus({ preventScroll: true });
+  }
+  listen(upload, 'click', () => {
+    if (!runtime.canAddImages()) return;
+    picker.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    picker.click();
+  });
+  listen(uploadFiles, 'click', () => {
+    picker.removeAttribute('accept');
+    picker.click();
+  });
+  listen(picker, 'change', () => {
+    const files = Array.from(picker.files || []);
+    picker.value = '';
+    addFiles(files);
+  });
+  listen(input, 'paste', event => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (!files.length) { pastedText.handlePaste(event); return; }
+    event.preventDefault();
+    addFiles(files);
+  });
+  listen(element, 'click', event => {
+    const trigger = (event.target as Element).closest<HTMLButtonElement>('button[data-preview-document]');
+    if (!trigger || closed || replacing) return;
+    const messageId = trigger.closest<HTMLElement>('.user-message')?.dataset.messageId;
+    const files = attachments.contains(trigger) ? runtime.state.attachments
+      : runtime.state.conversation.messages.find(item => item.role === 'user' && item.id === messageId)?.attachments;
+    const file = files?.find(item => item.id === trigger.dataset.previewDocument);
+    if (file?.type === 'document') textPreview?.open({ text: file.text, title: file.name + (file.truncated ? '（已截断）' : ''), trigger });
+  });
+  listen(attachments, 'click', event => {
+    const id = (event.target as Element).closest<HTMLElement>('[data-attachment-id]')?.dataset.attachmentId;
+    if (!id || replacing || runtime.isBusy()) return;
+    runtime.state.attachments = removeAttachment(runtime.state.attachments, id);
+    feedback.hidden = true;
+    sync();
+    input.focus({ preventScroll: true });
+  });
   listen(document, 'visibilitychange', () => {
     if (isVisible()) {
       activity.acknowledge();

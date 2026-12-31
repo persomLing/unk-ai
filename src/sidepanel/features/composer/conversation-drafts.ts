@@ -5,6 +5,7 @@ import type { PastedTextSnapshot } from '../messages/pasted-text-draft.ts';
 type Target = NonNullable<ConversationState['activePageSignal']>;
 type State = Required<Pick<ConversationState, 'draft' | 'draftRevision' | 'draftSource' | 'directModelRequest'
   | 'rewoundCommand' | 'attachments' | 'pageSelection' | 'webpageSelection' | 'fundMode' | 'fundSkillId'>> & {
+  suppressedWebSelection?: ConversationState['suppressedWebSelection'];
   conversation?: ConversationState['conversation'];
   videoDraft: VideoDraft | null;
   draftPageTarget: Target | null;
@@ -23,26 +24,25 @@ interface DraftPorts {
     setImageMode(value: boolean): void;
   };
   getVerificationTarget(): Target | null;
-  restoreFundSkill(id: string, target: Target | null): void;
+  getFundWorkflow(): string;
+  restoreFundSkill(id: string, target: Target | null, workflow: string): void;
   resizeInput(): void;
   input: Pick<HTMLTextAreaElement, 'scrollTop'>;
 }
 
 /** Only explicit, committed navigation parks a draft. First-send ID assignment
  * and repository refreshes must leave the live editor with its owner. */
-export function createConversationDrafts({ state, editor, getVerificationTarget, restoreFundSkill, resizeInput, input }: DraftPorts) {
-  function capture() {
+export function createConversationDrafts({ state, editor, getVerificationTarget, getFundWorkflow, restoreFundSkill, resizeInput, input }: DraftPorts) {
+  function capture(restored: State['webpageSelection']) {
     const quote = state.pageSelection?.source === 'conversation' ? state.pageSelection : null;
-    const restored = state.restoredWebSelection ? state.webpageSelection : null;
-    if (!editor.getValue() && !state.attachments.length && !quote && !restored && !state.videoDraft) return null;
     return {
       text: editor.snapshot(), image: editor.enabled, video: state.videoDraft,
       source: state.draftSource, direct: state.directModelRequest, command: state.rewoundCommand,
       target: state.draftPageTarget, attachments: state.attachments.slice(), quote, restored,
-      fundSkill: state.fundSkillId, verification: getVerificationTarget(),
+      fundSkill: state.fundSkillId, workflow: getFundWorkflow(), verification: getVerificationTarget(),
     };
   }
-  type Draft = NonNullable<ReturnType<typeof capture>>;
+  type Draft = ReturnType<typeof capture>;
   const drafts = new Map<string, Draft>();
   // Empty temporary conversations do not have a history row. Offer their
   // unsent text in an empty new chat, only on explicit user action.
@@ -74,19 +74,48 @@ export function createConversationDrafts({ state, editor, getVerificationTarget,
     state.pageSelection = saved?.quote ?? state.webpageSelection;
     state.articleQuoteDraftOwnerId = saved?.quote ? state.conversation?.id : null;
     if (saved) state.contextUsageScope = 'preview';
-    restoreFundSkill(saved?.fundSkill ?? '', saved?.verification ?? null);
+    restoreFundSkill(saved?.fundSkill ?? '', saved?.verification ?? null, saved?.workflow ?? '');
     resizeInput();
     input.scrollTop = saved?.text.scrollTop ?? 0;
   }
 
   function leave() {
     const previous = state.conversation;
-    const current = capture();
+    const restored = state.restoredWebSelection ? state.webpageSelection : null;
+    const current = editor.getValue() || state.attachments.length || state.pageSelection?.source === 'conversation'
+      || restored || state.videoDraft ? capture(restored) : null;
     if (previous?.id && (previous.messages.length || previous.storage !== 'temporary')) {
       if (current) drafts.set(previous.id, current);
       else drafts.delete(previous.id);
     } else if (current) pending().push(current);
     apply();
+  }
+
+  function hasContent() {
+    return Boolean(editor.getValue() || state.attachments.length || state.pageSelection || state.webpageSelection
+      || state.videoDraft || state.rewoundCommand || state.fundSkillId);
+  }
+
+  // A deliberate clear also dismisses live selections. Keep the snapshot only
+  // in the existing undo action, never in the list of resumable drafts.
+  function clear() {
+    const web = state.pageSelection?.source === 'conversation' ? state.webpageSelection : state.pageSelection ?? state.webpageSelection;
+    const saved = capture(web);
+    if (web) state.suppressedWebSelection = web;
+    state.webpageSelection = null;
+    apply();
+    const owner = state.conversation?.id;
+    const revision = state.draftRevision;
+    const valid = () => state.conversation?.id === owner && state.draftRevision === revision && !hasContent();
+    return {
+      valid,
+      restore() {
+        if (!valid()) return false;
+        if (web) state.suppressedWebSelection = null;
+        apply(saved);
+        return true;
+      },
+    };
   }
 
   function enter() {
@@ -103,7 +132,7 @@ export function createConversationDrafts({ state, editor, getVerificationTarget,
   }
 
   return {
-    leave, enter, canResume,
+    leave, enter, canResume, hasContent, clear,
     resume() {
       if (!canResume()) return false;
       apply(pending().pop());

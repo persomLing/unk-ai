@@ -36,33 +36,9 @@ function safeLocation(raw?: string): string {
   } catch { return '未知页面'; }
 }
 
-function safeOrigin(raw?: string): string {
-  if (!raw) return '';
-  try { return new URL(raw).origin; }
-  catch { return ''; }
-}
-
-function isLikelyOAuthTab(
-  tab: chrome.tabs.Tab,
-  originTabId: number,
-  originWindowId: number | undefined,
-  targetOrigin: string,
-  existingIds?: Set<number>,
-): boolean {
-  if (tab.id === undefined || tab.id === originTabId) return false;
-  if (tab.openerTabId === originTabId) return true;
-  if (!existingIds || existingIds.has(tab.id)) return false;
-  const candidateUrl = tab.pendingUrl || tab.url || '';
-  if (originWindowId !== undefined && tab.windowId === originWindowId) {
-    if (!candidateUrl || candidateUrl === 'about:blank') return true;
-  }
-  const origin = safeOrigin(candidateUrl);
-  if (!origin) return false;
-  if (origin === targetOrigin) return true;
-  try {
-    const host = new URL(origin).hostname;
-    return host === 'github.com' || host.endsWith('.github.com');
-  } catch { return false; }
+// Same origin, window or return URL alone cannot identify a task's popup.
+function isLoginChild(tab: chrome.tabs.Tab, opener: number, existing?: Set<number>) {
+  return tab.id !== undefined && tab.id !== opener && tab.openerTabId === opener && !existing?.has(tab.id);
 }
 
 export interface ReplayOutcome {
@@ -82,11 +58,22 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
   const retiredPages: Page[] = [];
   const openedTabIds = new Set<number>();
   let priorTabId: number | undefined;
+  let priorWindowId: number | undefined;
+  let focusReleased = false;
   const wait = async <T>(fn: () => Promise<T>, timeoutMs = 8000) => {
     signal.throwIfAborted();
     const result = await awaitWithTimeout(fn(), { signal, timeoutMs, message: '页面操作等待超时。' });
     signal.throwIfAborted();
     return result;
+  };
+  // Once the user has moved elsewhere, further steps must not take focus back.
+  const ownsFocus = async (expectedTabId?: number) => {
+    if (focusReleased) return false;
+    if (typeof chrome.tabs.query !== 'function') return true;
+    const tabs = await wait(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []));
+    const active = tabs.find(tab => tab.active)?.id;
+    if (active === undefined || (openedTabIds.size ? !openedTabIds.has(active) : active !== priorTabId)) focusReleased = true;
+    return !focusReleased && (expectedTabId === undefined || expectedTabId === active);
   };
   const sleep = () => wait(() => new Promise<void>(resolve => setTimeout(resolve, 300)));
   async function authority(url: string) {
@@ -114,15 +101,15 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
     do {
       if (returning && childIds && typeof chrome.tabs.query === 'function') {
         const opened = await wait(() => chrome.tabs.query({}).catch(() => []));
-        const targetOrigin = safeOrigin(page.url);
         for (const tab of opened) {
-          if (tab.id !== undefined && isLikelyOAuthTab(tab, page.tabId, page.windowId, targetOrigin, existingIds)) {
+          if (tab.id !== undefined && isLoginChild(tab, page.tabId, existingIds)) {
             childIds.add(tab.id);
           }
         }
       }
       const candidates = returning && childIds?.size ? [page.tabId, ...childIds] : [page.tabId];
       const seen: string[] = [];
+      let matched: number | undefined;
       for (const tabId of candidates) {
         const tab = await wait(() => chrome.tabs.get(tabId).catch(() => undefined));
         if (!tab) {
@@ -136,9 +123,11 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
         if (tab.url) seen.push(safeLocation(tab.url));
         if (tab.status === 'complete' && tab.url === page.url && !tab.pendingUrl) {
           assertPageTarget({ tabId, url: page.url }, tab);
-          return tabId;
+          if (matched !== undefined) throw new Error('发现多个登录返回页，请手动核对。');
+          matched = tabId;
         }
       }
+      if (matched !== undefined) return matched;
       if (seen.length) lastLocations = [...new Set(seen)].slice(0, 2).join('、');
       await sleep();
     } while (Date.now() < until);
@@ -154,7 +143,8 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
     if (typeof chrome.tabs.query === 'function') {
       const currentTabs = await wait(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []));
       const activeTab = currentTabs.find(t => t.active && t.id !== undefined);
-      if (activeTab?.id !== undefined) priorTabId = activeTab.id;
+      priorTabId = activeTab?.id;
+      priorWindowId = activeTab?.windowId;
     }
     let reward = false;
     for (const [index, step] of flow.steps.entries()) {
@@ -164,15 +154,25 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       if (settings.strictMode && (plan || flow.steps.some(s => 'control' in s)))
         throw new Error('严格模式需要逐步确认，无法自动操作控件。');
       if (step.kind === 'open') {
-        // Both manual and scheduled runs open normal foreground tabs so pages
-        // render without background throttling; opened tabs are closed on done.
+        const active = await ownsFocus();
         let tab: chrome.tabs.Tab | undefined;
         try {
-          tab = await wait(() => chrome.tabs.create({ active: true, url: step.url }));
-        } catch {
-          if (typeof chrome.windows?.create === 'function') {
-            const win = await wait(() => chrome.windows.create({ url: step.url, focused: true, type: 'normal' }));
+          tab = await wait(() => chrome.tabs.create({ active, url: step.url }));
+        } catch (error) {
+          signal.throwIfAborted();
+          // A late receipt may still create a tab. Never open the same URL twice.
+          if ((error as Error).name === 'TimeoutError') {
+            executing = true;
+            throw new Error('新建标签页超时，请先核对浏览器中是否已打开任务页。');
+          }
+          if (typeof chrome.windows?.create !== 'function') throw error;
+          const focused = active && await ownsFocus();
+          try {
+            const win = await wait(() => chrome.windows.create({ url: step.url, focused, type: 'normal' }));
             tab = win?.tabs?.[0];
+          } catch (windowError) {
+            if ((windowError as Error).name === 'TimeoutError') executing = true;
+            throw windowError;
           }
         }
         if (tab?.id === undefined) throw new Error('无法新建任务标签页。');
@@ -185,7 +185,7 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       const page = pages.get(step.page)!;
       if (step.kind !== 'open' && typeof chrome.tabs.update === 'function') {
         const currentTab = await wait(() => chrome.tabs.get(page.tabId).catch(() => undefined));
-        if (currentTab && !currentTab.active) {
+        if (currentTab && !currentTab.active && await ownsFocus()) {
           await wait(() => chrome.tabs.update(page.tabId, { active: true }).catch(() => undefined));
         }
       }
@@ -442,18 +442,16 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
         await checkTab(page);
         const actionSequence = Math.max(run.step, (page.lastActionSeq || 0) + 1);
         page.lastActionSeq = actionSequence;
-        executing = true;
         const actionId = page.taskId + ':' + actionSequence;
         const originTabId = page.tabId;
-        const originWindowId = page.windowId;
         const spawned = new Set<number>();
         const existingTabIds = new Set<number>();
         if (github && plan && typeof chrome.tabs.query === 'function') {
-          const currentTabs = await wait(() => chrome.tabs.query({}).catch(() => []));
+          const currentTabs = await wait(() => chrome.tabs.query({}));
           for (const item of currentTabs) if (item.id !== undefined) existingTabIds.add(item.id);
         }
         const onCreated = (tab: chrome.tabs.Tab) => {
-          if (tab.id !== undefined && plan && isLikelyOAuthTab(tab, originTabId, originWindowId, plan.origin, github ? existingTabIds : undefined)) {
+          if (tab.id !== undefined && isLoginChild(tab, originTabId, existingTabIds)) {
             spawned.add(tab.id);
           }
         };
@@ -461,6 +459,7 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
           chrome.tabs.onCreated?.addListener(onCreated);
         }
         try {
+          executing = true;
           const actResult = await sendAgent(page, 'AGENT_ACT', { action, args, snapshotId, actionId, actionSequence,
             ...(approvedContinue ? { approval: { confirmed:true, actionId }, cdpClick: true } : {}) });
           if (actResult.error || actResult.ok === false || actResult.ok !== true) {
@@ -481,11 +480,12 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
             // No script, scan or action on intermediate OAuth pages. Bind a new
             // document only once the original tab or its spawned OAuth tab has
             // reached the approved full URL.
+            const loginPage = { ...page };
             page.url = github ? plan.returnUrl : plan.loginUrl;
             page.documentId = undefined;
             const landedTabId = await checkTab(page, true, github, github ? spawned : undefined, github ? existingTabIds : undefined);
             if (github && landedTabId !== page.tabId) {
-              retiredPages.push({ ...page, url: plan.loginUrl });
+              retiredPages.push(loginPage);
               const landedTab = await wait(() => chrome.tabs.get(landedTabId).catch(() => undefined));
               page.tabId = landedTabId;
               page.windowId = landedTab?.windowId;
@@ -566,31 +566,30 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       await awaitWithTimeout(dispatch({ type: 'AGENT_CANCEL', tabId: page.tabId, taskId: page.taskId }), { timeoutMs: 3000 }).catch(() => {});
       if (signal.aborted || run.status !== 'done') return;
       try {
-        const tab = await wait(() => chrome.tabs.get(page.tabId));
-        if (tab.pinned || tab.pendingUrl || tab.url !== page.url) return;
-        const [doc] = await wait(() => chrome.scripting.executeScript({ target: { tabId: page.tabId }, func: () => location.href }));
-        if (doc?.documentId === page.documentId && doc?.result === page.url) await wait(() => chrome.tabs.remove(page.tabId));
-      } catch { /* Leave a changed or inaccessible tab alone. */ }
-    };
-    const releaseRetired = async (page: Page) => {
-      await awaitWithTimeout(dispatch({ type: 'AGENT_CANCEL', tabId: page.tabId, taskId: page.taskId }), { timeoutMs: 3000 }).catch(() => {});
-      if (signal.aborted || run.status !== 'done') return;
-      try {
-        const tab = await wait(() => chrome.tabs.get(page.tabId));
-        if (tab.pinned || tab.pendingUrl) return;
-        const tabOrigin = safeOrigin(tab.url);
-        const pageOrigin = safeOrigin(page.url);
-        if (tabOrigin && pageOrigin && tabOrigin === pageOrigin) {
-          await wait(() => chrome.tabs.remove(page.tabId));
+        if (!page.documentId || !openedTabIds.has(page.tabId)) return;
+        const verifiedTab = async () => {
+          const tab = await wait(() => chrome.tabs.get(page.tabId));
+          if (tab.pinned || tab.pendingUrl || tab.url !== page.url || tab.windowId !== page.windowId) return;
+          const [doc] = await wait(() => chrome.scripting.executeScript({ target: { tabId: page.tabId }, func: () => location.href }));
+          return doc?.documentId === page.documentId && doc?.result === page.url ? tab : undefined;
+        };
+        const tab = await verifiedTab();
+        if (!tab) return;
+        // Restoring focus can itself trigger navigation. Recheck the document
+        // as well as the tab before removing it.
+        if (tab.active && priorTabId !== undefined && priorWindowId === tab.windowId
+          && !openedTabIds.has(priorTabId) && typeof chrome.tabs.update === 'function') {
+          const previous = priorTabId;
+          if (await ownsFocus(page.tabId) && priorTabId === previous) {
+            priorTabId = undefined;
+            await wait(() => chrome.tabs.update(previous, { active: true })).catch(() => {});
+          }
+          if (!await verifiedTab()) return;
         }
+        await wait(() => chrome.tabs.remove(page.tabId));
       } catch { /* Leave a changed or inaccessible tab alone. */ }
     };
-    await Promise.all([...pages.values()].map(release));
-    await Promise.all(retiredPages.map(releaseRetired));
-    if (!signal.aborted && run.status === 'done' && priorTabId !== undefined && !openedTabIds.has(priorTabId)
-      && typeof chrome.tabs.update === 'function') {
-      await wait(() => chrome.tabs.update(priorTabId!, { active: true })).catch(() => {});
-    }
+    await Promise.all([...pages.values(), ...retiredPages].map(release));
   }
   return { remappedSteps };
 }

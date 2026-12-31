@@ -27,6 +27,7 @@ interface MessageContentOptions {
 }
 
 interface MessageViewOptions extends Pick<MessageContentOptions, 'textOnly' | 'citationContext' | 'hasImageModel' | 'pluginReplyId'> {
+  previewDocuments?: boolean;
   allowEdit?: boolean;
   bodyContent?: string;
   showSuggestions?: boolean;
@@ -318,7 +319,7 @@ function messageOperation(message: RenderedMessage) {
     iconName: 'sparkles', text: image.prompt };
 }
 
-function userMessageMarkup(message: RenderedMessage) {
+function userMessageMarkup(message: RenderedMessage, { previewDocuments = false }: MessageViewOptions = {}) {
   const files = Array.isArray(message.attachments) ? message.attachments : [];
   const visibleFiles = visibleUserAttachments(files);
   const images = map(filter(visibleFiles, (item) =>
@@ -328,6 +329,9 @@ function userMessageMarkup(message: RenderedMessage) {
   const names = map(visibleFiles.filter(item => item.type !== 'skill'), (item) => {
     const range = item.type === 'document' ? sourceRangeLabel(item.sourceRange) : '';
     const label = [videoAttachmentName(item), range].filter(Boolean).join(' · ');
+    if (previewDocuments && item.type === 'document' && item.text) {
+      return `<button type="button" class="message-file" data-preview-document="${escapeHtml(item.id)}" aria-label="预览文件 ${escapeHtml(item.name)}" aria-haspopup="dialog">${icon('file')}<span>${escapeHtml(label)}</span></button>`;
+    }
     return `<span class="message-file">${icon(item.type === 'image' ? 'image' : 'file')}<span>${escapeHtml(label)}</span></span>`;
   })
     .join('');
@@ -548,7 +552,7 @@ export function createReplyClock({ root, getConversation, getRun, isVisible = ()
 
 export function messageMarkup(message: RenderedMessage, options: MessageViewOptions = {}) {
   return message?.role === 'user'
-    ? userMessageMarkup(message)
+    ? userMessageMarkup(message, options)
     : `<article class="message assistant-message" data-message-id="${message.id}" data-response-status="${message.status || 'complete'}"${message.fundMode ? ' data-fund-mode="true"' : ''}>${Object.values(assistantParts(message, options)).join('')}</article>`;
 }
 
@@ -597,7 +601,7 @@ export function paintConversationMessage(article: HTMLElement, message: Rendered
   const previous = articlePaints.get(article);
   article.dataset.messageId = message.id;
   if (message.role === 'user') {
-    const markup = userMessageMarkup(message);
+    const markup = userMessageMarkup(message, options);
     if (markup !== previous?.markup) {
       const next = nodeFromMarkup(article.ownerDocument, markup);
       article.className = next!.className;

@@ -21,6 +21,7 @@ interface DiagnosticsCoverage {
   droppedScope: string; totalDayEvents?: number; recordingStartedAt?: string | null;
   firstEventAt?: string | null; lastEventAt?: string | null; matchedEvents?: number;
   associationsTruncated?: boolean;
+  hasGlobalDrops?: boolean;
 }
 
 import { getConversationDirectoryHandle } from './local-directory.ts';
@@ -384,10 +385,13 @@ export function createDiagnosticLogService(options: DiagnosticLogOptions = {}) {
     coverage.matchedEvents = matched.length;
     const status = await getDiagnosticStatus();
     coverage.associationsTruncated = Boolean(status.dropped.associations);
-    if (!status.available || status.dropped.overflow || status.dropped.unavailable || coverage.associationsTruncated) coverage.partial = true;
-    if (status.dropped.overflow) coverage.reasons.push('buffer-overflow');
-    if (status.dropped.unavailable || !status.available) coverage.reasons.push('buffer-unavailable');
-    if (coverage.associationsTruncated) coverage.reasons.push('association-limit');
+    // The counters cover all dates and conversations. Only observed collection
+    // failures establish a gap in the selected scope.
+    coverage.hasGlobalDrops = Object.values(status.dropped).some(count => count > 0);
+    if (!status.available) {
+      coverage.partial = true;
+      coverage.reasons.push('buffer-unavailable');
+    }
     coverage.reasons = [...new Set(coverage.reasons)];
     return {
       format: DIAGNOSTIC_BUNDLE_FORMAT, version: DIAGNOSTIC_VERSION, appVersion: appVersion(), date: selectedDate,

@@ -9,6 +9,7 @@ type VideoDraftPlan = { parts: number[]; explicitUrl: boolean; pillHint: string 
   | { ok: true; warning: false; mode: 'single' | 'merge' | 'queue'; explicitParts: boolean; items: DraftItem[] }
 );
 
+import { videoInputLinks, withoutVideoLink } from '../../../utils/video-source-text.ts';
 import { hasVideoTranscript, parseVideoUrl, videoPageUrl, videoTarget } from './video-request.ts';
 
 export const VIDEO_MULTI_MERGE_LIMIT = 5;
@@ -17,10 +18,14 @@ const VIDEO_NOTES_DEFAULT_TEXT = '整理当前视频的笔记';
 const MAX_SAFE_PART = 99999;
 const MAX_EXPAND_PARTS = 50;
 
-const BILIBILI_URL_RE = /https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/(?:BV[a-zA-Z0-9]{10}|av[1-9]\d*)(?:\/?(?:\?[^\s)）\]】"'<>]*)?)?/i;
-const YOUTUBE_URL_RE = /https?:\/\/(?:(?:(?:www|m)\.)?youtube\.com|youtu\.be)\/[^\s)）\]】"'<>，。；！？、]*/i;
 const QUEUE_INTENT_RE = /(?:依次|逐集|逐节|逐个|分集|分别|各自|每集(?:单独|分别|各)?|一集一集|挨个|按顺序(?:整理|总结|生成|分别)?|分别整理|分别总结|单独整理|单独总结)/;
-const NON_EPISODE_UNIT_SUFFIX = String.raw`(?!\s*(?:分钟|分(?!集)|秒|小时|时|字|个|条|点|句|步|行|天|年|月|日|%|％|元|块)|\.\d)`;
+const NON_EPISODE_UNIT = String.raw`(?:分钟|分(?!集)|秒|小时|时|段|页|章|部分|小节|字|个|条|点|句|步|行|天|年|月|日|%|％|元|块)`;
+const NON_EPISODE_UNIT_SUFFIX = String.raw`(?!\s*${NON_EPISODE_UNIT}|\.\d)`;
+// Mask the whole phrase so a later single-episode match cannot take the
+// leading ordinal from “第1到第3页”.
+const NON_EPISODE_RANGE = new RegExp(
+  String.raw`(?:第\s*)?\d{1,5}\s*(?:-|~|～|—|–|到|至)\s*(?:第\s*)?\d{1,5}\s*${NON_EPISODE_UNIT}`, 'g',
+);
 const RANGE_RE = new RegExp(
   String.raw`(?<![\d.-])(?:第\s*|p\s*)?(\d{1,5})(?!\d)(?:\s*(?:集|节|讲|课|期|p))?\s*(?:-|~|～|—|–|到|至)\s*(?:第\s*|p\s*)?(\d{1,5})(?!\d)(?:\s*(?:集|节|讲|课|期))?${NON_EPISODE_UNIT_SUFFIX}(?!\s*[-./]\s*\d)`,
   'gi',
@@ -54,7 +59,7 @@ export function formatPartRange(parts: readonly number[] | null | undefined) {
 
 function normalizedUrl(raw: unknown) {
   const cleaned = String(raw || '').trim().replace(/[.,;!?，。；！？、]+$/, '');
-  return cleaned.startsWith('http://') ? 'https://' + cleaned.slice(7) : cleaned;
+  return 'https://' + cleaned.replace(/^https?:\/\//i, '');
 }
 
 function canonicalVideoUrl(parsed: ParsedVideo, part: number) {
@@ -68,7 +73,7 @@ function maskSpan(text: string, start: number, length: number) {
 }
 
 function parseEpisodeSpecs(text: string) {
-  let working = String(text || '');
+  let working = String(text || '').replace(NON_EPISODE_RANGE, ' ').replace(/\b\d{1,2}[:：]\d{2}(?:[:：]\d{2})?\b/g, ' ');
   const parts = new Set<number>();
   let invertedRange = false;
   let overflowCount = 0;
@@ -152,7 +157,7 @@ export function isSplitVideoQueueItem(message: Pick<Message, 'content' | 'displa
 export function editableVideoDraft(message: Pick<Message, 'content' | 'displayContent'>, request: VideoRequest | undefined,
   attachments: readonly Attachment[] | undefined) {
   if (!request?.target || request.rejectionReason || hasVideoTranscript(attachments)) return null;
-  if (request.youtubeHost && YOUTUBE_URL_RE.test(message.displayContent || '')) {
+  if (request.youtubeHost && videoInputLinks(message.displayContent || '').length) {
     return { target: structuredClone(request.youtubeHost), illustration: request.illustration };
   }
   return {
@@ -167,23 +172,25 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
   splitQueueItem = false }: DraftOptions = {}): VideoDraftPlan {
   const raw = String(text ?? '');
   const trimmed = raw.trim();
-  const youtubeLinks = [...raw.matchAll(new RegExp(YOUTUBE_URL_RE, 'gi'))];
-  const biliLink = raw.match(BILIBILI_URL_RE);
-  if (youtubeLinks.length > 1 || (youtubeLinks.length && biliLink)) {
+  const links = videoInputLinks(raw);
+  if (links.length > 1) {
     return { ok: false, warning: true, mode: 'merge', parts: [], explicitUrl: true,
       fallbackTarget: baseTarget, pillHint: '请保留一个视频链接',
-      rejectionReason: 'YouTube 笔记每次整理一个视频，请分别发送链接。' };
+      rejectionReason: '视频笔记每次整理一个视频，请分别发送链接。' };
   }
-  const urlMatch = youtubeLinks[0] || biliLink;
+  const urlMatch = links[0];
+  if (urlMatch && /^(?:https?:\/\/)?(?:www\.)?b23\.tv\//i.test(urlMatch[0])) {
+    return { ok: false, warning: true, mode: 'merge', parts: [], explicitUrl: true,
+      fallbackTarget: baseTarget, pillHint: '请粘贴完整的 B 站视频链接',
+      rejectionReason: '请打开 b23.tv 短链接后复制完整的视频地址，再整理笔记。' };
+  }
   const explicitUrl = urlMatch ? normalizedUrl(urlMatch[0]) : '';
   const explicitParsed = explicitUrl ? parseVideoUrl(explicitUrl) : null;
   const baseUrl = String(baseTarget?.url || '');
   const baseParsed = baseUrl ? parseVideoUrl(baseUrl) : null;
   const parsedVideo = explicitUrl ? explicitParsed : baseParsed;
 
-  const textWithoutUrl = urlMatch
-    ? (raw.slice(0, urlMatch.index) + ' ' + raw.slice(urlMatch.index! + urlMatch[0].length)).trim()
-    : trimmed;
+  const textWithoutUrl = withoutVideoLink(raw, urlMatch);
 
   const queueTitle = splitQueueItem ? queueItemTitle(trimmed) : null;
   const episodeSpec = queueTitle ? `P${queueTitle.part}` : textWithoutUrl;
@@ -303,7 +310,7 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
       explicitUrl: Boolean(explicitParsed),
       pillHint,
       items: [{
-        text: queueTitle ? queueItemQuestion(part, queueTitle.note) : trimmed || VIDEO_NOTES_DEFAULT_TEXT,
+        text: queueTitle ? queueItemQuestion(part, queueTitle.note) : textWithoutUrl || VIDEO_NOTES_DEFAULT_TEXT,
         displayContent,
         pageCommand: {
           kind: 'video-notes',
@@ -329,7 +336,7 @@ export function parseVideoDraftIntent(text: unknown, { baseTarget = null, illust
       explicitUrl: Boolean(explicitParsed),
       pillHint: `${videoTag}${rangeLabel}${mergeIllustSuffix} · 合并整理（${parts.length}/${VIDEO_MULTI_MERGE_LIMIT}集）`,
       items: [{
-        text: trimmed || `整理 ${rangeLabel} 视频笔记`,
+        text: textWithoutUrl || `整理 ${rangeLabel} 视频笔记`,
         displayContent,
         pageCommand: {
           kind: 'video-notes',

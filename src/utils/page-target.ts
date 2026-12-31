@@ -69,12 +69,11 @@ export function assertPageTarget<T extends PageIdentity = PageIdentity>(expected
   const normalizedUrl = (value: string | undefined) => {
     try { return new URL(value!).href; } catch { return String(value || ''); }
   };
-  if ((target.tabId !== undefined && observed.tabId !== target.tabId)
-    || (target.documentId && observed.documentId !== target.documentId)
-    || (target.expectedUrl && normalizedUrl(observed.expectedUrl) !== normalizedUrl(target.expectedUrl))) {
-    const error = new Error('页面在读取过程中发生了变化，请重新读取后再试。') as Error & { code: 'PAGE_CHANGED' };
-    error.code = 'PAGE_CHANGED';
-    throw error;
+  const reason = target.tabId !== undefined && observed.tabId !== target.tabId ? 'tab-changed'
+    : target.documentId && observed.documentId !== target.documentId ? 'document-changed'
+    : target.expectedUrl && normalizedUrl(observed.expectedUrl) !== normalizedUrl(target.expectedUrl) ? 'url-changed' : '';
+  if (reason) {
+    throw Object.assign(new Error('页面在读取过程中发生了变化，请重新读取后再试。'), { code: 'PAGE_CHANGED', reason });
   }
   return actual;
 }

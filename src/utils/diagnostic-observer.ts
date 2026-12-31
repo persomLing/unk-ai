@@ -1,5 +1,6 @@
 import type { Conversation, Message, TurnRef } from '../types/domain.ts';
 import type { DiagnosticContext, DiagnosticData, DiagnosticErrorDetails, DiagnosticInput } from './diagnostic-schema.ts';
+import { PAGE_CHANGE_REASONS } from './diagnostic-schema.ts';
 
 type DiagnosticRecorder = ((event: DiagnosticInput) => unknown) | null | undefined;
 interface DiagnosticFailureInput { name?: string; message?: unknown; code?: string; reason?: string; httpStatus?: number; status?: number }
@@ -50,6 +51,12 @@ export function diagnosticFailure(error: DiagnosticFailureInput | null | undefin
     VIDEO_CAPTURE_BLOCKED: 'capture-blocked', VIDEO_PLAYER_NOT_READY: 'not-ready',
     VIDEO_PLAYER_IDENTITY_UNAVAILABLE: 'identity-unavailable', VIDEO_NAVIGATION_UNCERTAIN: 'uncertain',
     VIDEO_PAGE_REQUIRED: 'page-required', VIDEO_NAVIGATION_BUSY: 'busy',
+    VIDEO_LOGIN_REQUIRED: 'permission-denied', VIDEO_ACCESS_DENIED: 'permission-denied',
+    VIDEO_RATE_LIMITED: 'rate-limit', VIDEO_HTTP_ERROR: 'http-error', VIDEO_API_INVALID: 'invalid-data',
+    VIDEO_PART_MISSING: 'unavailable', VIDEO_TARGET_INVALID: 'invalid-data', VIDEO_REQUEST_INVALID: 'invalid-data',
+    VIDEO_READER_UNAVAILABLE: 'unavailable', VIDEO_READING_FAILED: 'unavailable', VIDEO_SESSION_CLOSED: 'closed',
+    VIDEO_CONNECTION_CLOSED: 'background-unreachable', VIDEO_INPUT_BUDGET: 'overflow',
+    VIDEO_REDIRECT_DENIED: 'safety-blocked', VIDEO_SUBTITLE_URL_DENIED: 'safety-blocked',
     VIDEO_SCAN_HOST_LOST: 'page-changed', VIDEO_STILL_TIMEOUT: 'timeout', VIDEO_SCAN_INVALID: 'invalid-data',
     VIDEO_DECODE_UNSUPPORTED: 'unsupported', VIDEO_STREAM_UNAVAILABLE: 'unavailable',
     VIDEO_MEDIA_INACCESSIBLE: 'capture-blocked', VIDEO_SCAN_ACCESS_DENIED: 'permission-denied',
@@ -87,6 +94,7 @@ export function diagnosticFailure(error: DiagnosticFailureInput | null | undefin
   const code = typeof error?.code === 'string' && Object.hasOwn(causes, error.code) ? error.code : null;
   const message = String(error?.message || '');
   let reason = code ? causes[code]! : 'unknown';
+  if (code === 'PAGE_CHANGED' && error?.reason && PAGE_CHANGE_REASONS.has(error.reason)) reason = error.reason;
   if (code === 'ERR_DIAGNOSTIC_PERMISSION' && error!.reason === 'permission-prompt') reason = 'permission-prompt';
   else if (code === 'ERR_DIAGNOSTIC_DATABASE' && error!.reason === 'storage-failed') reason = 'storage-failed';
   if (!code) {

@@ -33,6 +33,13 @@ import { commitLocalConversation, loadConversation as loadStoredConversation } f
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { normalizeConversationSelection, shouldReleaseSelection } from '../../../utils/selection.ts';
 import { directImageForMessage } from '../../../utils/image-generation-command.ts';
+import { safeAttachmentDataUrl } from '../../../utils/attachments.ts';
+import { ATTACHMENT_LIMIT, mergeAttachments } from '../attachments/attachments-slot.ts';
+import { composerFileKind, prepareComposerFile } from '../attachments/prepare-composer-file.ts';
+import { MAX_VISUAL_ATTACHMENTS } from '../../../utils/context.ts';
+import { createVisualPreparation } from '../visual-context/manual-visual-capture.ts';
+
+const visionRequired = '主窗口当前模型不支持视觉，请在主窗口切换到视觉模型后再试。';
 
 const copy = <Value>(value: Value | null | undefined): Value | null => value == null ? null : structuredClone(value);
 const timestamp = () => new Date().toISOString();
@@ -130,7 +137,6 @@ export function createSelectionChatRuntime({ selection, getConfig = () => null, 
     fixedProfile = copy(getProfile());
     if (fixedProfile) {
       delete fixedProfile.imageProfile;
-      fixedProfile.supportsVision = false;
       fixedProfile.webSearchEnabled = false;
       fixedProfile.webFetchEnabled = false;
     }
@@ -138,7 +144,63 @@ export function createSelectionChatRuntime({ selection, getConfig = () => null, 
     state.selectedEffort = fixedProfile?.reasoningEffort || 'default';
   }
   function isBusy() {
-    return transferring || commandPending || Boolean(state.generatingId || state.isSubmitting || state.compressing || application.runner.active());
+    return transferring || commandPending || Boolean(state.preparingAttachments || state.generatingId || state.isSubmitting || state.compressing || application.runner.active());
+  }
+  const preparation = createVisualPreparation({
+    getOwner: () => [state.conversation.id, closed],
+    onBusy: busy => { state.preparingAttachments = busy; emit({ type: 'composer' }); },
+  });
+  function canAddImages() {
+    if (closed || isBusy()) return false;
+    if (getProfile()?.supportsVision) return true;
+    emit({ type: 'notice', kind: 'error', message: visionRequired });
+    return false;
+  }
+  async function addFiles(files: File[]) {
+    if (!files.length || closed || isBusy()) return;
+    const operation = preparation.start();
+    try {
+      for (const file of files) {
+        operation.check();
+        if (state.attachments.length >= ATTACHMENT_LIMIT) {
+          emit({ type: 'notice', message: `每次追问最多添加 ${ATTACHMENT_LIMIT} 个附件。` });
+          break;
+        }
+        try {
+          const kind = composerFileKind(file);
+          if (kind === 'image') {
+            if (!getProfile()?.supportsVision) throw new Error(visionRequired);
+            if (state.attachments.filter(item => item.type === 'image').length >= MAX_VISUAL_ATTACHMENTS) {
+              emit({ type: 'notice', message: `每次追问最多添加 ${MAX_VISUAL_ATTACHMENTS} 张图片。` });
+              continue;
+            }
+          }
+          const attachment = await prepareComposerFile(file, kind, operation);
+          operation.check();
+          if (!attachment) continue;
+          if (attachment.type === 'image') {
+            if (!getProfile()?.supportsVision) throw new Error(visionRequired);
+            if (!safeAttachmentDataUrl(attachment.dataUrl)) throw new Error('请选择 PNG、JPG、WebP 或 GIF 图片。');
+            if (state.attachments.some(item => item.type === 'image' && item.dataUrl === attachment.dataUrl)) {
+              emit({ type: 'notice', message: '这张图片已经添加。' });
+              continue;
+            }
+            state.attachments = [...state.attachments, attachment];
+          } else {
+            const next = mergeAttachments(state.attachments, [attachment]);
+            if (next.length === state.attachments.length) {
+              emit({ type: 'notice', message: `“${attachment.name}”已经添加。` });
+              continue;
+            }
+            state.attachments = next;
+          }
+          emit({ type: 'attachments' });
+        } catch (error) {
+          if (operation.signal.aborted) return;
+          emit({ type: 'notice', kind: 'error', message: (error as Error).message || `无法读取 ${file.name}。` });
+        }
+      }
+    } finally { operation.finish(); }
   }
   function getSelection() { return copy(pendingSelection); }
   function setSelection(value: SelectionInput) {
@@ -155,13 +217,17 @@ export function createSelectionChatRuntime({ selection, getConfig = () => null, 
     emit({ type: 'selection-updated', selection: getSelection(), pending });
     return { accepted: true as const, pending, selection: getSelection() };
   }
-  async function command(operation: () => Promise<unknown>, kind: "send" | "retry") {
+  async function command(operation: () => Promise<unknown>, kind: "send" | "retry", requiresVision: boolean) {
     if (closed || isBusy()) return false;
     commandPending = true;
     const currentCommand = { kind, revision: selectionRevision, selection: getSelection() };
     activeCommand = currentCommand;
     try {
       captureConfiguration();
+      if (requiresVision && !fixedProfile?.supportsVision) {
+        emit({ type: 'notice', kind: 'error', message: visionRequired });
+        return false;
+      }
       if (kind === 'send') state.pageSelection = copy(currentCommand.selection);
       await operation();
       return !closed;
@@ -179,21 +245,28 @@ export function createSelectionChatRuntime({ selection, getConfig = () => null, 
   }
   function send(text = state.draft) {
     const submitted = String(text || '').trim();
-    if (!submitted || closed || isBusy()) return Promise.resolve(false);
+    const hasImages = state.attachments.some(item => item.type === 'image');
+    if ((!submitted && !state.attachments.length) || closed || isBusy()) return Promise.resolve(false);
     if (directImageForMessage({ content: submitted })) {
-      emit({ type: 'notice', message: '追问窗口仅支持文字对话。可在主对话中使用生图。' });
+      emit({ type: 'notice', message: '请在主窗口使用生图功能。' });
       return Promise.resolve(false);
     }
     return command(() => application.conversations.sendMessage(submitted, {
       pageContextEnabled: false, agentTask: false, directModelRequest: true,
       pageTargetPromise: Promise.resolve(null),
-    }), 'send');
+    }), 'send', hasImages);
   }
   function retry(assistantId: string) {
-    return command(() => application.conversations.regenerate(assistantId), 'retry');
+    const messages = state.conversation.messages;
+    const index = messages.findIndex(item => item.role === 'assistant' && item.id === assistantId);
+    if (index < 0) return Promise.resolve(false);
+    const question = messages.slice(0, index).findLast(item => item.role === 'user');
+    return command(() => application.conversations.regenerate(assistantId), 'retry',
+      Boolean(question?.attachments?.some(item => item.type === 'image')));
   }
   function stop() {
     if (closed) return false;
+    if (state.preparingAttachments) { preparation.cancel(); return true; }
     state.messageQueue = [];
     const stopped = application.conversations.stopActiveReply();
     emit({ type: 'composer' });
@@ -254,6 +327,7 @@ export function createSelectionChatRuntime({ selection, getConfig = () => null, 
     }
   }
   return Object.freeze({ state, application, send, stop, retry, isBusy, getSelection, setSelection,
+    canAddImages, addFiles, cancelFiles: preparation.cancel,
     close, dispose: close, flush, takeConversation,
     subscribe(listener: (event: SelectionChatEvent) => void) { if (closed) return () => {}; listeners.add(listener); return () => listeners.delete(listener); } });
 }

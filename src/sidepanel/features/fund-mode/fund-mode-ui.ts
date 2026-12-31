@@ -1849,6 +1849,7 @@ export function createFundModeController({
     hasApiKey: () => hasFundModeApiKey(config),
     getConfig: () => config,
     getSkillId: () => activeSkillId,
+    getWorkflowId: () => activeWorkflowId,
     setSkill,
     fillQuickDraft,
     setActive,

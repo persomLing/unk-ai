@@ -1,6 +1,6 @@
 import type { ConversationState, SubmissionOptions } from '../../../app/conversation-service.ts';
 import type { Selection } from '../../../utils/selection.ts';
-import type { VideoIllustrationMode, VideoRequest } from '../video-notes/video-request.ts';
+import type { VideoIllustrationMode } from '../video-notes/video-request.ts';
 import type { ReadableTab } from '../page-reading/page-control-state.ts';
 import type { createPageQuestionChoice } from '../page-reading/page-question-choice.ts';
 
@@ -11,11 +11,9 @@ import { isReadablePageUrl } from '../page-reading/page-control-state.ts';
 import { needsPageQuestionChoice } from '../page-reading/page-question-choice.ts';
 import { parseVideoUrl } from '../video-notes/video-request.ts';
 import { parseVideoDraftIntent } from '../video-notes/video-draft-plan.ts';
-import { VIDEO_NOTES_LABEL } from '../video-notes/video-notes-command.ts';
 import { normalizeDraftSource } from '../welcome/draft-source.ts';
 
 export type VideoDraft = { target: ReadableTab | null; illustration: VideoIllustrationMode; explicitTarget?: true; splitQueueItem?: true };
-type RejectedVideoDraft = Extract<ReturnType<typeof parseVideoDraftIntent>, { ok: false }>;
 type ComposerSubmissionState = ConversationState & { videoDraft?: VideoDraft | null };
 type ComposerSubmissionPorts = {
   state: ComposerSubmissionState;
@@ -75,28 +73,11 @@ export function createComposerSubmission({ state, pastedText, summarizePage, get
         toast('请先选中原视频页面并开启页面读取，再使用视频笔记。');
         return;
       }
-      state.videoDraft = null;
-      pastedText.setValue('');
-      state.draft = '';
-      state.draftSource = null;
-      state.rewoundCommand = null;
-      pageQuestionChoice.clear();
-      resizeInput();
-      updateComposer();
       if (!plan.ok) {
-        return conversations.sendMessage(String(text ?? '').trim() || VIDEO_NOTES_LABEL, {
-          pageCommand: {
-            kind: 'video-notes',
-            version: 1,
-            ...((plan as RejectedVideoDraft).fallbackTarget ? { target: (plan as RejectedVideoDraft).fallbackTarget } : {}),
-            explicitTarget: true,
-            illustration: 'off',
-            rejectionReason: (plan as RejectedVideoDraft).rejectionReason,
-          } as VideoRequest,
-          commandId: makeId(),
-          fromComposerVideoMode: true,
-        });
+        toast(plan.rejectionReason, 'error');
+        return;
       }
+      let accepted = false;
       if (plan.items[0]?.pageCommand?.illustration === 'frame') {
         toast(parseVideoUrl(plan.items[0].pageCommand.target?.url)?.platform === 'youtube'
           ? '笔记完成后会在临时静音标签页截帧，可能留下 YouTube 观看记录。' : '笔记完成后会独立取帧，你可以继续观看。', 'info');
@@ -106,7 +87,23 @@ export function createComposerSubmission({ state, pastedText, summarizePage, get
         displayContent: plan.items[0]!.displayContent,
         commandId: makeId(),
         fromComposerVideoMode: true,
+        onDraftConsumed() {
+          if (state.videoDraft !== draftVideo) return;
+          accepted = true;
+          state.videoDraft = null;
+          pastedText.setValue('');
+          pageQuestionChoice.clear();
+        },
+        onDraftRestored() {
+          if (!accepted || state.videoDraft) return;
+          state.videoDraft = draftVideo;
+          pastedText.setValue(state.draft ?? '');
+          resizeInput();
+          updateComposer();
+        },
       });
+      // Admission is synchronous, including when another turn is active.
+      if (!accepted) return firstPromise;
       for (const item of plan.items.slice(1)) {
         void conversations.sendMessage(item.text, {
           pageCommand: item.pageCommand,

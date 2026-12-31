@@ -62,7 +62,7 @@ export type VideoPort<Response> = {
   disconnect(): void;
 };
 export type VideoPortConnector<Response> = (options: { name: string }) => VideoPort<Response>;
-export type VideoReply<Result> = { requestId?: string; error?: string; message?: string; result?: Result };
+export type VideoReply<Result> = { requestId?: string; error?: string; reason?: string; message?: string; result?: Result };
 export type VideoOwnerOptions = { signal?: AbortSignal; deadlineAt?: number; runId?: string; conversationId?: string; turnId?: string };
 type PageReference = YouTubeReference | { platform?: 'bilibili'; part: number; bvid?: string; aid?: number | null };
 type CaptionVideo = { platform?: VideoIdentity['platform']; title?: string; partTitle?: string; part: number; partCount?: number; parts?: number[] };
@@ -77,7 +77,8 @@ export const VIDEO_CONTEXT_MAX_CHARS = 100000;
 // Bound network stalls, not the video length. Metadata and subtitles are fetched sequentially.
 export const VIDEO_LIMITS = Object.freeze({ timeoutMs: 90000, requestMs: 30000,
   maxBytes: 2 * 1024 * 1024 }); // Metadata responses; subtitle bodies have no size gate.
-export const videoError = (code: string, message: string) => Object.assign(new Error(message), { code });
+export const videoError = (code: string, message: string, reason?: string) =>
+  Object.assign(new Error(message), { code, ...(reason ? { reason } : {}) });
 const invalid = () => videoError('VIDEO_DATA_INVALID', '视频字幕资料不完整或版本不支持，请回到原视频重新整理。');
 const integer = (value: number) => Number.isSafeInteger(value) && value > 0;
 const field = (value: unknown, length: number) => typeof value === 'string' ? value.trim().slice(0, length) : '';

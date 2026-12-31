@@ -7,6 +7,7 @@ type SelectionCapture = { selection?: Selection | null; root?: HTMLElement | nul
 import { CONVERSATION_SELECTION_LIMITS, normalizeConversationSelection,
   conversationSelectionContextForModel } from '../../../utils/selection.ts';
 import { articleTextForRange, articleTextSnapshot, isArticleDecoration } from './article-text.ts';
+import { articleCardAt, cardAnchor, cardTextSnapshot } from './article-card-text.ts';
 
 export const ARTICLE_SELECTION_LIMITS = CONVERSATION_SELECTION_LIMITS;
 export const normalizeArticleSelection = normalizeConversationSelection;
@@ -59,28 +60,34 @@ export function captureArticleSelection({ selection, root, conversation, now = (
     || !Array.isArray(conversation.messages)) return null;
   try {
     const range = selection.getRangeAt(0);
-    const body = elementFor(range.startContainer)?.closest?.('.message-content');
-    const endBody = elementFor(range.endContainer)?.closest?.('.message-content');
+    const start = elementFor(range.startContainer), end = elementFor(range.endContainer);
+    const card = articleCardAt(start), endCard = articleCardAt(end);
+    if (card?.content !== endCard?.content) return null;
+    const body = (card?.source ?? start)?.closest?.('.message-content');
+    const endBody = (endCard?.source ?? end)?.closest?.('.message-content');
+    const scope = card?.content ?? body;
     const article = body?.closest?.<HTMLElement>('.assistant-message[data-message-id]');
     if (!body || body !== endBody || !article || !contains(root, article)
       || body.isConnected === false || article.isConnected === false
-      || !contains(body, range.startContainer) || !contains(body, range.endContainer)
-      || isArticleDecoration(range.startContainer) || isArticleDecoration(range.endContainer)) return null;
+      || !scope || !contains(scope, range.startContainer) || !contains(scope, range.endContainer)
+      || (!card && (isArticleDecoration(range.startContainer) || isArticleDecoration(range.endContainer)))) return null;
     const answerIndex = conversation.messages.findIndex(message => message?.id === article.dataset?.messageId);
     const answer = conversation.messages[answerIndex];
     if (!answer || answer.role !== 'assistant') return null;
-    const hasDecorations = Boolean(body.querySelectorAll?.('.message-illustrations, [data-page-citation-decoration="true"]')?.length);
-    const snapshot = hasDecorations ? articleTextSnapshot(body) : null;
+    const anchorCard = card && cardAnchor(body, card);
+    if (anchorCard && anchorCard.index < 0) return null;
+    const hasDecorations = card || body.querySelectorAll?.('.message-illustrations, [data-page-citation-decoration="true"], [data-reading-decoration="true"], [data-svg-decoration="true"]')?.length;
+    const snapshot = card ? cardTextSnapshot(card.content, card.kind) : hasDecorations ? articleTextSnapshot(body) : null;
     if (hasDecorations && !snapshot) return null;
     const textForRange = (selectedRange: Range) => snapshot ? articleTextForRange(selectedRange, snapshot) : selectedRange.toString();
     const rawText = textForRange(range);
     const text = normalizedText(rawText);
     if (!text) return null;
     const beforeRange = range.cloneRange();
-    beforeRange.selectNodeContents(body);
+    beforeRange.selectNodeContents(scope);
     beforeRange.setEnd(range.startContainer, range.startOffset);
     const afterRange = range.cloneRange();
-    afterRange.selectNodeContents(body);
+    afterRange.selectNodeContents(scope);
     afterRange.setStart(range.endContainer, range.endOffset);
     const rawBefore = textForRange(beforeRange);
     const before = normalizedText(rawBefore);
@@ -92,9 +99,10 @@ export function captureArticleSelection({ selection, root, conversation, now = (
     const payload = normalizeArticleSelection({
       source: 'conversation', conversationId: conversation.id, messageId: answer.id, role: 'assistant',
       text, context, question: originalQuestion(conversation, answerIndex), title: conversation.title,
-      heading: nearestHeading(body, range), selectedAt: now(), originalLength: text.length,
+      heading: card?.source.dataset.svgTitle || card?.source.getAttribute?.('aria-label') || nearestHeading(body, range),
+      selectedAt: now(), originalLength: text.length,
       anchor: { start: rawBefore.length + rawText.length - rawText.trimStart().length,
-        end: rawBefore.length + rawText.trimEnd().length },
+        end: rawBefore.length + rawText.trimEnd().length, ...(anchorCard ? { card: anchorCard } : {}) },
       contextTruncated: before.length > ARTICLE_SELECTION_LIMITS.nearby || after.length > ARTICLE_SELECTION_LIMITS.nearby,
     });
     const rect = selectionRect(range);

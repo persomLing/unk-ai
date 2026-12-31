@@ -1,4 +1,5 @@
 import type { Message } from '../types/domain.ts';
+import { modelQuestionText } from './video-source-text.ts';
 
 export type ReadingMode = 'basic' | 'auto' | 'deep';
 type ReadingOptions = { version: 1; mode: ReadingMode; allowNetwork: boolean }
@@ -16,9 +17,9 @@ export function normalizeReadingOptions(value: ReadingOptionInput | null | undef
   return { version: 1, mode, allowNetwork: value?.version === 1 && value.allowNetwork === true };
 }
 
-export function captureReadingHistory(messages: (Pick<Message, 'id' | 'role' | 'displayContent' | 'content' | 'agentTask' | 'pageContextEnabled' | 'pageSource' | 'status'> & { mode?: string })[] = []) {
+export function captureReadingHistory(messages: (Pick<Message, 'id' | 'role' | 'displayContent' | 'content' | 'pageCommand' | 'agentTask' | 'pageContextEnabled' | 'pageSource' | 'status'> & { mode?: string })[] = []) {
   return messages.slice(-12).filter(message => ['user', 'assistant'].includes(message?.role)).map(message => ({
-    id: message.id, role: message.role, content: String(message.displayContent || message.content || '').slice(0, 2000),
+    id: message.id, role: message.role, content: modelQuestionText(message, message.displayContent || message.content || '').slice(0, 2000),
     mode: message.mode, agentTask: message.agentTask === true, pageContextEnabled: message.pageContextEnabled,
     ...(message.pageSource ? { pageSource: { ...message.pageSource } } : {}),
     ...(message.status ? { status: message.status } : {}),

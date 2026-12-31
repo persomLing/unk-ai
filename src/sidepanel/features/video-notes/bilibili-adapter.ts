@@ -16,6 +16,9 @@ type SubtitleTrack = VideoTrack & { url: string };
 type SubtitleResponse = { body?: ({ from?: unknown; to?: unknown; content?: unknown } | null)[] };
 type SubtitleResult = { kind: 'ready'; cues: VideoCue[]; reason?: never } | { kind: 'unavailable'; reason: VideoUnavailableReason; cues?: never };
 type PageGlobals = { bvid?: unknown; cid?: unknown; __INITIAL_STATE__?: { videoData?: { bvid?: unknown } } };
+declare const document: {
+  querySelectorAll(selector: string): ArrayLike<{ getAttribute(name: string): string | null }>;
+};
 
 import { parseVideoUrl, videoError, normalizeVideoCues } from './video-request.ts';
 
@@ -72,7 +75,8 @@ export function biliSubtitleUrl(value: unknown) {
 export function biliSubtitleTrack(response: unknown, video: BiliIdentity): SubtitleTrack | null {
   const data = biliApiData(response);
   if (data.cid !== video.cid || data.aid !== video.aid || data.bvid !== video.bvid) {
-    throw videoError('PAGE_CHANGED', '播放器与原视频分 P 不一致，请重新读取。');
+    throw videoError('PAGE_CHANGED', '播放器与原视频分 P 不一致，请重新读取。',
+      data.bvid !== video.bvid ? 'video-bvid-mismatch' : data.cid !== video.cid ? 'video-cid-mismatch' : 'video-player-changed');
   }
   if (data.need_login_subtitle || data.subtitle?.need_login_subtitle) {
     throw videoError('VIDEO_LOGIN_REQUIRED', '这个视频的字幕需要登录 B 站后才能读取。');
@@ -108,7 +112,19 @@ export function biliSubtitleBody(response: unknown, video: BiliIdentity): Subtit
 /** Executed as a fixed MAIN-world function; only bounded identity fields leave the page. */
 export function readBilibiliPageIdentity() {
   const scalar = (value: unknown) => (typeof value === 'string' || typeof value === 'number') ? String(value).slice(0, 64) : '';
-  return { url: location.href,
-    bvid: scalar((globalThis as PageGlobals).bvid || (globalThis as PageGlobals).__INITIAL_STATE__?.videoData?.bvid),
-    cid: scalar((globalThis as PageGlobals).cid) };
+  const page = globalThis as PageGlobals;
+  // Collection navigation keeps the previous BV in __INITIAL_STATE__. Only the
+  // player's own selected row can supersede it. The worker checks its CID
+  // against the requested BV and part before requesting any subtitles.
+  const selected = document.querySelectorAll(
+    '#bilibili-player .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item, '
+    + '#bilibiliPlayer .bpx-player-ctrl-eplist-multi-menu-item.bpx-state-multi-active-item');
+  const initialBvid = selected.length ? undefined : page.__INITIAL_STATE__?.videoData?.bvid;
+  const selectedCid = selected.length === 1 ? scalar(selected[0]?.getAttribute('data-cid')) : '';
+  return {
+    url: location.href,
+    bvid: scalar(page.bvid || initialBvid),
+    cid: scalar(page.cid),
+    ...(selected.length ? { selectedCid } : {}),
+  };
 }

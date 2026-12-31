@@ -1,3 +1,5 @@
+import type { ArticleAnchor } from '../types/domain.ts';
+
 type VisualInput = { id?: unknown; src?: unknown; type?: string; alt?: unknown; title?: unknown };
 interface SelectionInput {
   source?: string;
@@ -16,7 +18,7 @@ interface SelectionInput {
   questionTruncated?: boolean;
   titleTruncated?: boolean;
   headingTruncated?: boolean;
-  anchor?: { start: number; end: number };
+  anchor?: ArticleAnchor;
   selectedAt?: unknown;
   webpageSelection?: SelectionInput;
   annotations?: AnnotationInput[];
@@ -132,9 +134,14 @@ function normalizeSingleConversationSelection(value: SelectionInput | null | und
   const questionTruncated = value.questionTruncated === true || question.length > CONVERSATION_SELECTION_LIMITS.question;
   const titleTruncated = value.titleTruncated === true || title.length > CONVERSATION_SELECTION_LIMITS.title;
   const headingTruncated = value.headingTruncated === true || heading.length > CONVERSATION_SELECTION_LIMITS.heading;
-  const anchor = value.anchor && Number.isSafeInteger(value.anchor.start) && Number.isSafeInteger(value.anchor.end)
+  const card = value.anchor?.card;
+  const validCard = card?.version === 1 && ['quiz', 'example', 'steps', 'svg'].includes(card.kind)
+    && Number.isSafeInteger(card.index) && card.index >= 0 && card.index < 100000;
+  const anchor: ArticleAnchor | null = value.anchor && (!card || validCard)
+    && Number.isSafeInteger(value.anchor.start) && Number.isSafeInteger(value.anchor.end)
     && value.anchor.start >= 0 && value.anchor.end > value.anchor.start && value.anchor.end <= 10000000
-    ? { start: value.anchor.start, end: value.anchor.end } : null;
+    ? { start: value.anchor.start, end: value.anchor.end,
+      ...(validCard ? { card: { version: 1, kind: card.kind, index: card.index } } : {}) } : null;
   return {
     source: 'conversation' as const, sourceVersion: 1 as const, conversationId, messageId, role: 'assistant' as const,
     text: text.slice(0, CONVERSATION_SELECTION_LIMITS.text),

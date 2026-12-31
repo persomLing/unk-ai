@@ -15,13 +15,14 @@ export function captureComposerDraft(state: Composer, selection: Selection | nul
   };
 }
 
-export function consumeComposerDraft(state: Composer, draft: ReturnType<typeof captureComposerDraft>): boolean {
+export function consumeComposerDraft(state: Composer, draft: ReturnType<typeof captureComposerDraft>, onConsumed?: () => void): boolean {
   if (!draft || draft.conversation !== state.conversation) return false;
   if (draft.revision === (state.draftRevision ?? 0) && draft.value === (state.draft ?? '')) {
     state.draft = '';
     state.draftSource = null;
     state.rewoundCommand = null;
     state.directModelRequest = '';
+    onConsumed?.();
   }
   state.attachments = state.attachments.filter(item => !draft.attachments.has(item));
   const { selection } = draft;

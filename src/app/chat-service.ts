@@ -1,3 +1,4 @@
+import { modelQuestionText } from '../utils/video-source-text.ts';
 import type { BackgroundAssistantSnapshot, Conversation, Message, PageSource, RequestProfile, TurnRef, VisualContextSummary } from '../types/domain.ts';
 import type { PageCommandDescriptor } from '../types/slots.ts';
 import type { PageReadToolPlan } from '../types/tools.ts';
@@ -125,7 +126,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       effect = modelGateway.createRun({ runId: `${ref.runId}:suggestions`, profile,
         diagnosticContext: { conversationId: ref.conversationId, turnId: ref.turnId } });
       effects.add(effect);
-      const question = target.user.displayContent || target.user.content || '';
+      const question = modelQuestionText(target.user, target.user.displayContent || target.user.content || '');
       const raw = await effect.request({ requestId: 'suggestions', purpose: 'suggestions', timeoutMs: 12000,
         messages: (suggestionMessages as (options: SuggestionPrompt) => RequestMessages)({ question, answer, sources: target.assistant.sources,
           page: target.user.pageContextEnabled === false ? null : target.user.pageSource || null }) });
@@ -195,7 +196,7 @@ export function createChatService({ repository, runner, modelGateway, contextAss
       const requestPage: RequestPage = policy.isolated || user.pageContextEnabled === false
         || (user.pageSource && !sourceMatchesPage(user.pageSource, conversation.pageContext))
         ? null : structuredClone(pageForResearchScope(conversation.pageContext, user.readingPolicy ?? user.researchEnabled)) as RequestPage;
-      const question = user.displayContent || user.content || '';
+      const question = modelQuestionText(user, user.displayContent || user.content || '');
       const userResearchUrls = researchEnabled && fixedProfile.webFetchEnabled !== false ? extractUserPublicUrls(question) : [];
       connection = modelRun || modelGateway.createRun({ runId: run.runId, profile: fixedProfile, signal: run.signal, deadlineAt: run.deadlineAt });
       const initialVisualContextSummary = submittedUser.includeVisual ? summarizeVisualContext(submittedUser.attachments) : undefined;

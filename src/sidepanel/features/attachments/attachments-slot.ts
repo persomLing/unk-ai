@@ -54,6 +54,12 @@ export function attachmentDetail(attachment: AttachmentView | null | undefined):
 export function renderAttachmentList(attachments: AttachmentView[]): void {
   const list = $('#attachment-list') as HTMLElement | null;
   if (!list) return;
+  renderAttachmentItems(list, attachments);
+  const button = $('#attach-button') as HTMLButtonElement | null;
+  if (button) button.disabled = false;
+}
+
+export function renderAttachmentItems(list: HTMLElement, attachments: AttachmentView[], { previewDocuments = false } = {}): void {
   list.hidden = !attachments.length;
   list.innerHTML = attachments.map((attachment) => {
     const image = attachment.type === 'image' ? safeAttachmentDataUrl(attachment.dataUrl) : '';
@@ -62,18 +68,18 @@ export function renderAttachmentList(attachments: AttachmentView[]): void {
     const isTabRef = attachment.ephemeralScope === 'turn-tab-reference';
     const kindClass = isTabRef ? `${escapeHtml(attachment.type)} tab-ref` : escapeHtml(attachment.type);
     const iconName = attachmentIcon(attachment);
+    const preview = previewDocuments && attachment.type === 'document';
     const skillPinButton = attachment.type === 'skill' && attachment.id
       ? `<button class="attachment-skill-pin" type="button" data-pin-skill-id="${escapeHtml(attachment.id)}" aria-label="将技能 ${escapeHtml(attachment.name)} 设为本对话常驻" title="设为本对话长期生效">设为常驻</button>`
       : '';
     return `<div class="attachment-item ${kindClass}${loadError ? ' attachment-unavailable' : ''}" title="${escapeHtml(loadError || attachment.name)}">
+      ${preview ? `<button type="button" class="attachment-preview" data-preview-document="${escapeHtml(attachment.id)}" aria-label="预览文件 ${escapeHtml(attachment.name)}" aria-haspopup="dialog">` : ''}
       ${image ? `<img data-image-preview tabindex="0" role="button" aria-haspopup="dialog" aria-label="查看图片 ${escapeHtml(attachment.name)}" title="点击放大" src="${image}" alt="${escapeHtml(attachment.name)}" />` : `<span class="attachment-file-icon">${icon(iconName)}</span>`}
       <span class="attachment-copy"><strong>${escapeHtml(attachment.name)}</strong><small>${escapeHtml(attachmentDetail(attachment))}</small>${origin ? `<small class="attachment-origin">${escapeHtml(origin)}</small>` : ''}${loadError ? `<small class="attachment-error">${escapeHtml(loadError)}</small>` : ''}</span>
-      ${skillPinButton}
+      ${preview ? '</button>' : ''}${skillPinButton}
       <button class="attachment-remove" type="button" data-attachment-id="${escapeHtml(attachment.id)}" aria-label="移除附件 ${escapeHtml(attachment.name)}">${icon('close')}</button>
     </div>`;
   }).join('');
-  const button = $('#attach-button') as HTMLButtonElement | null;
-  if (button) button.disabled = false;
 }
 
 export function mergeAttachments<T extends AttachmentView>(current: readonly T[], incoming: readonly T[]): T[] {

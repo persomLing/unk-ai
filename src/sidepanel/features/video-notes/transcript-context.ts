@@ -124,7 +124,7 @@ export function createVideoContextProvider(): ContextProviderDescriptor {
         || typeof block.content !== 'string') throw videoError('VIDEO_DATA_INVALID', '视频整理资料与本轮原字幕不一致，请重试。');
       if (block.content.length > VIDEO_CONTEXT_MAX_CHARS) throw videoError('VIDEO_CONTEXT_BUDGET',
         '视频字幕尚未按模型容量完成分段整理，请重试。');
-      return [{ id: block.id, source: { kind: 'video-transcript', url: transcript.target.url,
+      return [{ id: block.id, source: { kind: 'video-transcript', url: videoPageUrl(transcript.video),
         title: videoCaptionTitle(transcript.video, isMultiVideoTranscript(transcript) ? 'multi' : transcript.track.kind),
         capturedAt: transcript.capturedAt }, content: block.content }];
     } };
@@ -135,7 +135,7 @@ const link = (url: string) => url.replace(/[()]/g, value => value === '(' ? '%28
 
 export function videoSource(result: VideoTranscript | UnavailableVideo): PageSource {
   return { title: videoCaptionTitle(result.video, isMultiVideoTranscript(result) ? 'multi' : result.track?.kind),
-    url: result.target.url, domain: result.video.platform === 'youtube' ? 'youtube.com' : 'bilibili.com', bodyStatus: 'read',
+    url: videoPageUrl(result.video), domain: result.video.platform === 'youtube' ? 'youtube.com' : 'bilibili.com', bodyStatus: 'read',
     kind: 'video-transcript', capturedAt: result.capturedAt };
 }
 
@@ -146,7 +146,7 @@ export function videoHeading(result: VideoHeadingSource, { linked = true, compac
       ? '[' + escapeMarkdown(title) + '](' + videoPageUrl(result.video) + ' "打开或切回这段视频")'
       : escapeMarkdown(title)) + '** · ' + partRangeLabel((result.video as BundleMetadata).parts);
     if (compact) return part;
-    return '## 视频笔记\n\n' + part + '\n\n[原视频](' + link(result.target.url) + ')';
+    return '## 视频笔记\n\n' + part + '\n\n[原视频](' + link(videoPageUrl(result.video)) + ')';
   }
   const title = videoDisplayTitle(result.video);
   const part = '**' + (linked
@@ -158,7 +158,7 @@ export function videoHeading(result: VideoHeadingSource, { linked = true, compac
     + (title !== result.video.title ? '\n\n合集：' + escapeMarkdown(result.video.title) : '')
     + '\n\n第 ' + result.video.part + ' 集'
     + (result.video.partCount ? ' · 共 ' + result.video.partCount + ' 集' : '') + '（P' + result.video.part + '）'
-    + '\n\n[原视频](' + link(result.target.url) + ')';
+    + '\n\n[原视频](' + link(videoPageUrl(result.video)) + ')';
 }
 
 export function videoNotesScope(transcript: VideoTranscript, { structured, evidenceLimited, fullCues }: NotesOptions = {}): VideoNotesScope {
@@ -219,7 +219,9 @@ export function upgradeVideoAnswer(transcript: VideoTranscript, content: string)
   }
   const legacyHeading = '## 视频笔记\n\n**' + escapeMarkdown(transcript.video.title) + '** · P' + transcript.video.part
     + '\n\n[原视频](' + link(transcript.target.url) + ')';
-  const oldHeading = [legacyHeading, videoHeading(transcript, { linked: false })].find(heading => source.startsWith(heading));
+  const unlinked = videoHeading(transcript, { linked: false });
+  const oldHeading = [legacyHeading, unlinked, unlinked.replace(link(videoPageUrl(transcript.video)), link(transcript.target.url))]
+    .find(heading => source.startsWith(heading));
   const body = oldHeading ? videoHeading(transcript) + source.slice(oldHeading.length) : source;
   return linkVideoReferences(verifyVideoCodeSources(body, transcript), transcript, { legacy: true, compact: true });
 }

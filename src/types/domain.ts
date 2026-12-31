@@ -211,6 +211,9 @@ export type Attachment = ImageAttachment | DocumentAttachment
   | (AttachmentBase & { type: 'skill'; skill: SkillSnapshot })
   | (AttachmentBase & { type: 'video-transcript'; videoTranscript: unknown });
 
+export type ArticleCardAnchor = { version: 1; kind: 'quiz' | 'example' | 'steps' | 'svg'; index: number };
+export type ArticleAnchor = { start: number; end: number; card?: ArticleCardAnchor };
+
 export interface SelectionSource extends PageTarget {
   text: string;
   title?: string;
@@ -220,7 +223,7 @@ export interface SelectionSource extends PageTarget {
   sourceVersion?: 1 | 2;
   messageId?: string;
   conversationId?: string;
-  anchor?: { start: number; end: number };
+  anchor?: ArticleAnchor;
   webpageSelection?: SelectionSource;
   visuals?: { id: string; type: string; src: string; alt: string; title: string }[];
 }

@@ -1,3 +1,4 @@
+import { modelQuestionText } from '../../../utils/video-source-text.ts';
 import type { ModelGateway } from '../../../app/model-gateway.ts';
 import type { Attachment, Conversation, Message } from '../../../types/domain.ts';
 
@@ -210,7 +211,7 @@ export function buildAutoTitleMessages(conversation: Conversation | null | undef
     excerptLines.push(`当前自动标题：${previousTitle}`);
   }
   turns.forEach((turn, idx) => {
-    const userText = cleanSnippet(turn.user?.displayContent || turn.user?.content || '', 160);
+    const userText = turn.user ? cleanSnippet(modelQuestionText(turn.user, turn.user.displayContent || turn.user.content || ''), 160) : '';
     const assistantText = extractAssistantExcerpt(turn.assistant);
     if (userText || assistantText) {
       excerptLines.push(`[第${idx + 1}组]`);

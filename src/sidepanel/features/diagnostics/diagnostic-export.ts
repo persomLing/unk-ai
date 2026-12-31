@@ -1,7 +1,7 @@
 interface DiagnosticCoverage {
   events?: readonly unknown[];
   sharedEvents?: readonly unknown[];
-  coverage?: { partial?: boolean; sharedTruncated?: boolean };
+  coverage?: { partial?: boolean; sharedTruncated?: boolean; hasGlobalDrops?: boolean };
 }
 
 type ExportScope = { date: string; conversationId?: string };
@@ -33,7 +33,8 @@ export function diagnosticCoverageText(bundle: DiagnosticCoverage): string {
   const notes = [`本次包含 ${count} 条诊断事件${shared ? `，另有 ${shared} 条共享环境事件` : ''}。`];
   if (!count) notes.push('今天没有找到此范围的记录；功能启用前或其他日期的故障无法由今天的日志还原。');
   if (bundle.coverage?.partial || bundle.coverage?.sharedTruncated) notes.push('本次日志存在缺失或截断，已在文件中标明。');
-  notes.push('日志覆盖情况见 coverage、status；没有记录不代表操作未发生。');
+  if (bundle.coverage?.hasGlobalDrops) notes.push('全局累计有未保留的记录，无法确定是否影响本次范围。');
+  notes.push('日志覆盖情况见 coverage、status。没有记录不代表操作未发生。');
   return notes.join('');
 }
 
@@ -80,7 +81,7 @@ export function diagnosticStatusText(status: DiagnosticStatus): string {
   const parts = [directory.configured ? `保存位置：所选文件夹 / diagnostics/（权限：${({ granted: '可写', prompt: '待授权', denied: '不可写' })[directory.permission as 'granted' | 'prompt' | 'denied'] || '待核验'}）` : '尚未绑定文件夹，日志暂存在当前浏览器'];
   parts.push(`保留最近 7 天；待写 ${pending.events || 0} 条${pending.unbound ? `，其中 ${pending.unbound} 条未绑定目录` : ''}`);
   if (status.lastWriteAt) parts.push(`最近写入：${new Date(status.lastWriteAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`);
-  if (dropped) parts.push(`已过期或未能保留 ${dropped} 条，导出文件会附带缺失说明`);
+  if (dropped) parts.push(`全局累计已过期或未能保留 ${dropped} 条，涵盖所有会话和日期`);
   if (status.lastError) parts.push('有日志尚未确认写入，可重试保存；导出会同时收集浏览器暂存记录');
   return parts.join('。');
 }

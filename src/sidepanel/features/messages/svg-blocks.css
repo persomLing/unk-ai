@@ -109,6 +109,11 @@
   height: auto;
 }
 
+.svg-vis-svg :is(text, tspan) {
+  user-select: text;
+  cursor: text;
+}
+
 :where(.svg-vis-svg:not([font-family])) {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
 }
