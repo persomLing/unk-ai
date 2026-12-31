@@ -632,6 +632,7 @@ async function observeAgentPage({ tabId, taskId, checkHit }: AgentMessage, lease
     ...(checkHit === true ? {
       ...(typeof top.result.readyState === 'string' ? { readyState: top.result.readyState } : {}),
       ...(typeof top.result.loading === 'boolean' ? { loading: top.result.loading } : {}),
+      ...(top.result.hidden === true ? { hidden: true } : {}),
     } : {}),
     elements,
     frames: valid.length,

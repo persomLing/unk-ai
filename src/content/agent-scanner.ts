@@ -14,6 +14,7 @@ interface AgentScannerLayout { region: string; regionName: string; position: str
 interface AgentScannerRecord {
   element: AgentScannerNode; meta: AgentScannerMeta;
   bounds: { top: number; left: number; x: number; y: number; width: number; height: number } | null;
+  portal?: AgentScannerNode;
   uploadAnchor?: AgentScannerNode; uploadAnchorSignature?: string;
   choiceAnchor?: AgentScannerNode; choiceAnchorSignature?: string;
   fileOverlayParent?: AgentScannerNode; fileOverlayAnchorSignature?: string;
@@ -38,7 +39,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
 (function (root: AgentScannerWindow) {
   "use strict";
 
-  if (root.__unkAiAgentScanner?.version === 22) return;
+  if (root.__unkAiAgentScanner?.version === 23) return;
   root.__unkAiAgentScanner?.removeOverlay?.();
   root.__unkAiAgentSnapshots?.clear();
 
@@ -65,6 +66,8 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     "[contenteditable='true']",
     "[tabindex]:not([tabindex='-1'])",
   ].join(",");
+  const PORTAL_SELECTOR = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],.semi-modal-wrap,.semi-modal,.semi-dropdown-menu';
+  const ANIMATED_PORTAL_SELECTOR = `${PORTAL_SELECTOR},.semi-portal,.semi-modal-mask,.semi-toast-wrapper,.ant-modal-wrap,.ant-modal-mask,.el-overlay`;
   const MAX_SNAPSHOTS = 3;
   const MAX_ELEMENTS = 80;
   const MAX_SCROLL_CONTAINERS = 8;
@@ -175,6 +178,39 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     return false;
   }
 
+  function isHiddenDocument(): boolean {
+    return root.document.visibilityState === 'hidden';
+  }
+
+  // Chromium pauses CSS animations/transitions in occluded or screen-locked
+  // scheduled windows. Finish short finite enter/exit animations on overlay
+  // portals before scanning so modal controls do not stay frozen at opacity 0
+  // and closing backdrops can unmount.
+  function settlePortalAnimations(): void {
+    let portals: ArrayLike<AgentScannerNode> = [];
+    try { portals = root.document.querySelectorAll?.(ANIMATED_PORTAL_SELECTOR) || []; } catch { portals = []; }
+    const seenAnimations = new Set<Animation>();
+    for (let i = 0; i < portals.length && i < 16; i++) {
+      const portal = portals[i];
+      if (!portal || portal.closest?.('#' + OVERLAY_ID) || typeof portal.getAnimations !== 'function') continue;
+      let animations: Animation[] = [];
+      try { animations = portal.getAnimations({ subtree: true }); } catch { animations = []; }
+      for (const anim of animations) {
+        if (!anim || seenAnimations.has(anim)) continue;
+        seenAnimations.add(anim);
+        try {
+          if (anim.playState !== 'running' && anim.pending !== true) continue;
+          const timing = anim.effect?.getTiming?.();
+          const iterations = timing ? Number(timing.iterations ?? 1) : 1;
+          const duration = timing ? Number(timing.duration) : NaN;
+          if (!Number.isFinite(iterations) || iterations <= 0 || iterations > 3) continue;
+          if (!Number.isFinite(duration) || duration <= 0 || duration > 2000) continue;
+          anim.finish();
+        } catch { /* Ignore unsupported or already-finished animations. */ }
+      }
+    }
+  }
+
   function visibleRect(element: AgentScannerNode): AgentScannerRect | null {
     let rect;
     try { rect = rectOf(element); } catch { return null; }
@@ -182,6 +218,9 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     if (!inViewport(rect)) return null;
     const clipped = { left: Math.max(0, rect.left), right: Math.min(root.innerWidth, rect.right),
       top: Math.max(0, rect.top), bottom: Math.min(root.innerHeight, rect.bottom) };
+    if (safeStyle(element)?.position === 'fixed') {
+      return clipped.right - clipped.left >= 2 && clipped.bottom - clipped.top >= 2 ? clipped : null;
+    }
     let parent = parentOf(element);
     for (let depth = 0; parent && depth < 40; depth += 1, parent = parentOf(parent)) {
       const style = safeStyle(parent);
@@ -197,8 +236,55 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
         clipped.top = Math.max(clipped.top, bounds.top);
         clipped.bottom = Math.min(clipped.bottom, bounds.bottom);
       }
+      if (style.position === 'fixed') break;
     }
     return clipped.right - clipped.left >= 2 && clipped.bottom - clipped.top >= 2 ? clipped : null;
+  }
+
+  function isPortalControlVisible(
+    element: AgentScannerNode | null | undefined,
+    portal: AgentScannerNode | null | undefined,
+    { requireInViewport = false, allowHiddenOpacity = false } = {},
+  ): boolean {
+    if (!element || !element.isConnected || !portal || !portal.isConnected) return false;
+    if (hiddenByAncestor(element)) return false;
+    const style = safeStyle(element);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.pointerEvents === 'none')) return false;
+    if (!allowHiddenOpacity && style && Number(style.opacity) === 0) return false;
+    if (typeof element.checkVisibility === 'function'
+      && !element.checkVisibility({ checkOpacity: !allowHiddenOpacity, checkVisibilityCSS: true })) {
+      return false;
+    }
+    let rect: DOMRect;
+    try { rect = rectOf(element); } catch { return false; }
+    if (!rect || rect.width < 4 || rect.height < 4) return false;
+    let parent: AgentScannerNode | null = parentOf(element);
+    for (let depth = 0; parent && depth < 40; depth += 1) {
+      const pStyle = safeStyle(parent);
+      if (pStyle) {
+        if (pStyle.display === 'none' || pStyle.visibility === 'hidden' || pStyle.visibility === 'collapse' || pStyle.pointerEvents === 'none') {
+          return false;
+        }
+        if (!allowHiddenOpacity && Number(pStyle.opacity) === 0) return false;
+        if (!requireInViewport) {
+          const ovX = pStyle.overflowX || pStyle.overflow || '';
+          const ovY = pStyle.overflowY || pStyle.overflow || '';
+          const hardClipX = /hidden|clip/.test(ovX) && !/auto|scroll|overlay/.test(ovX);
+          const hardClipY = /hidden|clip/.test(ovY) && !/auto|scroll|overlay/.test(ovY);
+          if (hardClipX || hardClipY) {
+            let bounds: DOMRect | null = null;
+            try { bounds = (parent.getBoundingClientRect as (() => DOMRect) | undefined) ? rectOf(parent) : null; } catch { bounds = null; }
+            if (bounds) {
+              if (hardClipX && Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left) < 2) return false;
+              if (hardClipY && Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) < 2) return false;
+            }
+          }
+        }
+      }
+      if (parent === portal || pStyle?.position === 'fixed') break;
+      parent = parentOf(parent);
+    }
+    return requireInViewport ? Boolean(visibleRect(element)) : true;
   }
 
   function isVisible(element: AgentScannerNode | null | undefined): boolean {
@@ -301,7 +387,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       || Boolean(element.isContentEditable) || Boolean(element.getAttribute?.('role'));
   }
 
-  function isPointerClickable(element: AgentScannerNode): boolean {
+  function isPointerClickable(element: AgentScannerNode, portalScope?: AgentScannerNode, allowHiddenOpacity = false): boolean {
     if (!element?.tagName || interactive(element) || excludedTextNode(element)) return false;
     if (!/^(DIV|SPAN|LI|I|ARTICLE|SECTION|P|IMG|SVG|H[1-6]|LABEL)$/.test(element.tagName)) return false;
     const style = safeStyle(element);
@@ -312,7 +398,8 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     try {
       if (element.querySelector?.(INTERACTIVE_SELECTOR)) return false;
     } catch { /* Ignore selector failures on minimal DOM adapters. */ }
-    const rect = visibleRect(element);
+    const rect = visibleRect(element)
+      || (portalScope && isPortalControlVisible(element, portalScope, { allowHiddenOpacity }) ? rectOf(element) : null);
     if (!rect) return false;
     const width = rect.right - rect.left;
     const height = rect.bottom - rect.top;
@@ -604,6 +691,8 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     const containers: AgentScannerNode[] = [];
     const regions: AgentScannerNode[] = [];
     const alertNodes: AgentScannerNode[] = [];
+    const portalControls = new Map<AgentScannerNode, AgentScannerNode>();
+    const allowHiddenOpacity = checkHit && isHiddenDocument();
     const layoutCandidates = new Set();
     const seen = new Set();
     const visitedShadowRoots = new Set();
@@ -611,16 +700,17 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     let layoutVisited = 0;
     let pointerCount = 0;
     let workTruncated = false;
-    const tryPointerClickable = (host: AgentScannerNode): void => {
+    const tryPointerClickable = (host: AgentScannerNode, portalScope?: AgentScannerNode): void => {
       if (pointerCount >= MAX_POINTER_CLICKABLES || seen.has(host)) return;
-      if (!isPointerClickable(host)) return;
+      if (!isPointerClickable(host, portalScope, allowHiddenOpacity)) return;
       pointerClickableNodes.add(host);
       pointerCount += 1;
       visited += 1;
       seen.add(host);
+      if (portalScope && !isVisible(host)) portalControls.set(host, portalScope);
       elements.push(host);
     };
-    const inspectLayout = (host: AgentScannerNode): void => {
+    const inspectLayout = (host: AgentScannerNode, portalScope?: AgentScannerNode): void => {
       if (alertNodes.length < 40 && isAlertNode(host) && isVisible(host)) {
         alertNodes.push(host);
       }
@@ -639,10 +729,10 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       }
       if (host.shadowRoot && !visitedShadowRoots.has(host.shadowRoot)) {
         visitedShadowRoots.add(host.shadowRoot);
-        visit(host.shadowRoot);
+        visit(host.shadowRoot, portalScope);
       }
     };
-    const visit = (scope: Document | ShadowRoot): void => {
+    const visit = (scope: Document | ShadowRoot, portalScope?: AgentScannerNode): void => {
       if (!scope?.querySelectorAll || visited >= MAX_CANDIDATES) return;
       // Browsers traverse candidates incrementally instead of materializing a
       // whole-document NodeList. The fallback is for limited DOM adapters.
@@ -656,11 +746,15 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
             if (!seen.has(host) && !host.closest?.('#' + OVERLAY_ID)) {
               seen.add(host);
               if (observableTarget(host)) elements.push(host);
+              else if (portalScope && isPortalControlVisible(host, portalScope, { allowHiddenOpacity })) {
+                portalControls.set(host, portalScope);
+                elements.push(host);
+              }
             }
           } else {
-            tryPointerClickable(host);
+            tryPointerClickable(host, portalScope);
           }
-          inspectLayout(host);
+          inspectLayout(host, portalScope);
         }
         return;
       }
@@ -677,6 +771,10 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
         seen.add(element);
         if (element.closest?.("#" + OVERLAY_ID)) continue;
         if (observableTarget(element)) elements.push(element);
+        else if (portalScope && isPortalControlVisible(element, portalScope, { allowHiddenOpacity })) {
+          portalControls.set(element, portalScope);
+          elements.push(element);
+        }
       }
       let shadowHosts;
       try {
@@ -686,22 +784,22 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       }
       for (const host of shadowHosts) {
         if (++layoutVisited > MAX_CANDIDATES) { workTruncated = true; break; }
-        if (!interactive(host)) tryPointerClickable(host);
-        inspectLayout(host);
+        if (!interactive(host)) tryPointerClickable(host, portalScope);
+        inspectLayout(host, portalScope);
       }
     };
-    const portalSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],.semi-modal-wrap,.semi-modal,.semi-dropdown-menu';
     if (checkHit) {
       // React/Semi/AntD portals are appended at the end of document.body and
       // can sit past MAX_CANDIDATES on dense dashboards. Visit them first.
       let portals: ArrayLike<AgentScannerNode> = [];
-      try { portals = root.document.querySelectorAll?.(portalSelector) || []; } catch { portals = []; }
+      try { portals = root.document.querySelectorAll?.(PORTAL_SELECTOR) || []; } catch { portals = []; }
       let portalVisited = 0;
       for (let i = 0; i < portals.length && portalVisited < 8; i++) {
         const portal = portals[i];
-        if (!portal || portal.closest?.('#' + OVERLAY_ID) || !isVisible(portal)) continue;
+        if (!portal || portal.closest?.('#' + OVERLAY_ID)) continue;
+        if (!isVisible(portal) && !(allowHiddenOpacity && isPortalControlVisible(portal, portal, { allowHiddenOpacity: true }))) continue;
         portalVisited += 1;
-        visit(portal as unknown as Document);
+        visit(portal as unknown as Document, portal);
       }
     }
     visit(root.document);
@@ -715,7 +813,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     // Portals are often mounted after a long dashboard. Keep a bounded share
     // for their controls before trimming the replay observation.
     const popups = checkHit ? elements.filter(node =>
-      node.closest?.(portalSelector)
+      node.closest?.(PORTAL_SELECTOR)
     ).slice(0, 32) : [];
     const result = [...new Set([...popups, ...containers, ...selectedRegions])];
     const groups = new Map<string, AgentScannerNode[]>();
@@ -737,7 +835,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     if (observationCache) Object.assign(observationCache.metrics, { candidateCount: new Set([...seen, ...layoutCandidates]).size,
       layoutNodeCount: Math.min(layoutVisited, MAX_CANDIDATES), omittedCount, candidateTruncated: omittedCount > 0,
       scanTruncated: workTruncated || visited > MAX_CANDIDATES || omittedCount > 0 });
-    return { selected, alertNodes };
+    return { selected, alertNodes, portalControls };
   }
 
   function childrenOf(node: AgentScannerTreeNode | null | undefined): AgentScannerTreeNode[] {
@@ -1224,10 +1322,11 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     }
     const limit = Math.min(MAX_ELEMENTS, Math.max(1, Number(options.maxElements) || MAX_ELEMENTS));
     const started = root.performance?.now?.() ?? Date.now();
+    const checkHit = options.checkHit === true && root === root.top;
+    if (checkHit) settlePortalAnimations();
     observationCache = { styles: new WeakMap(), rects: new WeakMap(), metrics: {} };
     try {
-    const checkHit = options.checkHit === true && root === root.top;
-    const { selected: found, alertNodes } = collectElements(limit, checkHit);
+    const { selected: found, alertNodes, portalControls } = collectElements(limit, checkHit);
     const ids = new Map(found.map((element, index) => [element, `e${index + 1}`]));
     const records = new Map<string, AgentScannerRecord>() as AgentScannerSnapshot;
     records.taskId = String(options.taskId || "");
@@ -1243,6 +1342,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       const uploadAnchor = visibleUploadLabel(element);
       const choiceAnchor = visibleChoiceLabel(element);
       const fileOverlayParent = transparentUploadArea(element);
+      const portal = portalControls.get(element);
       const visualTarget = uploadAnchor || choiceAnchor || element;
       let bounds;
       try {
@@ -1258,12 +1358,13 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       } catch {
         bounds = null;
       }
-      records.set(id, { element, meta, bounds, ...(uploadAnchor ? { uploadAnchor,
+      records.set(id, { element, meta, bounds, ...(portal ? { portal } : {}), ...(uploadAnchor ? { uploadAnchor,
         uploadAnchorSignature: semanticSignature(metaOf(uploadAnchor)) } : {}),
         ...(choiceAnchor ? { choiceAnchor, choiceAnchorSignature: semanticSignature(metaOf(choiceAnchor)) } : {}),
         ...(fileOverlayParent ? { fileOverlayParent,
           fileOverlayAnchorSignature: semanticSignature(metaOf(fileOverlayParent)) } : {}) });
       const placement = layoutOf(element, ids, visualTarget);
+      if (portal) placement.layout.visible = true;
       // Read only. A partially visible control may still need scrolling.
       if (checkHit && bounds && bounds.x >= 0 && bounds.x < root.innerWidth && bounds.y >= 0 && bounds.y < root.innerHeight) {
         const result = centerHitResult(visualTarget, bounds.x, bounds.y, Boolean(choiceAnchor));
@@ -1292,6 +1393,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       ...(checkHit ? {
         ...(root.document.readyState ? { readyState: root.document.readyState } : {}),
         loading: pageLoading(),
+        ...(isHiddenDocument() ? { hidden: true } : {}),
       } : {}),
       metrics: { ...observationCache.metrics, returnedCount: elements.length,
         scanMs: Math.max(0, (root.performance?.now?.() ?? Date.now()) - started) },
@@ -1417,7 +1519,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     if (!root.__unkAiAgentSnapshots?.has(snapshotId)) return failure({ error: "ERR_SNAPSHOT_EXPIRED", message: "页面快照已过期。" });
     let element = root.document.activeElement;
     if (elementId) {
-      const found = verify(snapshotId, elementId, { ignoreMoved: true, checkOverlayMeaning });
+      const found = verify(snapshotId, elementId, { ignoreMoved: true, checkOverlayMeaning, allowPreScrollPortal: true });
       if (found.error) return failure(found);
       element = found.record!.element;
     }
@@ -1429,7 +1531,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
     return rect.bottom > 0 && rect.top < root.innerHeight && rect.right > 0 && rect.left < root.innerWidth;
   }
 
-  function verify(snapshotId: string, elementId: string, { editable = false, ignoreMoved = false, checkOverlayMeaning = true } = {}): AgentScannerLookup {
+  function verify(snapshotId: string, elementId: string, { editable = false, ignoreMoved = false, checkOverlayMeaning = true, allowPreScrollPortal = false } = {}): AgentScannerLookup {
     const found = recordFor(snapshotId, elementId);
     if (found.error) return found;
     const { record } = found as { record: AgentScannerRecord };
@@ -1448,7 +1550,11 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
       || (checkOverlayMeaning && semanticSignature(metaOf(record.fileOverlayParent)) !== record.fileOverlayAnchorSignature))) {
       return { error: 'ERR_ELEMENT_CHANGED', message: '透明上传区域的归属、可见性或命中目标已变化，请重新观察并确认。' };
     }
-    if (!isVisible(visualTarget) && !record.fileOverlayParent) return { error: "ERR_ELEMENT_NOT_FOUND", message: "目标元素当前不可见，请重新观察。" };
+    const portalOk = Boolean(record.portal && isPortalControlVisible(visualTarget, record.portal, {
+      requireInViewport: !allowPreScrollPortal,
+      allowHiddenOpacity: isHiddenDocument(),
+    }));
+    if (!isVisible(visualTarget) && !portalOk && !record.fileOverlayParent) return { error: "ERR_ELEMENT_NOT_FOUND", message: "目标元素当前不可见，请重新观察。" };
     if (element.disabled || element.getAttribute?.("aria-disabled") === "true"
       || visualTarget.getAttribute?.('aria-disabled') === 'true' || record.fileOverlayParent?.getAttribute?.('aria-disabled') === 'true') {
       return { error: "ERR_ELEMENT_DISABLED", message: "目标元素当前不可用。" };
@@ -1502,7 +1608,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   }
 
   function verifyAfterScroll(snapshotId: string, elementId: string, { editable = false } = {}): AgentScannerLookup {
-    const found = verify(snapshotId, elementId, { editable, ignoreMoved: true });
+    const found = verify(snapshotId, elementId, { editable, ignoreMoved: true, allowPreScrollPortal: true });
     if (found.error) return found;
     const element = found.record!.choiceAnchor || found.record!.element;
     try {
@@ -1599,7 +1705,7 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   }
 
   function performClick(snapshotId: string, elementId: string, trace: AgentScannerTrace): AgentScannerResult {
-    const found = verify(snapshotId, elementId);
+    const found = verify(snapshotId, elementId, { allowPreScrollPortal: true });
     if (found.error) return found;
     const element = found.record!.element;
     const visualTarget = found.record!.choiceAnchor || element;
@@ -2352,5 +2458,5 @@ type AgentScannerReceiptWait = AgentScannerOwner & { controller: AbortController
   }
 
   if (!root.__unkAiAgentSnapshots) root.__unkAiAgentSnapshots = new Map();
-  root.__unkAiAgentScanner = { version: 22, lessonTarget, scan, readRegion, inspect, perform, verifyUploadReceipt, prepareCdpClick, finishCdpClick, prepareCdpType, verifyCdpType, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
+  root.__unkAiAgentScanner = { version: 23, lessonTarget, scan, readRegion, inspect, perform, verifyUploadReceipt, prepareCdpClick, finishCdpClick, prepareCdpType, verifyCdpType, cancelTask, showOverlay, removeOverlay } as AgentScannerContract;
 })((typeof globalThis !== "undefined" ? globalThis : this) as AgentScannerWindow);

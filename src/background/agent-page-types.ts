@@ -38,6 +38,7 @@ export interface ScanObservation extends Partial<PageGeometry> {
   flags?: Flags;
   readyState?: string;
   loading?: boolean;
+  hidden?: boolean;
   metrics?: PageMetrics;
 }
 

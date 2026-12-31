@@ -10,7 +10,8 @@ export interface SeasonalSnowController {
 
 const PILE_STEP = 2;
 const MAX_PILE_HEIGHT = 18;
-const FRAME_MS = 1000 / 30;
+const FRAME_MS = 1000 / 60;
+const FRAME_TOLERANCE_MS = 1;
 
 function fitCanvas(ctx: CanvasRenderingContext2D, width: number, height: number, dpr: number) {
   const w = Math.round(width * dpr), h = Math.round(height * dpr);
@@ -46,8 +47,8 @@ export function createSeasonalSnow(
   const contrast = win.matchMedia?.('(forced-colors: active)');
   let active = false, visible = false, dark = false;
   let level: SnowLevel = 1;
-  let timer: number | undefined;
-  let lastTime = 0, elapsed = 0;
+  let frameId: number | undefined;
+  let lastTime = 0, nextFrameTime = 0, elapsed = 0;
   let width = 0, height = 0, coverWidth = 0, coverHeight = 0;
   let pile = new Float32Array(0);
   const flakes: SnowFlake[] = [], foreground: SnowFlake[] = [];
@@ -268,19 +269,27 @@ export function createSeasonalSnow(
     }
   }
 
-  function tick() {
-    timer = undefined;
+  function stopFrame() {
+    if (frameId !== undefined) win!.cancelAnimationFrame(frameId);
+    frameId = undefined;
+  }
+
+  function tick(now: number) {
+    frameId = undefined;
     if (!visible || !level || signal.aborted || doc.hidden) return;
-    const now = win!.performance.now();
-    renderFrame(Math.min(.08, (now - lastTime) / 1000), now);
-    lastTime = now;
-    timer = win!.setTimeout(tick, FRAME_MS);
+    // Keep a steady 60 Hz target across fractional refresh intervals. Never replay missed frames.
+    if (now + FRAME_TOLERANCE_MS >= nextFrameTime) {
+      renderFrame(Math.min(.08, (now - lastTime) / 1000), now);
+      lastTime = now;
+      nextFrameTime += FRAME_MS;
+      if (nextFrameTime <= now + FRAME_TOLERANCE_MS) nextFrameTime = now + FRAME_MS;
+    }
+    frameId = win!.requestAnimationFrame(tick);
   }
 
   function sync(measure = true) {
     if (signal.aborted) return;
-    if (timer !== undefined) win!.clearTimeout(timer);
-    timer = undefined;
+    stopFrame();
     // Keep the last frame behind a modal drawer. The wide dock leaves the scene visible.
     if (active && !doc.hidden && root.dataset.seasonal === 'winter-spring' && !contrast?.matches
         && history?.getAttribute('aria-modal') === 'true') return;
@@ -301,9 +310,10 @@ export function createSeasonalSnow(
     populate(flakes, width, height);
     populate(foreground, coverWidth, coverHeight);
     lastTime = win!.performance.now();
+    nextFrameTime = lastTime + FRAME_MS;
     if (!level) quiet = 1;
     renderFrame(0, lastTime);
-    if (level) timer = win!.setTimeout(tick, FRAME_MS);
+    if (level) frameId = win!.requestAnimationFrame(tick);
   }
 
   const update = () => sync();
@@ -334,7 +344,7 @@ export function createSeasonalSnow(
     },
     dispose() {
       scope.abort();
-      if (timer !== undefined) win.clearTimeout(timer);
+      stopFrame();
       attributes.disconnect();
       sizes.disconnect();
       winter?.dispose();

@@ -19,8 +19,9 @@ interface Reply {
   flags?: { captcha?: boolean; passwordField?: boolean };
   readyState?: string;
   loading?: boolean;
+  hidden?: boolean;
 }
-interface Page { tabId: number; taskId: string; url: string; documentId?: string; lastActionSeq?: number; ownWindow?: boolean; windowId?: number }
+interface Page { tabId: number; taskId: string; url: string; documentId?: string; lastActionSeq?: number; windowId?: number }
 export type Dispatch = (message: AgentMessage) => Promise<Reply>;
 
 function isPageBusy(obs: Reply): boolean {
@@ -79,14 +80,8 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
   let healCount = 0;
   const pages = new Map<number, Page>();
   const retiredPages: Page[] = [];
-  const oauthChildTabs = new Set<number>();
-  let dedicatedWindowId: number | undefined;
-  let waitingForOAuth = false;
-  const takeover = ({ tabId }: chrome.tabs.OnActivatedInfo) => {
-    if (!run.scheduled) return;
-    if (waitingForOAuth && oauthChildTabs.has(tabId)) return;
-    if ([...pages.values()].some(page => page.tabId === tabId && !page.ownWindow)) controller.abort(new Error('已切入任务页面，自动化停止。'));
-  };
+  const openedTabIds = new Set<number>();
+  let priorTabId: number | undefined;
   const wait = async <T>(fn: () => Promise<T>, timeoutMs = 8000) => {
     signal.throwIfAborted();
     const result = await awaitWithTimeout(fn(), { signal, timeoutMs, message: '页面操作等待超时。' });
@@ -123,7 +118,6 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
         for (const tab of opened) {
           if (tab.id !== undefined && isLikelyOAuthTab(tab, page.tabId, page.windowId, targetOrigin, existingIds)) {
             childIds.add(tab.id);
-            oauthChildTabs.add(tab.id);
           }
         }
       }
@@ -134,10 +128,6 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
         if (!tab) {
           if (tabId !== page.tabId) { childIds?.delete(tabId); continue; }
           throw new Error('任务标签页已关闭，请核对后再试。');
-        }
-        if (tabId === page.tabId && run.scheduled && tab.active && !page.ownWindow && !oauthChildTabs.has(tabId)
-          && !(returning && waitingForOAuth && oauthChildTabs.size)) {
-          throw new Error('运行页已被接管，请核对后再试。');
         }
         if (tabId === page.tabId && !loading && tab.pendingUrl) throw new Error('任务页面正在离开，请核对后再试。');
         if (tabId === page.tabId && !loading && tab.url !== page.url) {
@@ -157,11 +147,15 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       : '页面仍在加载或未到达预期页面，请检查网络、登录状态或页面地址。');
   };
   let executing = false;
-  if (run.scheduled) chrome.tabs.onActivated?.addListener(takeover);
   try {
     validateSteps(flow.steps);
     const plan = checkedSignIn(flow.steps,flow.signIn);
     if (!plan && flow.steps.some(step => step.kind === 'handoff')) throw new Error('请在编辑中设置 GitHub 重新登录，或从登录后页面开始。');
+    if (typeof chrome.tabs.query === 'function') {
+      const currentTabs = await wait(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []));
+      const activeTab = currentTabs.find(t => t.active && t.id !== undefined);
+      if (activeTab?.id !== undefined) priorTabId = activeTab.id;
+    }
     let reward = false;
     for (const [index, step] of flow.steps.entries()) {
       run.step = index + 1;
@@ -170,34 +164,31 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       if (settings.strictMode && (plan || flow.steps.some(s => 'control' in s)))
         throw new Error('严格模式需要逐步确认，无法自动操作控件。');
       if (step.kind === 'open') {
-        // Inactive background tabs throttle requestAnimationFrame and pause
-        // CSS/modal transitions in Chromium. Use an active tab for manual runs,
-        // and share one unfocused dedicated window across pages in scheduled runs.
+        // Both manual and scheduled runs open normal foreground tabs so pages
+        // render without background throttling; opened tabs are closed on done.
         let tab: chrome.tabs.Tab | undefined;
-        let ownWindow = false;
-        if (run.scheduled && typeof chrome.windows?.create === 'function') {
-          if (dedicatedWindowId !== undefined) {
-            tab = await wait(() => chrome.tabs.create({ windowId: dedicatedWindowId, active: false, url: step.url })).catch(() => undefined);
-            ownWindow = Boolean(tab?.id !== undefined);
-          }
-          if (!tab) {
-            const win = await wait(() => chrome.windows.create({ url: step.url, focused: false, type: 'normal', width: 1280, height: 860 }));
-            if (win?.id !== undefined) dedicatedWindowId = win.id;
+        try {
+          tab = await wait(() => chrome.tabs.create({ active: true, url: step.url }));
+        } catch {
+          if (typeof chrome.windows?.create === 'function') {
+            const win = await wait(() => chrome.windows.create({ url: step.url, focused: true, type: 'normal' }));
             tab = win?.tabs?.[0];
-            ownWindow = Boolean(tab?.id !== undefined);
           }
-        } else {
-          tab = await wait(() => chrome.tabs.create({ active: !run.scheduled, url: step.url }));
         }
         if (tab?.id === undefined) throw new Error('无法新建任务标签页。');
-        const windowId = tab.windowId ?? (ownWindow ? dedicatedWindowId : undefined);
+        openedTabIds.add(tab.id);
         pages.set(step.page, {
           tabId: tab.id, taskId: run.id + '-' + step.page, url: step.url,
-          ...(ownWindow ? { ownWindow: true } : {}),
-          ...(windowId !== undefined ? { windowId } : {}),
+          ...(tab.windowId !== undefined ? { windowId: tab.windowId } : {}),
         });
       }
       const page = pages.get(step.page)!;
+      if (step.kind !== 'open' && typeof chrome.tabs.update === 'function') {
+        const currentTab = await wait(() => chrome.tabs.get(page.tabId).catch(() => undefined));
+        if (currentTab && !currentTab.active) {
+          await wait(() => chrome.tabs.update(page.tabId, { active: true }).catch(() => undefined));
+        }
+      }
       if (step.kind === 'arrive' && page.url !== step.url) {
         page.url = step.url;
         page.documentId = undefined;
@@ -347,7 +338,7 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
                 .map(el => el.name!.slice(0, 20)))].slice(0, 4);
               blockedReason += closeNames.length
                 ? ` 可见关闭控件：${closeNames.join('、')}。`
-                : ` 共观察到 ${targets.length} 个控件，未见关闭按钮。`;
+                : ` 共观察到 ${targets.length} 个控件，未见关闭按钮${observation.hidden ? '（任务窗口处于后台或锁屏状态）' : ''}。`;
             }
           }
           if (Date.now() >= actionUntil) {
@@ -464,11 +455,9 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
         const onCreated = (tab: chrome.tabs.Tab) => {
           if (tab.id !== undefined && plan && isLikelyOAuthTab(tab, originTabId, originWindowId, plan.origin, github ? existingTabIds : undefined)) {
             spawned.add(tab.id);
-            oauthChildTabs.add(tab.id);
           }
         };
         if (github && plan) {
-          waitingForOAuth = true;
           chrome.tabs.onCreated?.addListener(onCreated);
         }
         try {
@@ -500,7 +489,7 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
               const landedTab = await wait(() => chrome.tabs.get(landedTabId).catch(() => undefined));
               page.tabId = landedTabId;
               page.windowId = landedTab?.windowId;
-              page.ownWindow = Boolean(dedicatedWindowId !== undefined && landedTab?.windowId === dedicatedWindowId);
+              openedTabIds.add(landedTabId);
               page.taskId = run.id + '-' + step.page + '-r';
               page.lastActionSeq = 0;
               await agent(page, 'AGENT_START');
@@ -539,7 +528,6 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
           }
         } finally {
           if (github && plan) {
-            waitingForOAuth = false;
             chrome.tabs.onCreated?.removeListener(onCreated);
           }
         }
@@ -579,7 +567,7 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       if (signal.aborted || run.status !== 'done') return;
       try {
         const tab = await wait(() => chrome.tabs.get(page.tabId));
-        if ((tab.active && !page.ownWindow) || tab.pinned || tab.pendingUrl || tab.url !== page.url) return;
+        if (tab.pinned || tab.pendingUrl || tab.url !== page.url) return;
         const [doc] = await wait(() => chrome.scripting.executeScript({ target: { tabId: page.tabId }, func: () => location.href }));
         if (doc?.documentId === page.documentId && doc?.result === page.url) await wait(() => chrome.tabs.remove(page.tabId));
       } catch { /* Leave a changed or inaccessible tab alone. */ }
@@ -589,7 +577,7 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
       if (signal.aborted || run.status !== 'done') return;
       try {
         const tab = await wait(() => chrome.tabs.get(page.tabId));
-        if ((tab.active && !page.ownWindow) || tab.pinned || tab.pendingUrl) return;
+        if (tab.pinned || tab.pendingUrl) return;
         const tabOrigin = safeOrigin(tab.url);
         const pageOrigin = safeOrigin(page.url);
         if (tabOrigin && pageOrigin && tabOrigin === pageOrigin) {
@@ -597,11 +585,12 @@ export async function replay(flow: AutomationFlow, run: AutomationRun, controlle
         }
       } catch { /* Leave a changed or inaccessible tab alone. */ }
     };
-    try {
-      await Promise.all([...pages.values()].map(release));
-      await Promise.all(retiredPages.map(releaseRetired));
+    await Promise.all([...pages.values()].map(release));
+    await Promise.all(retiredPages.map(releaseRetired));
+    if (!signal.aborted && run.status === 'done' && priorTabId !== undefined && !openedTabIds.has(priorTabId)
+      && typeof chrome.tabs.update === 'function') {
+      await wait(() => chrome.tabs.update(priorTabId!, { active: true })).catch(() => {});
     }
-    finally { chrome.tabs.onActivated?.removeListener(takeover); }
   }
   return { remappedSteps };
 }

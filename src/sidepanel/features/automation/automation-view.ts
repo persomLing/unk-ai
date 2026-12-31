@@ -219,7 +219,7 @@ export async function openAutomation() {
       <div id="auto-time"></div><p id="auto-schedule-note">${flow.verified ? '使用本地时间。浏览器重新启动后，错过的任务只补跑一次。修改步骤后需重新试跑。' : '保存并试跑成功后可设置定时。试跑会真实执行这些步骤。'}</p>
       ${!plan && flow.steps.some(s=>s.kind === 'handoff') ? '<p>此流程需手动登录。可在登录后的目标页点「从此开始」。</p>' : ''}
       <div class="auto-row auto-steps-head"><strong>操作步骤 · ${flow.steps.length}</strong>${button('optimize','AI 优化步骤','sparkles','accent')}</div><ol id="auto-steps">${timeline(flow.steps,true,Boolean(flow.signIn))}</ol>
-      <p>仅保存非敏感网址与参数。运行时会新开后台标签，成功后自动关闭。每次摘录最多保存 600 字。</p>
+      <p>仅保存非敏感网址与参数。运行时会在当前窗口新开标签页，成功后自动关闭。每次摘录最多保存 600 字。</p>
       ${flow.id ? button('delete','删除流程和记录','trash','danger') : ''}`;
     const timing = () => {
       const kind = get<HTMLSelectElement>('#auto-schedule').value;
