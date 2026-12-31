@@ -7,7 +7,7 @@
 **Paper & Ink 温润纸感 Chrome 侧栏 AI 助手**  
 边看网页边提问、多页对比、YouTube 与 B 站视频笔记、基金研究工作台与本地化对话管理
 
-[![Version](https://img.shields.io/badge/version-v0.20.24-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
+[![Version](https://img.shields.io/badge/version-v0.20.25-2f6b55?style=flat-square)](https://github.com/persomLing/unk-ai/releases)
 [![Platform](https://img.shields.io/badge/Chrome-Manifest%20V3-4a5568?style=flat-square)](#开始使用)
 [![API](https://img.shields.io/badge/Model-OpenAI%20Compatible-7a5a44?style=flat-square)](#模型与数据)
 [![Storage](https://img.shields.io/badge/Data-Local--First-5c6b73?style=flat-square)](#模型与数据)
@@ -20,7 +20,7 @@
 
 UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网页边提问、整理资料与沉淀长对话。支持接入自选的 OpenAI 兼容模型服务，会话与图片可自动同步保存到你的本地文件夹。
 
-当前源码版本为 **0.20.24**。已发布的安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
+当前源码版本为 **0.20.25**。已发布的安装包与更新说明见 [GitHub Releases](https://github.com/persomLing/unk-ai/releases)。
 
 ## 界面预览
 
@@ -102,7 +102,7 @@ UNK AI 是一个基于 Chrome 侧栏的本地优先 AI 助手，用于边看网�
 2. 在浏览器地址栏打开 `chrome://extensions`，开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择解压后的目录即可。
 
-> **从旧版升级至 0.20.24 需手动更新。** 定时任务增加了 `alarms` 权限，内置更新会拦截新增权限。解压 ZIP 覆盖原扩展目录，在 `chrome://extensions` 重新加载，再到「设置 → 插件与更新 → 版本更新」核对版本。详见[升级步骤](docs/USER-GUIDE.md#更新已安装的扩展)。
+> **从 0.20.23 或更早版本升级至 0.20.25 需手动更新。** 定时任务增加了 `alarms` 权限，内置更新会拦截新增权限。解压 ZIP 覆盖原扩展目录，在 `chrome://extensions` 重新加载，再到「设置 → 插件与更新 → 版本更新」核对版本。详见[升级步骤](docs/USER-GUIDE.md#更新已安装的扩展)。
 
 ### 方式二：从源码构建
 
