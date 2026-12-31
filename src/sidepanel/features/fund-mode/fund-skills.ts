@@ -44,6 +44,7 @@ export const FUND_DISCLAIMERS = Object.freeze({
   planning: '财务测算基于你提供的假设与盈米 MCP 模型结果，市场收益存在不确定性；本规划仅作情景参考，不构成收益承诺或投资建议。',
   allocation: '资产配置方案需结合有效风险测评、资金期限与流动性约束综合评估；历史回测与蒙特卡洛模拟不代表未来实际收益，不构成投资建议。',
   product: '基金费率、限额与确认规则以基金合同、招募说明书及销售机构最新公告为准；以上规则整理仅供参考，不构成交易指令。',
+  private: '资料仅覆盖盈米代销私募，披露频率与口径可能不同。历史业绩不预示未来表现，本研究不构成募集推介、投资建议或合格投资者认定。',
 });
 
 export const FUND_SKILLS = Object.freeze({
@@ -62,7 +63,7 @@ export const FUND_SKILLS = Object.freeze({
       '   - 权益/偏股混合：调 getStockAllocationAndMetricsByFundCode（PE/PB/ROE/集中度）、getFundIndustryAllocation、getFundBrinsonIndicator（配置/选股超额）与 fund-recovery-ability。若 getFundIndustryAllocation 对某只基金返回空数组（常见于最新季报尚未有中信口径穿透），可切换口径/省略报告期或改用重仓股与 getFundIndustryPreference 交叉补充，勿用相同参数重复空查。',
       '   - 债券基金：调 getBondIndicator（久期/杠杆/集中度）、getBondAllocationByFundCode（券种，assetType 用下划线如 bond_asset）、getBondFundCreditRatingLevel、getFundCampisiIndicator、getFundDiveCount。',
       '   - QDII 查 getQdFundAreaAllocation；指数基金查 getFundBenchmarkInfo；货币基金只看 7 日年化/万份收益/规模流动性，不跑股票归因。',
-      '4. 多基金对比时必调 GetFundsCorrelation 评估相关性与重仓重叠度。',
+      '4. 多基金对比用 GetFundsCorrelation 评估收益相关性。重仓重合度需另查同一报告期的持仓明细，标注披露范围，不能用相关性代替。',
       '5. 口径防误读与四项质检：异常值先做「净值日新鲜度 / 成立时长样本完整度 / 接口降级或隐藏标记 / 净值与累计收益自洽性（排除分红拆分）」四项核查；managers[].periodReturn 是基金经理历史从业期回报，绝不能写成“本基金任职回报”；不编造无字段支撑的指标。缺少持仓穿透时，结论止步于“风险收益特征偏离”，不臆测具体操盘动作。',
       '6. 研报从 `> **核心结论**`、`fund-kpi` 与读图口径开始。全量累计收益和动态回撤用 `RenderEchart` 双轴绑定。单年月份明细加累计用 `combo`，归因贡献用 `waterfall`，多基风险收益用 `scatter`。再给比较表、必要的 `fund-steps` 和 `> **风险提示**`。',
     ].join('\n'),
@@ -94,7 +95,7 @@ export const FUND_SKILLS = Object.freeze({
       '1. 身份与权重标准化：先用 GuessFundCode + BatchGetFundsDetail 核对每只基金；若涉及多只基金金额或权重，优先调用本地工具 calculate_portfolio_math（不扣远端额度）合并重复基金、计算归一化权重与 HHI 集中度。纯权重输入使用名义金额测算，严禁表述为用户真实资产。',
       '2. 完整体检调用链：DiagnoseFundPortfolio（综合诊断）→ GetFundAssetClassAnalysis / GetAssetAllocation（六大类资产穿透）→ GetFundsCorrelation（只传 [{fundCode}]，严禁传 amount/fundName）→ GetFundsBackTest（传 [{fundCode, amount}]，严禁传 fundName）→ AnalyzePortfolioRisk。',
       '3. 进阶情景（按需）：流动性查 BatchGetFundTradeLimit + BatchGetFundTradeRules；未来情景调 MonteCarloSimulate（必须齐全六大类键且合计为 1，未穿透出的类别严禁填 0；且不可用于模拟定投路径）。',
-      '4. 避坑红线：GetPortfolioNavHistory 仅用于投顾组合 poCode，绝不能用于用户自建基金篮子。',
+      '4. 避坑红线：GetPortfolioNavHistoryV2 和旧版 GetPortfolioNavHistory 仅用于投顾组合 poCode，绝不能用于自建基金篮子。',
       '5. 从核心结论与组合指标入手。实际相关性矩阵用 `heatmap`，资产穿透用 `sankey` 或 `donut`，全量回测用 `RenderEchart`。附权重与相关性表，按证据、问题、改善目标、代价和待确认条件组织建议，结尾给风险提示。',
     ].join('\n'),
   },
@@ -109,8 +110,22 @@ export const FUND_SKILLS = Object.freeze({
       '【执行 Skill：strategy-analysis（投顾策略分析 SOP）】',
       '1. 策略识别：先用 StrategySearchByKeyword 定位策略代码，或用 GetFundRelatedStrategies(fundCode) 反查重仓持有某基金的投顾策略。',
       '2. 全面拆解：调 GetStrategyDetails → BatchGetStrategyRiskInfo → GetStrategyAssetClassAnalysis → GetStrategyBenchmark → BatchGetStrategiesComposition（当前持仓截面）与 BatchGetPoTradeComposition（交易成分）→ GetStrategyAdjustments（历史调仓记录）→ GetAdvisorChargeFeeModel / GetPomodelTradeRule（费率与规则）。',
-      '3. 避坑红线：区分「当前持仓截面」与「交易成分」；GetPortfolioNavHistory 仅能传接口核验返回的 poCode，严禁直接代入 strategyCode 或 assetPlanId。',
+      '3. 区分当前持仓截面与交易成分。策略净值优先 GetPortfolioNavHistoryV2（poCode，可选 start、end），目录仅有旧版时使用 GetPortfolioNavHistory。只用接口核验的 poCode，不能用 strategyCode 或 assetPlanId 代替。',
       '4. 输出结构：策略定位与主理人 → 风险收益与基准对比 → 大类穿透与底层持仓 → 调仓纪律与风格变化 → 投顾费率模式与适配人群。策略净值用 `RenderEchart` 绑定全量序列，已披露的大类权重可配 `donut`。',
+    ].join('\n'),
+  },
+  'private-fund': {
+    id: 'private-fund',
+    name: '代销私募研究',
+    shortLabel: '私募研究',
+    icon: 'file-search',
+    disclaimerType: 'private',
+    preloadCategories: ['private_fund'],
+    sop: [
+      '仅研究盈米代销范围，不查询个人账户，不进行认购、推介或适当性判断。工具未开放时说明缺口，不能用公募接口代替。',
+      '先用 GetPrivateFundResolve 确认产品。多候选时列出名称与代码，等待用户确认，不自行选第一条。按策略筛选时先查 GetPrivateFundStrategyTree，再用 GetPrivateFundSearch，风险等级不能作为唯一条件。',
+      '产品概览、开放日与合同摘要用 GetPrivateFundOverview。管理人档案用 GetPrivateFundManagerProfile，多家同名先确认登记编号，档案不能当成尽调结论。',
+      '用 GetPrivateFundMetrics 核对同区间、同基准收益、超额、回撤和波动。标明净值日、披露频率和样本缺口，不拼接不同份额。先用白话概括，再列证据、风险和待核实事项。',
     ].join('\n'),
   },
   'market-analysis': {
@@ -173,6 +188,7 @@ export function disclaimerForSkill(skillId: string | null | undefined) {
 export function inferFundSkillId(question: unknown = ''): FundSkillId | '' {
   const q = String(question || '').trim();
   if (!q) return '';
+  if (/私募/.test(q)) return 'private-fund';
   if (/投顾|策略|发车|调仓|主理人/.test(q)) return 'strategy-analysis';
   if (/组合|持仓|回测|蒙特卡洛|分散|相关性|仓位配比/.test(q)) return 'portfolio-analysis';
   if (/家庭|现金流|资产负债|养老|教育金|四笔钱|资产配置方案|规划/.test(q)) return 'wealth-planning';
@@ -257,7 +273,7 @@ export function sanitizeFundToolArgs(toolName: string, rawArgs: unknown = {}) {
     return args;
   }
 
-  if (toolName === 'GetPortfolioNavHistory') {
+  if (toolName === 'GetPortfolioNavHistory' || toolName === 'GetPortfolioNavHistoryV2') {
     delete args.poManagerId;
     delete args.broker;
     return args;

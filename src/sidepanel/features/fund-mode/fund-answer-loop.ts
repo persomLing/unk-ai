@@ -111,6 +111,7 @@ import {
   discoverToolsSchema,
   extractSafeChartUrls,
   filterAvailableFundTools,
+  hasPersonalFundInput,
   fundToolCacheTtl,
   fundToolLabel,
   isBlockedFundTool,
@@ -600,6 +601,7 @@ export async function createFundToolSession({
     }
     if (!isAllowed(name)) throw new Error(`本轮尚未开放盈米 MCP 工具：${name}`);
 
+    if (hasPersonalFundInput(args)) throw new Error('基金研究不支持个人账户参数。');
     const sanitizedArgs = sanitizeFundToolArgs(name, args);
     const ttl = fundToolCacheTtl(name);
     const startedAt = now();

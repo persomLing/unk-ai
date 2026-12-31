@@ -6,6 +6,7 @@ import {
   syncAccountProfile,
 } from '../../../utils/account-auth.ts';
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
+import { filterAvailableFundTools, hasPersonalFundInput, isPersonalFundTool } from './fund-tool-registry.ts';
 
 type FundStorage = Pick<chrome.storage.StorageArea, 'get' | 'set' | 'remove'> | null;
 type McpClient = ReturnType<typeof createMcpHttpClient>;
@@ -277,11 +278,23 @@ export function createYingmiMcpClient({
     ? { Authorization: `Bearer ${key}` }
     : { 'x-api-key': key };
   const resolvedAllowedServer = accountServerUrl || (authMode === 'bearer' ? tryOriginForUnkMcp(endpoint) : '');
-  return createMcpHttpClient({
+  const client = createMcpHttpClient({
     endpoint,
     headers,
     allowedAccountServerUrl: resolvedAllowedServer,
     ...(transport ? { transport } : {}),
+  });
+  return Object.freeze({
+    ...client,
+    get sessionId() { return client.sessionId; },
+    get serverInfo() { return client.serverInfo; },
+    get lastQuota() { return client.lastQuota; },
+    async callTool(...params: Parameters<McpClient['callTool']>) {
+      if (isPersonalFundTool(params[0]) || hasPersonalFundInput(params[1])) {
+        throw new Error('基金研究不提供个人账户查询。');
+      }
+      return client.callTool(...params);
+    },
   });
 }
 
@@ -300,12 +313,13 @@ export async function testFundModeConnection({
   const tools = await client.listTools({ signal, timeoutMs: 20000 });
   const latencyMs = Math.max(0, now() - startedAt);
   await saveCachedMcpTools(client.endpoint, tools, { storage, now });
+  const available = filterAvailableFundTools(tools);
   return {
     ok: true,
     endpoint: client.endpoint,
-    toolCount: tools.length,
+    toolCount: available.length,
     latencyMs,
     serverInfo: client.serverInfo,
-    tools,
+    tools: available,
   };
 }

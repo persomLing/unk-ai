@@ -47,7 +47,7 @@ export function isLocalFundTool(name: string) {
 const SHORT_TTL_MS = 10 * 60 * 1000;
 const MEDIUM_TTL_MS = 30 * 60 * 1000;
 
-/** Layer 1: 18 high-frequency core tools exposed by default in Fund Mode. */
+/** High-frequency core tools exposed by default in Fund Mode. */
 export const CORE_FUND_TOOL_NAMES = Object.freeze([
   'GuessFundCode',
   'SearchFunds',
@@ -112,6 +112,7 @@ export const FUND_TOOL_CATEGORIES = Object.freeze({
       'GetStrategyDetails',
       'GetFundRelatedStrategies',
       'BatchGetStrategyRiskInfo',
+      'GetPortfolioNavHistoryV2',
       'GetPortfolioNavHistory',
       'BatchGetStrategiesComposition',
       'BatchGetPoTradeComposition',
@@ -120,6 +121,14 @@ export const FUND_TOOL_CATEGORIES = Object.freeze({
       'GetStrategyAdjustments',
       'GetAdvisorChargeFeeModel',
       'GetPomodelTradeRule',
+    ],
+  },
+  private_fund: {
+    label: '代销私募研究',
+    description: '仅限盈米代销范围。产品消歧、策略分类、搜索、产品概览、管理人档案与区间业绩',
+    tools: [
+      'GetPrivateFundResolve', 'GetPrivateFundSearch', 'GetPrivateFundStrategyTree',
+      'GetPrivateFundOverview', 'GetPrivateFundManagerProfile', 'GetPrivateFundMetrics',
     ],
   },
   wealth_planning: {
@@ -204,6 +213,23 @@ function hasMutatingDescription(description: string) {
   });
 }
 
+// Read-only is insufficient here. The Yingmi user-data group includes a report
+// endpoint without the GetUser prefix. Check identifiers in nested inputs too.
+const PERSONAL_TOOL = /user|account|customer|watchlist|followproduct|assetanalysisreports?|(?:get|list|query|read|fetch)my|personal(?:asset|portfolio|profit|holding)/i;
+const PERSONAL_DESCRIPTION = /(?:用户|本人|我的|个人|登录者)(?:的|在且慢的)?(?:账户|账号|持仓|资产树|收益日历|关注产品|关注列表|自选|资产曲线)|(?:账户|账号)(?:诊断|收益|资产|持仓|回撤)|\b(?:my|user(?:'s)?|personal|customer)\s+(?:account|holdings?|assets?|watchlist|portfolio|positions?|balances?)\b/i;
+const PERSONAL_FIELD = /^(?:(?:user|account|client|customer|investor|member|owner|tradeaccount|fundaccount|subaccount|qiemanuser)(?:id|ids|number|no|code|key|token)?|uid|openid|mobilephone|idcard|accesstoken|usemyholdings)$/i;
+
+export function hasPersonalFundInput(value: unknown, depth = 0): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 24) return true;
+  return Object.entries(value).some(([key, item]) =>
+    PERSONAL_FIELD.test(key.replace(/[_-]/g, '')) || hasPersonalFundInput(item, depth + 1));
+}
+
+export function isPersonalFundTool(name: string) {
+  return PERSONAL_TOOL.test(name.replace(/[_-]/g, ''));
+}
+
 /** The catalog and every activation path use the same checked read-only boundary. */
 export function filterAvailableFundTools(tools: readonly FundMcpTool[] = []) {
   const available = new Map<string, FundMcpTool>();
@@ -215,6 +241,8 @@ export function filterAvailableFundTools(tools: readonly FundMcpTool[] = []) {
     const safe = !isBlockedFundTool(name) && !RESERVED_TOOL_NAMES.has(name.toLowerCase())
       && annotations?.readOnlyHint !== false && annotations?.destructiveHint !== true
       && (KNOWN_READ_ONLY_TOOLS.has(name) || annotations?.readOnlyHint === true)
+      && !isPersonalFundTool(name) && !hasPersonalFundInput(tool.inputSchema)
+      && !PERSONAL_DESCRIPTION.test(`${tool.title ?? ''} ${tool.description ?? ''}`)
       && !hasMutatingToolName(name) && !hasMutatingDescription(String(tool.description || ''));
     if (safe) {
       if (!available.has(name)) available.set(name, tool);
@@ -264,6 +292,13 @@ const TOOL_LABELS = Object.freeze({
   GetFundDiagnosis: '生成基金综合诊断',
   BatchGetStrategyRiskInfo: '查询策略风险画像',
   GetPortfolioNavHistory: '查询组合历史净值',
+  GetPortfolioNavHistoryV2: '查询投顾策略区间净值',
+  GetPrivateFundResolve: '识别代销私募产品',
+  GetPrivateFundSearch: '筛选代销私募产品',
+  GetPrivateFundStrategyTree: '核对私募策略分类',
+  GetPrivateFundOverview: '查询代销私募概览',
+  GetPrivateFundManagerProfile: '核验私募管理人档案',
+  GetPrivateFundMetrics: '查询私募区间业绩',
   GetFundRelatedStrategies: '反查重仓投顾策略',
   StrategySearchByKeyword: '搜索投顾策略',
   GetStrategyDetails: '查询投顾策略详情',

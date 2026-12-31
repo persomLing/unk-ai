@@ -32,6 +32,8 @@ interface FundModeControllerOptions {
   welcome?: HTMLElement | null;
   fundBar?: HTMLElement | null;
   fundWelcome?: HTMLElement | null;
+  getConversationId?(): string;
+  readDraft?(): string;
   input?: FundInput | null;
   attachMenuFundBtn?: HTMLElement | null;
   fundSkillChip?: HTMLElement | null;
@@ -69,6 +71,9 @@ interface FundSchemaProperty { default?: unknown; enum?: unknown[]; type?: strin
 import { icon } from '../../icons.ts';
 import { escapeHtml, toast } from '../../core/dom.ts';
 import { createTopicCarousel } from '../welcome/topic-carousel.ts';
+import { createFundResearchDesk, fundBasketButtonContent } from './fund-research-view.ts';
+import { fundTrend, planFundLookup, readFundSnapshots, trendWindow } from './fund-research.ts';
+import type { FundQuery } from './fund-research.ts';
 import { awaitWithTimeout } from '../../../utils/abortable.ts';
 import { ACCOUNT_SESSION_KEY } from '../../../utils/account-auth.ts';
 import {
@@ -199,12 +204,12 @@ export const FUND_WORKFLOW_ITEMS: readonly FundWorkflow[] = Object.freeze([
     skillId: 'portfolio-analysis',
     command: '/portfolio',
     icon: 'pie-chart',
-    title: '持仓组合诊断回测',
-    menuDesc: '已买多只基金体检：看集中度与历史表现',
+    title: '组合诊断回测',
+    menuDesc: '看配比、集中度与历史表现',
     description: '本地精准归一化与 HHI 测算，叠加资产穿透、相关性、回测与情景模拟',
-    tip: '手里有 2 只以上基金时做全身检查，看看是不是全押在同一个行业、历史表现如何。',
+    tip: '输入假设配比，比较不同组合的行业集中度与历史表现。',
     example: '如「110011 占40%，005827 占60%」',
-    prompt: '请帮我诊断并回测以下基金持仓组合（补充基金代码与金额或占比）：\n',
+    prompt: '请帮我诊断并回测以下模拟组合（补充基金代码与占比）：\n',
     autoSend: false,
     keywords: ['zuhe', 'portfolio', '持仓', '组合', '回测', '蒙特卡洛'],
   },
@@ -221,6 +226,19 @@ export const FUND_WORKFLOW_ITEMS: readonly FundWorkflow[] = Object.freeze([
     prompt: '请按投顾策略研究框架分析这个策略（名称或代码，也可反查重仓某只基金的策略）：',
     autoSend: false,
     keywords: ['celue', 'strategy', '投顾', '策略', '调仓'],
+  },
+  {
+    id: 'private-research',
+    skillId: 'private-fund',
+    command: '/private',
+    icon: 'file-search',
+    title: '代销私募研究',
+    menuDesc: '核对管理人、合同和区间业绩',
+    tip: '仅限盈米代销产品。出现同名产品时，先确认代码与份额。',
+    example: '如「主观多头有哪些策略分类？」',
+    prompt: '请在盈米代销私募范围内研究以下产品或策略，核对身份、管理人、合同要点与相对基准表现。若有多项匹配先列候选：',
+    autoSend: false,
+    keywords: ['private', 'simu', '私募', '管理人'],
   },
   {
     id: 'wealth-plan',
@@ -244,7 +262,7 @@ export const FUND_WORKFLOW_ITEMS: readonly FundWorkflow[] = Object.freeze([
     title: '费率规则与交易日历',
     menuDesc: '查手续费、A/C类对比与赎回到账日',
     description: '核验基金申赎/限额状态、A/C 类费率成本对比、分红与确认到账时间',
-    tip: '避开 7 天 1.5% 高额赎回费！一键查买卖费率、买 A 类还是 C 类划算、哪天到账。',
+    tip: '按实际费率阶梯比较 A 类和 C 类的持有成本，核对赎回确认时间。',
     example: '如「005827 持有一个月买A还是买C？今天卖哪天到账？」',
     prompt: '请帮我核验以下基金的申赎状态、费率阶梯（含 7 天赎回费）、限额及确认到账时间轴：',
     autoSend: false,
@@ -645,6 +663,8 @@ export function createFundModeController({
   welcome,
   fundBar,
   fundWelcome,
+  getConversationId = () => '',
+  readDraft = () => input?.value ?? '',
   input,
   attachMenuFundBtn,
   fundSkillChip,
@@ -691,8 +711,9 @@ export function createFundModeController({
   let autoFetchedDate = '';
   let lastHasMessages = false;
   let lastBarHtml = '';
-  let lastWelcomeHtml = '';
+  let lastMarketHtml = '';
   let fundCarousel: ReturnType<typeof createTopicCarousel> | null = null;
+  let desk: ReturnType<typeof createFundResearchDesk> | null = null;
   let disposed = false;
   let stateRevision = 0;
   let tempController: AbortController | null = null;
@@ -700,16 +721,42 @@ export function createFundModeController({
   const defaultPlaceholder = input?.getAttribute?.('placeholder') || '输入消息…';
   const waitForStorage = <T>(pending: T, signal = lifetime.signal) => awaitWithTimeout(pending, { signal, timeoutMs: 5000 });
 
+  function syncCarousel() {
+    fundCarousel?.setActive(Boolean(active && !disposed && !lastHasMessages && !desk?.visible));
+  }
+
+  function openResearchDesk(pane: 'lookup' | 'model') {
+    if (!doc || !active || disposed) return;
+    desk ??= createFundResearchDesk({
+      doc, owner: getConversationId, readDraft, onVisibilityChange: syncCarousel,
+      lookup: async (query, signal) => {
+        const data = await lookupFunds(query, signal);
+        signal.throwIfAborted();
+        return readFundSnapshots(data, query);
+      },
+      trend: async (codes, period, signal) => {
+        const query = trendWindow(codes, period, now());
+        const data = await lookupFunds(query, signal);
+        signal.throwIfAborted();
+        return fundTrend(data, query);
+      },
+      basket: (code, name) => runFundCodeAction('basket', code, name),
+      draft: fillQuickDraft, settings: () => onOpenSettings?.(),
+    });
+    desk.sync(active, hasFundModeApiKey(config), basketItems);
+    desk.open(pane);
+  }
+
   function isInBasket(code: string) {
     return basketItems.some(item => item.code === code);
   }
 
-  function renderInlineFundActions(code: string, name?: string) {
+  function renderInlineFundActions(code: string, name?: string, { showLabels = false } = {}) {
     const attributes = `data-fund-code="${escapeHtml(code)}"${name ? ` data-fund-name="${escapeHtml(name)}"` : ''}`;
     return `<span class="fund-inline-actions">
-      <button type="button" class="fund-inline-action fund-inline-fees" data-fund-code-action="fees" ${attributes} aria-label="查询 ${escapeHtml(code)} 费率与限额" title="查询费率与限额">费率</button>
-      <button type="button" class="fund-inline-action fund-basket-toggle" data-fund-code-action="basket" data-fund-focus="inline-basket-${escapeHtml(code)}" ${attributes} aria-pressed="false" aria-label="${escapeHtml(code)} 对比篮子" title="加入对比篮子">
-        <span class="fund-basket-add">${icon('plus')}</span><span class="fund-basket-added">${icon('check')}</span>
+      <button type="button" class="fund-sheet-action fund-inline-fees" data-fund-code-action="fees" ${attributes} aria-label="查询 ${escapeHtml(code)} 费率与限额" title="查询费率与限额">费率</button>
+      <button type="button" class="fund-sheet-action fund-basket-toggle" data-fund-code-action="basket" data-fund-focus="inline-basket-${escapeHtml(code)}" ${attributes} aria-pressed="false" aria-label="${escapeHtml(code)} 对比篮子" title="加入对比篮子">
+        ${fundBasketButtonContent(showLabels)}
       </button>
     </span>`;
   }
@@ -749,7 +796,11 @@ export function createFundModeController({
           <button type="button" class="fund-inline-action fund-basket-close" data-fund-action="close-basket" data-fund-focus="close-basket" aria-label="关闭对比篮子" title="关闭对比篮子">${icon('close')}</button>
         </div>
       </div>
-      ${count ? `<ul class="fund-basket-items">${items}</ul>` : '<p class="fund-basket-empty">从研报、速览或当前页加入基金。</p>'}
+      ${count ? `<ul class="fund-basket-items">${items}</ul>` : '<p class="fund-basket-empty">查基金后点「+ 对比」，也可以从研报、速览或当前页加入。</p>'}
+      <div class="fund-basket-actions">
+        <button type="button" class="fund-inline-action" data-fund-action="find-funds">查基金</button>
+        <button type="button" class="fund-inline-action" data-fund-action="model-funds">模拟配比</button>
+      </div>
       <div class="fund-basket-actions">
         ${BASKET_WORKFLOWS.map(workflow => `<button type="button" class="fund-inline-action" data-fund-basket-run="${workflow.action}" data-fund-focus="basket-${workflow.action}"${count < workflow.minimum ? ' disabled' : ''}>${workflow.label}</button>`).join('')}
       </div>
@@ -790,6 +841,7 @@ export function createFundModeController({
           : '无法读取或保存本机对比篮子，请重试。';
       }
       if (interactive) basketFeedback = notice;
+      desk?.sync(active, hasFundModeApiKey(config), basketItems);
       renderBar();
       renderSkillChip();
       for (const root of [fundBar, fundWelcome, pageHint]) syncInlineBasketToggles(root);
@@ -1009,14 +1061,11 @@ export function createFundModeController({
     const dotClass = configured ? 'fund-mode-dot is-live' : 'fund-mode-dot is-unconfigured';
     let usageMarkup = '<span class="fund-mode-usage">未配置密钥</span>';
     if (configured) {
-      const channelPrefix = config?.source === 'server-default' ? '默认盈米 · ' : '';
-      const serverTip = config?.source === 'server-default'
-        ? '当前自动使用账号后台默认盈米密钥（无需个人填写） · '
-        : '';
+      const serverTip = config?.source === 'server-default' ? '默认盈米 · ' : '';
       if (usage.source === 'remote' && usage.limit) {
-        usageMarkup = `<a class="fund-mode-usage fund-mode-usage-link" href="https://qieman.com/mcp/account?tab=usage" target="_blank" rel="noopener noreferrer" title="${serverTip}来自 MCP 服务端实时额度 · 点击打开控制台">${channelPrefix}今日 ${usage.count}/${usage.limit}</a>`;
+        usageMarkup = `<span class="fund-mode-usage" title="${serverTip}服务端今日已用 ${usage.count} 次，上限 ${usage.limit} 次">${usage.count}/${usage.limit}</span>`;
       } else {
-        usageMarkup = `<a class="fund-mode-usage fund-mode-usage-link" href="https://qieman.com/mcp/account?tab=usage" target="_blank" rel="noopener noreferrer" title="${serverTip}本机兜底计数（盈米 MCP 网关未返回实时额度头）· 点击前往控制台查看全端真实用量">${channelPrefix}本机今日 ${usage.count} 次 ↗</a>`;
+        usageMarkup = `<span class="fund-mode-usage" title="${serverTip}今日仅统计本机调用，盈米未返回实时额度">本机 ${usage.count} 次</span>`;
       }
     }
     const nextHtml = `
@@ -1043,7 +1092,7 @@ export function createFundModeController({
 
   function renderEditorialSheet(configured: boolean, pageVerifyItem: FundWorkflow | undefined) {
     const toolCaption = toolCount === null ? '盈米只读工具 · 输入 / 呼出指令' : `盈米 ${toolCount} 项只读工具 · 输入 / 呼出指令`;
-    const marketTime = tempSnapshot?.updatedOn ? ` · 截至 ${escapeHtml(tempSnapshot.updatedOn.replace(/^\d{4}年/, ''))}` : '';
+    const marketTime = tempSnapshot?.updatedOn ? `截至 ${escapeHtml(tempSnapshot.updatedOn.replace(/^\d{4}年/, ''))}` : '';
 
     const verifyBtn = pageVerifyItem ? `
       <button type="button" class="fund-sheet-action" data-fund-scenario="${pageVerifyItem.id}" data-fund-tip="${escapeHtml(pageVerifyItem.tip || '')}" data-fund-example="${escapeHtml(pageVerifyItem.example || '')}">
@@ -1054,7 +1103,10 @@ export function createFundModeController({
 
     let ledgerHtml = '';
     if (!configured) {
-      ledgerHtml = '<p class="fund-temp-empty">配置盈米 MCP API Key 后，自动同步当日市场温度与宽基估值。</p>';
+      ledgerHtml = `<div class="fund-setup-callout">
+        <span>连接盈米 MCP 后可查询基金与行情。</span>
+        <button type="button" data-fund-action="open-settings">去设置</button>
+      </div>`;
     } else if (tempLoading && !tempSnapshot?.hasData) {
       ledgerHtml = '<div class="fund-temp-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>';
     } else if (tempError && !tempSnapshot?.hasData) {
@@ -1062,7 +1114,7 @@ export function createFundModeController({
     } else if (tempSnapshot?.hasData) {
       const gaugesHtml = tempSnapshot.gauges.length
         ? `<div class="fund-ledger-grid">${tempSnapshot.gauges.map(g => {
-          const pctPos = Math.max(4, Math.min(100, g.value));
+          const pctPos = Math.max(0, Math.min(100, g.value));
           const displayLevel = normalizeLevelLabel(g.level, temperatureRating(g.value).level);
           return `
             <div class="fund-ledger-col tone-${g.tone}">
@@ -1096,7 +1148,7 @@ export function createFundModeController({
             <span class="fund-sheet-kicker">FUND FOLIO · 市场温度计</span>
             <div class="fund-sheet-title-row">
               <h2>基金研究工作台</h2>
-              <span class="fund-sheet-time">${toolCaption}${marketTime}</span>
+              <span class="fund-sheet-time" title="${toolCaption}">${marketTime || toolCaption}</span>
             </div>
           </div>
           <div class="fund-sheet-controls">
@@ -1151,7 +1203,7 @@ export function createFundModeController({
                 <span class="fund-popular-code">${escapeHtml(item.code)}</span>
                 <span class="fund-popular-name">${escapeHtml(item.name)}</span>
               </button>
-              ${renderInlineFundActions(item.code, item.name)}
+              ${renderInlineFundActions(item.code, item.name, { showLabels: true })}
             </div>
           `).join('')}</div>
           ${compact ? '<p class="fund-feed-footnote">口径：近几日且慢基金页关注热度，非收益榜或推荐。</p>' : ''}
@@ -1165,14 +1217,14 @@ export function createFundModeController({
           const metaHtml = [item.date ? escapeHtml(item.date) : '', countHtml].filter(Boolean).join(' · ');
           return `
           <li class="fund-alert-row">
-            <div class="fund-alert-heading">
-              <button type="button" class="fund-popular-chip" data-fund-code-action="inspect" data-fund-code="${escapeHtml(item.code)}" title="深度体检 ${escapeHtml(item.name || item.code)}">
+            <button type="button" class="fund-alert-main" data-fund-code-action="inspect" data-fund-code="${escapeHtml(item.code)}" title="深度体检 ${escapeHtml(item.name || item.code)}">
+              <span class="fund-alert-heading">
                 <span class="fund-popular-code">${escapeHtml(item.code)}</span>
                 ${item.name ? `<span class="fund-popular-name">${escapeHtml(item.name)}</span>` : ''}
-              </button>
-              ${renderInlineFundActions(item.code, item.name)}
-            </div>
-            ${metaHtml || item.reason ? `<p>${metaHtml ? `<span class="fund-alert-date">${metaHtml}</span>` : ''}${escapeHtml(item.reason)}</p>` : ''}
+              </span>
+              ${metaHtml || item.reason ? `<span class="fund-alert-meta">${metaHtml ? `<span class="fund-alert-date">${metaHtml}</span>` : ''}${escapeHtml(item.reason)}</span>` : ''}
+            </button>
+            ${renderInlineFundActions(item.code, item.name)}
           </li>
         `;
         }).join('')}</ul>${alerts.some(item => !item.reason) ? '<p class="fund-feed-footnote">有记录未返回异动说明。</p>' : ''}`;
@@ -1232,23 +1284,11 @@ export function createFundModeController({
     const win = viewport?.ownerDocument?.defaultView;
     if (!viewport || !track || !win?.ResizeObserver || !win?.IntersectionObserver || !win?.matchMedia) return;
     fundCarousel = createTopicCarousel({ viewport, track });
-    fundCarousel.setActive(true);
+    syncCarousel();
   }
 
-  function renderWelcome(hasMessages = false) {
-    lastHasMessages = Boolean(hasMessages);
-    if (!fundWelcome) return;
-    const showFundWelcome = active && !lastHasMessages;
-    fundWelcome.hidden = !showFundWelcome;
-    if (welcome) welcome.hidden = showFundWelcome || lastHasMessages;
-    if (!showFundWelcome) {
-      fundCarousel?.setActive(false);
-      return;
-    }
-
-    const configured = hasFundModeApiKey(config);
+  function renderWorkflows() {
     const carouselItems = FUND_WORKFLOW_ITEMS.filter(card => !card.wide);
-    const pageVerifyItem = FUND_WORKFLOW_ITEMS.find(card => card.wide);
     const carouselCardsHtml = carouselItems.map(card => `
       <button type="button" class="fund-quick-card fund-carousel-card" data-fund-scenario="${card.id}" data-fund-tip="${escapeHtml(card.tip || '')}" data-fund-example="${escapeHtml(card.example || '')}">
         <span class="fund-card-icon" aria-hidden="true">${icon(card.icon)}</span>
@@ -1259,31 +1299,44 @@ export function createFundModeController({
       </button>
     `).join('');
 
-    const nextWelcomeHtml = `
-      ${renderEditorialSheet(configured, pageVerifyItem)}
-      <div class="fund-setup-callout"${configured ? ' hidden' : ''}>
-        <span>尚未配置盈米 MCP API Key，配置后即可在基金模式下查询专业数据。</span>
-        <button type="button" data-fund-action="open-settings">去设置配置</button>
-      </div>
-      ${renderFeedWidget(configured)}
+    return `
       <section class="fund-workflows-section" aria-label="盈米投研 SOP 快捷指令">
         <header class="fund-workflows-header">
           <h3>投研工作流</h3>
-          <span>悬停看用法示例 · 可左右拖拽</span>
+          <button type="button" class="fund-sheet-action is-accent" data-fund-action="find-funds" aria-haspopup="dialog" title="查基金、条件选基和模拟组合">${icon('search')}查基金</button>
         </header>
         <div id="fund-carousel" class="fund-carousel" role="region" aria-label="投研工作流轮播">
           <div class="fund-carousel-track">${carouselCardsHtml}</div>
         </div>
       </section>
     `;
-    if (nextWelcomeHtml !== lastWelcomeHtml) {
-      lastWelcomeHtml = nextWelcomeHtml;
-      replaceWorkbenchMarkup(fundWelcome, nextWelcomeHtml);
-      syncInlineBasketToggles(fundWelcome);
-      mountFundCarousel();
+  }
+
+  function renderWelcome(hasMessages = false) {
+    if (!lastHasMessages && hasMessages) desk?.close();
+    lastHasMessages = Boolean(hasMessages);
+    const configured = hasFundModeApiKey(config);
+    desk?.sync(active, configured, basketItems);
+    if (!fundWelcome) return;
+    const showFundWelcome = active && !lastHasMessages;
+    fundWelcome.hidden = !showFundWelcome;
+    if (welcome) welcome.hidden = showFundWelcome || lastHasMessages;
+    syncCarousel();
+    if (!showFundWelcome) return;
+
+    // Keep the workflow track, its focus and drag position across market updates.
+    const pageVerifyItem = FUND_WORKFLOW_ITEMS.find(card => card.wide);
+    const html = renderEditorialSheet(configured, pageVerifyItem) + renderFeedWidget(configured);
+    if (html === lastMarketHtml) return;
+    lastMarketHtml = html;
+    const market = fundWelcome.querySelector<HTMLElement>('[data-fund-market]');
+    if (market) {
+      replaceWorkbenchMarkup(market, html);
     } else {
-      fundCarousel?.setActive(true);
+      fundWelcome.innerHTML = `<div data-fund-market>${html}</div>${renderWorkflows()}`;
+      mountFundCarousel();
     }
+    syncInlineBasketToggles(market ?? fundWelcome);
   }
 
   function syncMenuAndComposer() {
@@ -1293,7 +1346,7 @@ export function createFundModeController({
     }
     if (input) {
       input.placeholder = active
-        ? '输入基金代码/名称、粘贴持仓，或输入 / 查看基金快捷指令…'
+        ? '输入代码、名称或模拟配比，输入 / 查看研究指令…'
         : defaultPlaceholder;
     }
     if (attachMenuFundBtn) {
@@ -1338,7 +1391,7 @@ export function createFundModeController({
       ${basketHintVisible() ? `<span class="fund-skill-basket-hint">
         <button type="button" class="fund-inline-action" data-fund-insert-basket>填入篮子 ${basketItems.length} 只</button>
         <button type="button" class="fund-inline-action fund-basket-close" data-fund-dismiss-basket-hint aria-label="本轮隐藏篮子提示" title="本轮隐藏篮子提示">${icon('close')}</button>
-      </span>` : '<small>已按盈米官方 SOP 预加载对应分析工具</small>'}
+      </span>` : '<small>可编辑问题，确认后发送</small>'}
     `;
     if (nextHtml !== lastSkillHtml) {
       lastSkillHtml = nextHtml;
@@ -1369,6 +1422,49 @@ export function createFundModeController({
     if (signal.aborted) return;
     const nextUsage = await waitForStorage(incrementDailyFundUsage(1, { storage, now }), signal).catch(() => null);
     if (!signal.aborted && nextUsage) usage = nextUsage;
+  }
+
+  // A deliberate lookup uses one whitelisted product query. A name returns
+  // candidates only. No model, conversation writes, or account data are involved.
+  async function lookupFunds(query: FundQuery, signal: AbortSignal) {
+    const current = config;
+    const owner = getConversationId();
+    const checkpoint = () => {
+      signal.throwIfAborted();
+      if (disposed || !active || owner !== getConversationId() || current?.endpoint !== config?.endpoint
+        || current?.apiKey !== config?.apiKey || current?.authMode !== config?.authMode) {
+        throw new DOMException('查询已取消', 'AbortError');
+      }
+    };
+    checkpoint();
+    if (!current?.apiKey) throw new Error('请先连接盈米 MCP。');
+    const client = createClient(current);
+    let plan: ReturnType<typeof planFundLookup>;
+    try {
+      let tools = await waitForStorage(loadCachedMcpTools(client.endpoint, { storage, now }), signal).catch(() => null);
+      checkpoint();
+      if (!tools) {
+        tools = await awaitWithTimeout(client.listTools({ signal, timeoutMs: 12000 }), { signal, timeoutMs: 15000 });
+        checkpoint();
+        void waitForStorage(saveCachedMcpTools(client.endpoint, tools, { storage, now }), signal).catch(() => {});
+      }
+      plan = planFundLookup(tools, query);
+      if (plan) {
+        checkpoint();
+        const result = await awaitWithTimeout(client.callTool(plan.name, plan.args, { signal, timeoutMs: 15000 }),
+          { signal, timeoutMs: 18000 });
+        checkpoint();
+        void recordMarketUsage(client, lifetime.signal);
+        if (!result.isError) return result.structured ?? result.text;
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'MCP_AUTH_ERROR' || code === 'MCP_FORBIDDEN') throw new Error('盈米连接未授权，请在设置中检查连接。');
+      if (code === 'MCP_RATE_LIMIT') throw new Error('盈米调用受限，请核对额度，稍后再试。');
+      throw new Error('暂时无法连接盈米，请稍后重试。');
+    }
+    throw new Error(plan ? '盈米未能完成查询，请核对输入后重试。' : '当前目录不支持此快捷查询，请用「准备研报」或在设置里重新测试连接。');
   }
 
   async function refreshTemperature({ force = false }: RefreshOptions = {}) {
@@ -1494,6 +1590,7 @@ export function createFundModeController({
   function setConfig(next: FundModeConfig) {
     if (config?.endpoint !== next.endpoint || config.apiKey !== next.apiKey || config.authMode !== next.authMode) {
       cancelMarketRequests();
+      if (config) desk?.sync(active, hasFundModeApiKey(next), basketItems, true);
       toolCount = null;
     }
     config = next;
@@ -1650,6 +1747,10 @@ export function createFundModeController({
       else if (action === 'open-settings') { closeBarPopover(); onOpenSettings?.(); }
       else if (action === 'toggle-popover') toggleBarPopover('overview');
       else if (action === 'toggle-basket') toggleBarPopover('basket');
+      else if (action === 'find-funds' || action === 'model-funds') {
+        closeBarPopover(true);
+        openResearchDesk(action === 'find-funds' ? 'lookup' : 'model');
+      }
       else if (action === 'close-basket' && barPopover === 'basket') closeBarPopover(true);
       else if (action === 'clear-basket' && barPopover === 'basket' && basketItems.length) queueBasketUpdate(basketStore.clear, true);
       else if (action === 'refresh-temp') void refreshTemperature({ force: true });
@@ -1702,7 +1803,7 @@ export function createFundModeController({
     hideHoverTip();
   };
 
-  // Lightweight floating hover guide tooltip shared across carousel, + menu, and / slash menu.
+  // Lightweight floating hover guide shared across workflow cards and menus.
   let tipEl: HTMLDivElement | null = null;
   let tipTarget: HTMLElement | null = null;
   let tipTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1890,6 +1991,7 @@ export function createFundModeController({
       codeMenu?.close(false);
       fundCarousel?.dispose();
       fundCarousel = null;
+      desk?.dispose();
       cancelMarketRequests();
       if (basket) basket.hidden = true;
       if (pageHint) pageHint.hidden = true;

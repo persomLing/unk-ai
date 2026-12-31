@@ -44,6 +44,19 @@ import { createNativeDirectoryHandle, probeNativeHelper } from '../utils/native-
 import { checkExtensionUpdate, fetchUpdateArchive } from './github-update.ts';
 import { unpackUpdate, verifyInstallDirectory, writeUnpackedUpdate } from './unpacked-update.ts';
 
+const SEMVER_PATTERN = /^(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})$/;
+
+function compareSemver(left: string | null | undefined, right: string | null | undefined): number | null {
+  if (typeof left !== 'string' || typeof right !== 'string') return null;
+  if (!SEMVER_PATTERN.test(left) || !SEMVER_PATTERN.test(right)) return null;
+  const a = left.split('.').map(Number);
+  const b = right.split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i]! - b[i]!;
+  }
+  return 0;
+}
+
 export function installUpdateSettings({
   root,
   runtime,
@@ -60,6 +73,7 @@ export function installUpdateSettings({
   const installed = runtime.getManifest() as chrome.runtime.ManifestV3;
   const checkButton = root.querySelector<HTMLButtonElement>('#check-extension-update')!;
   const installButton = root.querySelector<HTMLButtonElement>('#install-extension-update')!;
+  const defaultInstallLabel = installButton.textContent?.trim() || '更新并重启';
   const downloadLink = root.querySelector<HTMLAnchorElement>('#download-extension-update')!;
   const notesLink = root.querySelector<HTMLAnchorElement>('#extension-release-notes')!;
   const repoLink = root.querySelector<HTMLAnchorElement>('#extension-repo-link');
@@ -76,6 +90,10 @@ export function installUpdateSettings({
   let directoryState = { configured: false, granted: false, name: '' };
 
   const canInstallNow = () => hasLocks && (Boolean(helperState) || hasPicker);
+  const pendingDiskVersion = () => {
+    const diskVer = helperState?.installedVersion;
+    return diskVer && (compareSemver(diskVer, installed.version) ?? 0) > 0 ? diskVer : null;
+  };
 
   root.querySelector<HTMLElement>('#extension-installed-version')!.textContent = `v${installed.version}`;
 
@@ -89,13 +107,15 @@ export function installUpdateSettings({
   function paint() {
     if (lifetime.signal.aborted) return;
     const installable = canInstallNow();
+    const diskPending = pendingDiskVersion();
     checkButton.disabled = busy;
     installButton.disabled = busy;
     if (sourceSelect) {
       sourceSelect.disabled = busy;
       sourceSelect.value = currentSource;
     }
-    installButton.hidden = !update || !installable;
+    installButton.hidden = !diskPending && (!update || !installable);
+    installButton.textContent = diskPending ? `立即重载到 v${diskPending}` : defaultInstallLabel;
     downloadLink.hidden = !update;
     notesLink.href = update?.notesUrl || mainRepoReleasesUrl(currentSource);
     if (repoLink) {
@@ -113,6 +133,10 @@ export function installUpdateSettings({
     if (lifetime.signal.aborted || refreshId !== directoryRefreshId) return;
     helperState = helper;
     if (helper) {
+      const diskPending = pendingDiskVersion();
+      if (diskPending && !busy && !update) {
+        status(`本机助手已写入 v${diskPending}，点击“立即重载到 v${diskPending}”即可切换，无需重新下载。`, 'success');
+      }
       paint();
       return;
     }
@@ -154,17 +178,28 @@ export function installUpdateSettings({
         refreshDirectoryState().catch(() => {}),
       ]);
       lifetime.signal.throwIfAborted();
-      update = latest;
-      if (!update) status('已是最新正式版本。', 'success');
-      else if (!canInstallNow()) status(`发现 v${update.version}。可以下载新版安装包。`, 'success');
-      else if (helperState) {
-        status(`发现 v${update.version}。点击“更新并重启”即可自动更新，无需选择文件夹。`, 'success');
-      } else if (directoryState.configured && directoryState.granted) {
-        status(`发现 v${update.version}。已记住扩展目录「${directoryState.name}」，点击“更新并重启”即可直接更新。`, 'success');
-      } else if (directoryState.configured) {
-        status(`发现 v${update.version}。已记住扩展目录「${directoryState.name}」，点击“更新并重启”并确认一次授权即可更新。`, 'success');
+      const diskPending = pendingDiskVersion();
+      if (diskPending) {
+        const remoteNewerThanDisk = Boolean(latest && (compareSemver(latest.version, diskPending) ?? 0) > 0);
+        update = remoteNewerThanDisk ? latest : null;
+        if (remoteNewerThanDisk && latest) {
+          status(`本机助手已写入 v${diskPending}，远程有更新的 v${latest.version}。请先点击“立即重载到 v${diskPending}”完成切换，再更新到 v${latest.version}。`, 'success');
+        } else {
+          status(`本机助手已写入最新版本 v${diskPending}，点击“立即重载到 v${diskPending}”即可生效，无需重新下载。`, 'success');
+        }
       } else {
-        status(`发现 v${update.version}。首次更新时请选择 Chrome 当前加载的扩展文件夹，之后会自动记住。`, 'success');
+        update = latest;
+        if (!update) status('已是最新正式版本。', 'success');
+        else if (!canInstallNow()) status(`发现 v${update.version}。可以下载新版安装包。`, 'success');
+        else if (helperState) {
+          status(`发现 v${update.version}。点击“更新并重启”即可自动更新，无需选择文件夹。`, 'success');
+        } else if (directoryState.configured && directoryState.granted) {
+          status(`发现 v${update.version}。已记住扩展目录「${directoryState.name}」，点击“更新并重启”即可直接更新。`, 'success');
+        } else if (directoryState.configured) {
+          status(`发现 v${update.version}。已记住扩展目录「${directoryState.name}」，点击“更新并重启”并确认一次授权即可更新。`, 'success');
+        } else {
+          status(`发现 v${update.version}。首次更新时请选择 Chrome 当前加载的扩展文件夹，之后会自动记住。`, 'success');
+        }
       }
     } catch (error) {
       if ((error as Error | null | undefined)?.name === 'AbortError') return;
@@ -178,7 +213,14 @@ export function installUpdateSettings({
   const guardClose = (event: BeforeUnloadEvent) => { event.preventDefault(); };
 
   async function install() {
-    if (busy || !hasLocks || !update) return;
+    if (busy) return;
+    const immediateDiskPending = pendingDiskVersion();
+    if (immediateDiskPending) {
+      status(`正在重新加载扩展以切换到 v${immediateDiskPending}…`, 'success');
+      runtime.reload();
+      return;
+    }
+    if (!hasLocks || !update) return;
     const selected = update;
     busy = true;
     paint();
@@ -186,6 +228,12 @@ export function installUpdateSettings({
       if (!helperState) {
         helperState = await probeHelper().catch(() => null);
         lifetime.signal.throwIfAborted();
+      }
+      const probedDiskPending = pendingDiskVersion();
+      if (probedDiskPending) {
+        status(`正在重新加载扩展以切换到 v${probedDiskPending}…`, 'success');
+        runtime.reload();
+        return;
       }
       if (!canInstallNow()) return;
 

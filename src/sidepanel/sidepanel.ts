@@ -3576,6 +3576,8 @@ const fundModeUi = createFundModeController({
   welcome,
   fundBar: $('#fund-mode-bar'),
   fundWelcome: $('#fund-welcome'),
+  getConversationId: () => state.conversation?.id ?? '',
+  readDraft: () => pastedText.getPrompt(),
   input,
   attachMenuFundBtn: $('#fund-mode-toggle'),
   fundSkillChip: $('#fund-skill-chip'),
